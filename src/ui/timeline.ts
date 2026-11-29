@@ -1,0 +1,450 @@
+/**
+ * 字幕タイムライン（議事録型の高密度リスト。吹き出し UI は使わない: CLAUDE.md §4-1）
+ *
+ * - 1 発言ブロック = 1 行。`dual` モード（>= 768px）では原文/翻訳セルを同一グリッド行に置き、高さを揃える。
+ * - 自動追従: ユーザーが上方向へ少しでもスクロールした瞬間に停止し、新着件数バッジを表示する（§4-6）。
+ * - 追従停止中の DOM 更新（仮訳→確定訳の差し替え等）は、表示中のブロックを基準にスクロール位置を補正する。
+ * - partial が直前ブロックと同一話者なら、新しい行を作らずそのブロックの原文末尾に続けて表示する
+ *   （確定時に同じ位置へ確定文が入るため、行の追加・削除によるガタつきが起きない）。
+ */
+import type {
+  DisplayMode,
+  FontSize,
+  PartialUtterance,
+  SpeakerTurnBlock,
+  TranslationStatus,
+  UtteranceSegment,
+} from '../types/contracts';
+import { formatClock, languageBadge, speakerColorIndex, speakerLabel } from '../utils/format';
+import { h } from './dom';
+
+const AT_BOTTOM_PX = 2;
+
+export class Timeline {
+  private readonly blockEls = new Map<string, HTMLElement>();
+  private readonly expanded = new Set<string>();
+  private readonly lastStatus = new Map<string, TranslationStatus>();
+  /** 別話者の partial 用「発話中」行 */
+  private liveEl: HTMLElement | null = null;
+  /** 直前ブロックと同一話者の partial を原文セル末尾に表示する span */
+  private inlinePartialEl: HTMLElement | null = null;
+  /** 現在表示中の partial（ブロック再描画時にインライン表示を復元するため保持） */
+  private partial: PartialUtterance | null = null;
+  /** タイムライン末尾のブロック */
+  private lastBlock: { blockId: string; speakerId: string } | null = null;
+  private lastTouchY: number | null = null;
+  private emptyEl: HTMLElement | null = null;
+  private displayMode: DisplayMode = 'original_only';
+  private following = true;
+  private newCount = 0;
+  private lastScrollTop = 0;
+
+  constructor(
+    private readonly scroller: HTMLElement,
+    private readonly list: HTMLElement,
+    private readonly badge: HTMLButtonElement,
+    private readonly onFollowChange: (following: boolean) => void
+  ) {
+    scroller.addEventListener('wheel', (e) => this.onWheel(e), { passive: true });
+    scroller.addEventListener('scroll', () => this.onScroll(), { passive: true });
+    scroller.addEventListener('keydown', (e) => this.onKeyDown(e));
+    scroller.addEventListener('touchstart', (e) => this.onTouchStart(e), { passive: true });
+    scroller.addEventListener('touchmove', (e) => this.onTouchMove(e), { passive: true });
+    scroller.addEventListener('touchend', () => (this.lastTouchY = null), { passive: true });
+    scroller.addEventListener('touchcancel', () => (this.lastTouchY = null), { passive: true });
+    list.addEventListener('click', (e) => this.onListClick(e));
+    badge.addEventListener('click', () => this.resumeFollow());
+    this.updateBadge();
+  }
+
+  get isFollowing(): boolean {
+    return this.following;
+  }
+
+  // ---------------------------------------------------------------- 表示設定
+
+  setDisplayMode(mode: DisplayMode): void {
+    if (mode === this.displayMode) return;
+    this.mutate(() => {
+      this.displayMode = mode;
+      const root = this.scroller;
+      root.classList.remove('mode-dual', 'mode-translation_only', 'mode-original_only');
+      root.classList.add(`mode-${mode}`);
+      this.placePartial();
+    });
+  }
+
+  setFontSize(size: FontSize): void {
+    this.mutate(() => {
+      this.scroller.classList.remove('fs-sm', 'fs-md', 'fs-lg');
+      this.scroller.classList.add(`fs-${size}`);
+    });
+  }
+
+  // ---------------------------------------------------------------- 内容更新
+
+  reset(blocks: SpeakerTurnBlock[], emptyMessage: string): void {
+    this.list.replaceChildren();
+    this.blockEls.clear();
+    this.expanded.clear();
+    this.lastStatus.clear();
+    this.liveEl = null;
+    this.inlinePartialEl = null;
+    this.partial = null;
+    this.emptyEl = null;
+    const last = blocks.length > 0 ? blocks[blocks.length - 1] : undefined;
+    this.lastBlock = last ? { blockId: last.blockId, speakerId: last.speakerId } : null;
+    for (const b of blocks) {
+      for (const s of b.segments) this.lastStatus.set(s.segmentId, s.translationStatus);
+      const el = this.createBlockEl(b);
+      this.list.append(el);
+    }
+    if (blocks.length === 0) {
+      this.emptyEl = h('div', { class: 'timeline-empty', text: emptyMessage });
+      this.list.append(this.emptyEl);
+    }
+    this.newCount = 0;
+    this.following = true;
+    this.onFollowChange(true);
+    this.updateBadge();
+    this.scrollToBottom();
+  }
+
+  upsertBlock(block: SpeakerTurnBlock, newSegment: boolean): void {
+    this.detectUserScrollUp();
+    if (newSegment && !this.following) this.newCount++;
+    this.mutate(() => {
+      this.emptyEl?.remove();
+      this.emptyEl = null;
+      const existing = this.blockEls.get(block.blockId);
+      if (existing) {
+        this.renderBlockInto(existing, block);
+      } else {
+        const el = this.createBlockEl(block);
+        if (this.liveEl) this.list.insertBefore(el, this.liveEl);
+        else this.list.append(el);
+        this.lastBlock = { blockId: block.blockId, speakerId: block.speakerId };
+      }
+    });
+    this.updateBadge();
+  }
+
+  /**
+   * partial を表示する（保存・翻訳はしない）。
+   * 直前ブロックと同一話者なら、そのブロックの原文セル末尾に `.partial-text` として続けて表示し、
+   * 別話者ならタイムライン末尾の「発話中」行に表示する。
+   */
+  setPartial(partial: PartialUtterance | null): void {
+    this.mutate(() => {
+      this.partial = partial;
+      this.placePartial();
+    });
+  }
+
+  /** 現在の partial を表示モード・末尾ブロックに応じた位置へ配置する（mutate 内で呼ぶこと） */
+  private placePartial(): void {
+    const partial = this.partial;
+    if (!partial) {
+      this.removeLiveRow();
+      this.removeInlinePartial();
+      return;
+    }
+    this.emptyEl?.remove();
+    this.emptyEl = null;
+    // 翻訳のみモードでは原文セルが折りたたまれているため、インライン表示せず「発話中」行を使う
+    const inline =
+      this.displayMode !== 'translation_only' &&
+      this.lastBlock !== null &&
+      this.lastBlock.speakerId === partial.speakerId;
+    if (inline) {
+      this.removeLiveRow();
+      this.renderInlinePartial();
+    } else {
+      this.removeInlinePartial();
+      this.renderLiveRow(partial);
+    }
+  }
+
+  private removeLiveRow(): void {
+    this.liveEl?.remove();
+    this.liveEl = null;
+  }
+
+  private removeInlinePartial(): void {
+    this.inlinePartialEl?.remove();
+    this.inlinePartialEl = null;
+  }
+
+  /** 末尾ブロックの原文セル末尾へ partial を表示（ブロック再描画後の復元にも使う） */
+  private renderInlinePartial(): void {
+    const partial = this.partial;
+    const last = this.lastBlock;
+    if (!partial || !last || last.speakerId !== partial.speakerId || this.displayMode === 'translation_only') return;
+    const blockEl = this.blockEls.get(last.blockId);
+    const origText = blockEl?.querySelector<HTMLElement>('.cell-orig .turn-text');
+    if (!origText) return;
+    const span = this.inlinePartialEl ?? h('span', { class: 'seg partial-text', attrs: { title: '発話中…' } });
+    span.textContent = partial.text;
+    if (span.parentElement !== origText || origText.lastElementChild !== span) origText.append(span);
+    this.inlinePartialEl = span;
+  }
+
+  private renderLiveRow(partial: PartialUtterance): void {
+    const el = this.liveEl ?? h('article', { class: 'turn live' });
+    el.className = `turn live spk-${speakerColorIndex(partial.speakerId)}`;
+    const meta = h(
+      'div',
+      { class: 'turn-meta' },
+      h('span', { class: 'live-dot', text: '●' }),
+      h('span', { class: 'spk', text: speakerLabel(partial.speakerId) }),
+      partial.detectedLanguage ? h('span', { class: 'lang', text: languageBadge(partial.detectedLanguage) }) : null,
+      h('span', { class: 'live-label', text: '発話中…' })
+    );
+    el.replaceChildren(
+      h('div', { class: 'cell cell-orig' }, meta, h('div', { class: 'turn-text partial-text', text: partial.text })),
+      h('div', { class: 'cell cell-trans live-trans' }, h('span', { class: 'muted', text: '（確定後に翻訳）' }))
+    );
+    if (!this.liveEl) {
+      this.liveEl = el;
+      this.list.append(el);
+    }
+  }
+
+  // ---------------------------------------------------------------- ブロック描画
+
+  private createBlockEl(block: SpeakerTurnBlock): HTMLElement {
+    const el = h('article', { class: 'turn', attrs: { 'data-block-id': block.blockId } });
+    this.blockEls.set(block.blockId, el);
+    this.renderBlockInto(el, block);
+    return el;
+  }
+
+  private renderBlockInto(el: HTMLElement, block: SpeakerTurnBlock): void {
+    el.className = `turn spk-${speakerColorIndex(block.speakerId)}`;
+    el.classList.toggle('expanded', this.expanded.has(block.blockId));
+
+    const langs = [...new Set(block.segments.map((s) => languageBadge(s.detectedLanguage)))].join('/');
+    const metaFor = (withLang: boolean, extra?: HTMLElement): HTMLElement =>
+      h(
+        'div',
+        { class: 'turn-meta' },
+        h('time', { text: formatClock(block.startedAtMs) }),
+        h('span', { class: 'spk', text: speakerLabel(block.speakerId) }),
+        withLang ? h('span', { class: 'lang', text: langs }) : null,
+        extra
+      );
+
+    const origText = h('div', { class: 'turn-text' });
+    const transText = h('div', { class: 'turn-text' });
+    let prevStatus: TranslationStatus | null = null;
+    for (const seg of block.segments) {
+      origText.append(h('span', { class: 'seg', text: seg.originalText }), ' ');
+      // 「訳なし」マーカーが同一ブロック内で連続する場合は 1 つにまとめる
+      const repeatMarker = prevStatus === seg.translationStatus;
+      transText.append(this.renderTranslation(seg, repeatMarker), ' ');
+      this.lastStatus.set(seg.segmentId, seg.translationStatus);
+      prevStatus = seg.translationStatus;
+    }
+
+    el.replaceChildren(
+      h('div', { class: 'cell cell-orig' }, metaFor(true), origText),
+      h(
+        'div',
+        { class: 'cell cell-trans' },
+        metaFor(false, h('span', { class: 'expand-hint', text: this.expanded.has(block.blockId) ? '原文 ▾' : '原文 ▸' })),
+        transText
+      )
+    );
+
+    // 再描画で消えたインライン partial を復元する（翻訳パッチ等で末尾ブロックが再描画された場合）
+    if (this.inlinePartialEl && this.lastBlock?.blockId === block.blockId) {
+      this.inlinePartialEl = null;
+      this.renderInlinePartial();
+    }
+  }
+
+  private renderTranslation(seg: UtteranceSegment, repeatMarker: boolean): HTMLElement {
+    const prev = this.lastStatus.get(seg.segmentId);
+    const status = seg.translationStatus;
+    const span = h('span', { class: `seg tr st-${status}` });
+
+    switch (status) {
+      case 'off':
+      case 'skipped': {
+        // dual では「訳なし」の印だけ、翻訳のみモードでは原文をそのまま見せる（CSS で出し分け）
+        if (!repeatMarker) {
+          span.append(h('span', { class: 'fb-dual muted', text: status === 'skipped' ? '＝原文（同一言語）' : '—' }));
+        }
+        span.append(h('span', { class: 'fb-tonly', text: seg.originalText }));
+        break;
+      }
+      case 'draft_pending':
+        span.append(h('span', { class: 'muted pending', text: '翻訳中…' }));
+        break;
+      case 'draft_ready':
+        span.textContent = seg.draftTranslation ?? '';
+        break;
+      case 'refining':
+        span.append(
+          h('span', { class: 'draft-text', text: seg.draftTranslation ?? '' }),
+          h('span', { class: 'refining-ind', text: '精製中', title: 'Opus で精製中（Haiku 仮訳を表示中）' })
+        );
+        break;
+      case 'refined':
+        span.textContent = seg.refinedTranslation ?? seg.draftTranslation ?? '';
+        if (prev && prev !== 'refined') span.classList.add('just-refined');
+        break;
+      case 'error':
+        if (seg.draftTranslation) span.append(h('span', { text: seg.draftTranslation }), ' ');
+        span.append(h('span', { class: 'err-ind', text: '⚠ 翻訳失敗', title: seg.translationError ?? '' }));
+        span.append(h('span', { class: 'fb-tonly muted', text: ` ${seg.originalText}` }));
+        break;
+    }
+    const models = seg.modelsUsed;
+    if (models?.draft || models?.refine) {
+      span.title = [models.draft && `仮訳: ${models.draft}`, models.refine && `精製: ${models.refine}`]
+        .filter(Boolean)
+        .join(' / ');
+    }
+    return span;
+  }
+
+  /** 翻訳のみモード: ブロッククリックで原文をアコーディオン展開 */
+  private onListClick(e: MouseEvent): void {
+    if (this.displayMode !== 'translation_only') return;
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed) return; // テキスト選択中は展開しない
+    const target = e.target instanceof Element ? e.target.closest<HTMLElement>('.turn[data-block-id]') : null;
+    if (!target) return;
+    const id = target.dataset.blockId;
+    if (!id) return;
+    this.mutate(() => {
+      if (this.expanded.has(id)) this.expanded.delete(id);
+      else this.expanded.add(id);
+      target.classList.toggle('expanded', this.expanded.has(id));
+      const hint = target.querySelector('.expand-hint');
+      if (hint) hint.textContent = this.expanded.has(id) ? '原文 ▾' : '原文 ▸';
+    }, target);
+  }
+
+  // ---------------------------------------------------------------- スクロール制御
+
+  pauseFollow(): void {
+    if (!this.following) return;
+    this.following = false;
+    this.newCount = 0;
+    this.onFollowChange(false);
+    this.updateBadge();
+  }
+
+  resumeFollow(): void {
+    this.following = true;
+    this.newCount = 0;
+    this.onFollowChange(true);
+    this.updateBadge();
+    this.scrollToBottom();
+  }
+
+  private distanceFromBottom(): number {
+    const s = this.scroller;
+    return s.scrollHeight - s.clientHeight - s.scrollTop;
+  }
+
+  private isScrollable(): boolean {
+    return this.scroller.scrollHeight > this.scroller.clientHeight + AT_BOTTOM_PX;
+  }
+
+  private onWheel(e: WheelEvent): void {
+    if (e.deltaY < 0 && this.following && this.isScrollable()) this.pauseFollow();
+    else if (e.deltaY > 0 && !this.following && this.distanceFromBottom() <= AT_BOTTOM_PX) this.resumeFollow();
+  }
+
+  private onTouchStart(e: TouchEvent): void {
+    this.lastTouchY = e.touches.length === 1 ? e.touches[0].clientY : null;
+    this.detectUserScrollUp();
+  }
+
+  /** 指を下へ動かす（＝内容を上方向へスクロールする）操作で即時停止 */
+  private onTouchMove(e: TouchEvent): void {
+    if (e.touches.length !== 1) {
+      this.lastTouchY = null;
+      return;
+    }
+    const y = e.touches[0].clientY;
+    if (this.lastTouchY !== null && y > this.lastTouchY + 1 && this.following && this.isScrollable()) {
+      this.pauseFollow();
+    }
+    this.lastTouchY = y;
+  }
+
+  /**
+   * scroll イベント到着前でも、前回記録位置より上へ動いていればユーザー操作とみなして追従を停止する。
+   * 内容縮小によるクランプ（最下部に張り付いたまま）は停止扱いにしない。
+   */
+  private detectUserScrollUp(): void {
+    if (!this.following) return;
+    if (this.scroller.scrollTop < this.lastScrollTop - 1 && this.distanceFromBottom() > AT_BOTTOM_PX) {
+      this.pauseFollow();
+    }
+  }
+
+  private onKeyDown(e: KeyboardEvent): void {
+    if ((e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Home') && this.isScrollable()) this.pauseFollow();
+  }
+
+  private onScroll(): void {
+    const top = this.scroller.scrollTop;
+    const dist = this.distanceFromBottom();
+    if (this.following) {
+      // 上方向への移動（スクロールバー操作・タッチ等）で即時停止。
+      // 内容縮小によるブラウザ側のクランプ（最下部に張り付いたまま）は停止扱いにしない。
+      if (top < this.lastScrollTop - 1 && dist > AT_BOTTOM_PX) this.pauseFollow();
+    } else if (top > this.lastScrollTop && dist <= AT_BOTTOM_PX) {
+      // ユーザーが自分で最下部まで戻した場合は追従を再開
+      this.resumeFollow();
+    }
+    this.lastScrollTop = this.scroller.scrollTop;
+  }
+
+  private scrollToBottom(): void {
+    this.scroller.scrollTop = this.scroller.scrollHeight;
+    this.lastScrollTop = this.scroller.scrollTop;
+  }
+
+  /**
+   * DOM 更新をスクロール制御付きで行う。
+   * 追従中は最下部へ、停止中は基準ブロックの画面上の位置が変わらないよう scrollTop を補正する。
+   */
+  private mutate(fn: () => void, preferredAnchor?: HTMLElement): void {
+    // 追従判定の前に、未処理の上スクロールを検知して停止側へ逃がす（強制的に最下部へ戻さない）
+    this.detectUserScrollUp();
+    if (this.following) {
+      fn();
+      this.scrollToBottom();
+      return;
+    }
+    const anchor = preferredAnchor ?? this.findAnchor();
+    const before = anchor?.getBoundingClientRect().top ?? 0;
+    fn();
+    if (anchor && anchor.isConnected) {
+      const delta = anchor.getBoundingClientRect().top - before;
+      if (Math.abs(delta) >= 0.5) this.scroller.scrollTop += delta;
+    }
+    this.lastScrollTop = this.scroller.scrollTop;
+  }
+
+  /** ビューポート上端付近に表示されている最初のブロック */
+  private findAnchor(): HTMLElement | null {
+    const top = this.scroller.getBoundingClientRect().top;
+    for (const child of Array.from(this.list.children)) {
+      if (child instanceof HTMLElement && child.getBoundingClientRect().bottom > top + 1) return child;
+    }
+    return null;
+  }
+
+  private updateBadge(): void {
+    this.badge.hidden = this.following;
+    this.badge.textContent =
+      this.newCount > 0 ? `↓ 新着の発言が ${this.newCount} 件あります` : '↓ 最新の発言へ戻る（追従再開）';
+  }
+}

@@ -1,0 +1,407 @@
+# api_spec_verified.md — 一次情報ベース API 仕様メモ（Role 1: Researcher）
+
+- **調査日:** 2026-11-29
+- **調査範囲:** CLAUDE.md §5 Role 1 の必須調査項目 1〜3
+- **情報源:** 公式ドキュメント（`elevenlabs.io/docs/*`、`platform.claude.com/docs/*`）のみ。ブログや第三者記事は採用していない。
+- **凡例:**
+  - ✅ **確認済** — 公式ドキュメントの記述をそのまま採録
+  - ⚠️ **要実機確認** — 公式ドキュメント間で記述が食い違う、または記述が不十分なもの。Step 2/3 で実測して確定すること
+  - ❌ **未記載** — 公式ドキュメントに記述がないもの。**推測で実装しないこと**
+
+> Builder への注意: 本書にない値（URL、パラメータ名、イベント名、モデル ID、ヘッダー）を記憶や推測で補ってはならない（CLAUDE.md §3-4）。本書の記述が実際の API の挙動と食い違った場合は、実装を止めて Researcher による再調査を依頼すること。
+
+---
+
+## 1. ElevenLabs 単回利用トークン発行（Workers が中継）
+
+出典: [Create Single Use Token](https://elevenlabs.io/docs/api-reference/tokens/create)、[Authentication](https://elevenlabs.io/docs/api-reference/authentication)、[Client-side streaming](https://elevenlabs.io/docs/eleven-api/guides/how-to/speech-to-text/realtime/client-side-streaming)
+
+| 項目 | 仕様 | 状態 |
+|---|---|---|
+| HTTP メソッド | `POST` | ✅ |
+| URL | `https://api.elevenlabs.io/v1/single-use-token/{token_type}` | ✅ |
+| `token_type`（path, 必須） | enum: `realtime_scribe` / `batch_scribe` / `tts_websocket` → **本プロジェクトは `realtime_scribe`** | ✅ |
+| クエリ `max_session_duration_seconds` | integer, 任意, nullable。指定秒数でリアルタイム文字起こしセッションを閉じる。**`realtime_scribe` トークン専用**（他のトークン種別で指定すると 400） | ✅ |
+| リクエストボディ | なし（公式のコード例はすべてボディなしの POST） | ✅ |
+| 認証ヘッダー | `xi-api-key: <ElevenLabs API key>` | ⚠️ 下記注記 |
+| レスポンス 200 | `{ "token": "sutkn_1234567890" }`（`token`: string, 必須） | ✅ |
+| エラー 422 | `{ "detail": [ { "loc": [...], "msg": string, "type": string } ] }` | ✅ |
+| 有効期限 | **発行から 15 分で失効**。**使い切り（1 回の使用で消費）** | ✅ |
+| リージョン別ホスト | `api.us.elevenlabs.io` / `api.eu.residency.elevenlabs.io` / `api.in.residency.elevenlabs.io` / `api.sg.residency.elevenlabs.io` | ✅（Phase 1 は既定ホストのみ使用） |
+
+**注記（認証ヘッダー）:** トークン API のページ自体にはヘッダーの記載がない。一方、[Authentication](https://elevenlabs.io/docs/api-reference/authentication) ページに「すべての API リクエストは API キーを `xi-api-key` HTTP ヘッダーに含める」とあり、公式 SDK の例も API キーで初期化したクライアントからトークンを発行している。したがって `xi-api-key` を付ける。
+
+### 本プロジェクトへの適用（BYOK と Zero-Knowledge）
+- ブラウザの `localStorage` にある ElevenLabs キーを Workers に渡し、Workers はそれを `xi-api-key` に載せて上記エンドポイントを呼ぶだけの**ステートレス中継**にする。
+- 公式ガイドは「API キーをクライアントに露出させない」ことを前提にしている。本プロジェクトは BYOK のため、キーの持ち主はユーザー本人である。Workers はキーとレスポンス本文を**ログにも保存先にも出さない**こと（CLAUDE.md §3-1）。
+- トークンは使い切りである。**再接続のたびに新しいトークンを発行する**必要がある。
+
+---
+
+## 2. ElevenLabs Scribe v3 Live（リアルタイム WebSocket）
+
+出典: [API Reference: Realtime](https://elevenlabs.io/docs/api-reference/speech-to-text/v-1-speech-to-text-realtime)、[Realtime event reference](https://elevenlabs.io/docs/eleven-api/guides/how-to/speech-to-text/realtime/event-reference)、[Speaker diarization](https://elevenlabs.io/docs/eleven-api/guides/how-to/speech-to-text/realtime/diarization)、[Language options](https://elevenlabs.io/docs/eleven-api/guides/how-to/speech-to-text/realtime/language-options)、[Models](https://elevenlabs.io/docs/overview/models)、[Transcription (capabilities)](https://elevenlabs.io/docs/overview/capabilities/speech-to-text)、[Changelog 2026-11-09](https://elevenlabs.io/docs/changelog/2026/11/9)
+
+### 2.1 エンドポイントと認証
+
+| 項目 | 仕様 | 状態 |
+|---|---|---|
+| URL | `wss://api.elevenlabs.io/v1/speech-to-text/realtime` | ✅ |
+| ブラウザからの認証 | クエリ `token=<single-use token>`（指定すれば `xi-api-key` は不要） | ✅ |
+| サーバーからの認証 | ヘッダー `xi-api-key`（**ブラウザでは使わない**） | ✅ |
+| モデル ID | `model_id=scribe_v3_live`（**既定値は `scribe_v2_realtime` なので必ず明示する**） | ✅ |
+| 公式 SDK の対応状況 | 公式 SDK は **turn prediction / multilingual mode / keyterm library に未対応**。これらを使う場合は WebSocket API に直接接続する | ✅ → **SDK は使わず生の `WebSocket` で実装する** |
+| 同時接続上限（プラン別） | Free 6 / Starter 9 / Creator 15 / Pro 30 / Scale 45 / Business 45 | ✅ |
+
+### 2.2 ハンドシェイク用クエリパラメータ（全量）
+
+| パラメータ | 型 | 値・既定値 | 説明 | 状態 |
+|---|---|---|---|---|
+| `model_id` | string | `scribe_v2_realtime`（既定）/ `scribe_v3_live` | 使用モデル | ✅ |
+| `token` | string | — | 単回利用トークン | ✅ |
+| `audio_format` | enum | `pcm_8000` / `pcm_16000`（既定）/ `pcm_22050` / `pcm_24000` / `pcm_44100` / `pcm_48000` / `ulaw_8000` | 音声エンコーディング | ✅ |
+| `language_code` | string | ISO 639-1 または ISO 639-3 | 言語を固定する。**多言語自動検出を使うため Phase 1 では指定しない** | ✅ |
+| `secondary_languages` | string[]（クエリを繰り返す） | ISO 639-1/3 | 検出対象の言語を絞り込む | ✅ |
+| `commit_strategy` | string | `manual`（既定）/ `vad` / `turn_prediction` | 下記 2.5 を参照 | ✅ |
+| `vad_threshold` | number | 既定値は記載なし | VAD 閾値（`commit_strategy=vad` 用） | ✅（既定値 ❌） |
+| `vad_silence_threshold_secs` | number | 既定値は記載なし | 無音と判定する秒数 | ✅（既定値 ❌） |
+| `min_speech_duration_ms` | integer | 既定値は記載なし | 最短の発話長 | ✅（既定値 ❌） |
+| `min_silence_duration_ms` | integer | 既定値は記載なし | 最短の無音長 | ✅（既定値 ❌） |
+| `include_timestamps` | boolean | `false` | `committed_transcript_with_timestamps` を受信する | ✅ |
+| `include_language_detection` | boolean | `false` | **`committed_transcript_with_timestamps` に `language_code` を付け、`partial_transcript` にも `language_code` を付ける** | ✅ |
+| `keyterms` | string[]（クエリを繰り返す） | — | 認識を寄せたい用語。例: `&keyterms=ElevenLabs&keyterms=AnotherTerm` | ✅（上限は ⚠️ 2.7 を参照） |
+| `no_verbatim` | boolean | `false` | フィラー（言いよどみ）を除去する | ✅ |
+| `multilang_mode` | boolean | `false` | 言語ごとにその言語の文字体系で書き起こし、文中の言語切替にも追従する。**`scribe_v3_live` 専用**（他モデルでは `invalid_request` で切断） | ✅ |
+| `diarize` | boolean | `false` | リアルタイム話者分離。**`scribe_v3_live` 専用**。`filter_background_audio` とは併用不可（エラーで切断） | ✅ |
+| `infer_speaker_names` | boolean | — | 会話内容から話者名を推定する（`diarize=true` が必須）。**Phase 1 では使わない**（話者リネームは Phase 2 の範囲） | ✅ |
+| `entity_detection` / `entity_redaction` / `entity_redaction_mode` / `transcript_edit` | — | — | エンティティ検出・伏字化・編集。**Phase 1 では使わない** | ✅ |
+| `filter_background_audio` | boolean | `false` | 背景音の除去。**`diarize` と併用できないため使わない** | ✅ |
+| `keepalive_interval_ms` | integer | 最小 500、最大 10000。既定値は記載なし | サーバーが定期的に keepalive を送る間隔。下記 2.6 を参照 | ✅ |
+| `enable_logging` | boolean | `true` | `false` にするとゼロ保持モードになる（**Enterprise 限定**） | ✅ |
+
+#### Phase 1 推奨の接続 URL（組み立て例）
+```
+wss://api.elevenlabs.io/v1/speech-to-text/realtime
+  ?model_id=scribe_v3_live
+  &token=<single-use token>
+  &audio_format=pcm_16000
+  &commit_strategy=turn_prediction
+  &diarize=true
+  &multilang_mode=true
+  &include_language_detection=true
+  &keepalive_interval_ms=<500〜10000>
+  &keyterms=<term1>&keyterms=<term2>...
+```
+- `include_timestamps=true` は必須ではない。`include_language_detection=true` を指定するだけで `committed_transcript_with_timestamps` が届き、そこに `language_code` が入る。
+- ⚠️ `multilang_mode` と `include_language_detection` / `diarize` / `turn_prediction` をすべて同時に指定した場合について、**公式ドキュメントに併用不可の記載はない**（明記されている併用不可は `diarize` × `filter_background_audio` と `infer_speaker_names` × `entity_redaction` だけ）。Step 2 の最初の接続で `session_started` が返り、エラーで切断されないことを必ず確認すること。
+
+### 2.3 クライアント → サーバー: `input_audio_chunk`
+
+```json
+{
+  "message_type": "input_audio_chunk",
+  "audio_base_64": "<base64 PCM>",
+  "commit": false,
+  "sample_rate": 16000
+}
+```
+
+| フィールド | 型 | 必須 | 説明 | 状態 |
+|---|---|---|---|---|
+| `message_type` | `"input_audio_chunk"` | ✅ | 固定値 | ✅ |
+| `audio_base_64` | string（base64） | ✅ | 音声データ | ✅ |
+| `commit` | boolean | ✅ | このチャンクの後でコミットするか | ✅ |
+| `sample_rate` | integer | ✅ | サンプルレート（Hz） | ✅ |
+| `previous_text` | string | 任意 | 文脈テキスト。**最初のチャンクでのみ有効**。2 回目以降に送るとエラー | ✅ |
+
+- **PCM 形式:** `pcm_16000` は 16kHz の 16bit PCM。公式 React 例では Float32 を `[-1, 1]` にクランプし、負値は ×32768、正値は ×32767 で Int16 に変換している（モノラルかつリトルエンディアンという明記はないが、例の実装はブラウザ標準の `Int16Array` を使っている）。⚠️ チャンネル数の明記はない。CLAUDE.md の方針どおり **Mono** で送る。
+- **チャンクサイズ:** 公式例の値はばらばら（4096 サンプル / 8KB / 32000 バイト = 1 秒）。**推奨値と上限値は ❌ 未記載**。上限を超えると `chunk_size_exceeded` エラーになる。⚠️ Step 2 では 100〜250ms 程度（3,200〜8,000 バイト）から試し、エラーが出ないことを確認すること。
+- **keyterm library（最大 10,000 語、v3 Live 専用）:** イベントリファレンスに「Scribe v3 Live では、セッション最初のチャンクに keyterm library を含められる」とあるが、**フィールド名と JSON 形式は ❌ 未記載**。→ **Phase 1 では使わず、`keyterms` クエリパラメータだけを使う。**
+
+### 2.4 サーバー → クライアント イベント
+
+すべてのイベントに `message_type` が付く。
+
+| `message_type` | 発火条件 | 主なフィールド | 状態 |
+|---|---|---|---|
+| `session_started` | 接続直後 | `session_id`, `config{ sample_rate, audio_format, language_code, commit_strategy, vad_*, min_*_ms, model_id, enable_logging, include_timestamps, include_language_detection, no_verbatim, keyterms }` | ✅ |
+| `partial_transcript` | 発話中に随時届く。**後から届いたものが前のものを置き換える** | `text`。`diarize=true` のとき下書きの `words[]`（`speaker_id` は未確定なら `null`）。`include_language_detection=true` のとき `language_code`（判定前は `null`） | ✅ |
+| `committed_transcript` | コミット時（manual / vad / turn_prediction） | `text`（空文字の場合あり）。`diarize=true` のとき `segment_index`（0 始まり） | ✅ |
+| `committed_transcript_with_timestamps` | `include_timestamps` または `include_language_detection` が true のとき、`committed_transcript` の**後**に届く | `text`, `language_code`（string または null）, `words[]`（`text`, `start`, `end`, `type: word/spacing`, `speaker_id`, `logprob`, `characters`） | ✅ |
+| `diarized_transcript` | `diarize=true` のとき。**すべてのコミットの後に、コミット順に必ず 1 件届く**（話者を特定できなくても届く） | `segment_index`, `text`, `words[]`（`text`, `start`, `end`, `type: word/spacing/audio_event`, `speaker_id`（string または null）, `logprob`, `characters`, `channel_index`） | ✅ |
+| `speakers_merged` | `diarize=true` のとき | `from_speaker_id`, `to_speaker_id` | ✅ |
+| `warning` | — | `warning: string` | ✅ |
+| エラー各種 | 下表 | `error: string` | ✅ |
+
+**公式の JSON 例（diarization ガイドより）:**
+```json
+{ "message_type": "committed_transcript", "segment_index": 0, "text": "Hello." }
+```
+```json
+{ "message_type": "diarized_transcript", "segment_index": 0, "text": "Hello.",
+  "words": [ { "text": "Hello.", "speaker_id": "speaker_0" } ] }
+```
+```json
+{ "message_type": "speakers_merged", "from_speaker_id": "speaker_1", "to_speaker_id": "speaker_0" }
+```
+
+- **話者 ID の形式:** `"speaker_0"`, `"speaker_1"`, …。未確定の場合は `null`。一度使われた ID は再利用されない。✅
+- ❌ 公開 API には `final_transcript` という独立したイベントはない。
+
+#### 話者分離の扱い（公式の推奨と、本プロジェクトへの影響）
+1. `committed_transcript` 自体には**話者 ID が付かない**。話者が分かるのは、後から届く `diarized_transcript` の `words[].speaker_id` である。
+2. 両者の突き合わせは、テキストや到着順ではなく **`segment_index` で行う**（公式が明記）。
+3. `speakers_merged` を受け取ったら、それまでの `from_speaker_id` をすべて `to_speaker_id` に置き換える。合流は連鎖することがあるため、**受信順に適用**する。
+4. partial の `speaker_id` とタイムスタンプは暫定値で、後から変わりうる。
+5. **影響:** `contracts.ts` の `UtteranceSegment.speakerId` は必須項目だが、`committed_transcript` の時点では値が決まらない。Builder は「committed で即保存（話者は暫定値）→ diarized で `speakerId` を更新 → merged で全体を置換」という流れを Step 2 で設計する必要がある（`SpeakerTurnBlock` の結合判定にも影響する）。型契約の変更が必要と判断した場合は、Builder が独断で変えず人間の承認を得ること。
+6. 1 つのセグメントの `words` に複数の話者が混在することもありうる（`speaker_id` は単語ごとに付く）。⚠️ 実際にどの程度起きるかは Step 2 で確認すること。
+
+#### 言語検出の扱い
+- `language_code` が付くのは、`include_language_detection=true` を指定した場合の `partial_transcript` と `committed_transcript_with_timestamps` だけである。**`committed_transcript` には付かない。** ✅
+- partial の `language_code` は、約 4 語（日本語・中国語・タイ語など分かち書きしない言語では 8 文字）たまり、同じ言語が連続して検出されるまで `null` のままになる。✅
+- **確定値は `committed_transcript_with_timestamps` の `language_code` である。** partial と異なる場合は committed 側を採用する。✅
+- ⚠️ **レスポンスの言語コードが ISO 639-1（`ja`）なのか ISO 639-3（`jpn`）なのかは ❌ 未記載。** `contracts.ts` は ISO 639-1 前提（`targetLanguage` の既定値は `'ja'`）なので、Step 2 で実際の値を確認し、必要なら 639-3 → 639-1 に正規化する。同一言語スキップ（`skipSameLanguage`）の判定に直接影響する。
+- Scribe は**翻訳しない**（話された言語のまま書き起こす）。✅
+
+#### エラーイベント（受信後に WebSocket が閉じる）
+
+| `message_type` | 意味 | 推奨対応（Builder 向けの目安） |
+|---|---|---|
+| `auth_error` | 認証失敗 | 再接続しない。キー・トークンの確認を促す |
+| `quota_exceeded` | 利用枠の超過 | 再接続しない。警告を表示 |
+| `unaccepted_terms` | Scribe の利用規約に未同意 | 再接続しない。同意を促す |
+| `invalid_request` | 接続パラメータが拒否された | 再接続しない（パラメータの不具合） |
+| `input_error` | 音声チャンクの形式不正など | 実装の不具合として扱う |
+| `chunk_size_exceeded` | チャンクが大きすぎる | チャンクサイズを見直す |
+| `commit_throttled` | 短時間にコミットが多すぎる | manual commit の頻度を下げる |
+| `rate_limited` / `queue_overflow` / `resource_exhausted` | 混雑・制限 | バックオフして再接続 |
+| `session_time_limit_exceeded` | セッションの最大時間に到達 | 新しいトークンで再接続 |
+| `insufficient_audio_activity` | 接続を維持するだけの音声活動がない | ⚠️ 2.6 を参照 |
+| `transcriber_error` / `error` | 汎用エラー | バックオフして再接続 |
+
+❌ WebSocket の close code は記載されていない。
+
+### 2.5 コミット方式（`commit_strategy`）
+- `manual`（既定）: クライアントが `commit: true` を送ったときにセグメントが確定する。
+- `vad`: 無音を検出するとサーバーが自動でコミットする。
+- `turn_prediction`（v3 Live）: 会話の文脈から話者のターン終了を推定してコミットする（最初の間でブツ切れにならない）。ElevenAgents と同じターン検出を使う。
+- **Phase 1 推奨:** 仕様書 §3.3 の「文脈ベースの発話区間検出（Turn Prediction）」に合わせて `turn_prediction` を使う。
+- ⚠️ API リファレンスの `session_started.config.commit_strategy` の enum には `manual` / `vad` しか載っていない。`turn_prediction` で接続したときに `session_started` でどう返るかは実機で確認すること。
+- ⚠️ partial に `turn_probability`（小数 2 桁）が付くと changelog にあるが、API リファレンスのスキーマには記載がない。**依存しないこと。**
+
+### 2.6 Keep-Alive・無音カットとの関係
+- `keepalive_interval_ms`（500〜10000）を指定すると、サーバーがほぼその間隔で **keepalive 用の `partial_transcript`** を送ってくる。未コミットのテキストがなければ `text: ""`、あれば最新の partial と同じ内容になる。✅ → **クライアント側では、空 `text` の partial を UI 表示から除外する**こと。
+- ❌ **アイドル切断までの時間は記載されていない。**
+- ⚠️ **重要なリスク:** クライアント側 VAD で無音区間の音声送信を止めると、`insufficient_audio_activity`（接続を維持するだけの音声活動がない）で切断される可能性がある。`keepalive_interval_ms` がこの切断を防ぐかどうかは**記載されていない**。Step 2 では次の手順で確認すること。
+  1. `keepalive_interval_ms` を指定し、音声を送らずに数分待ったときに切断されるかを確認する。
+  2. 切断される場合は自動再接続（新しいトークンを発行）で対応する。無音 PCM を少しずつ送り続ける方法は課金に影響するため、採用する前に人間に判断を仰ぐ（下記「課金」を参照）。
+- **課金:** 「送信した音声は無音・ポーズも含め 1 秒単位で課金される」✅。つまり、クライアント側 VAD で無音を送らないことが、そのままコスト削減になる。
+
+### 2.7 Keyterms（`keyterms` クエリ）の上限 ⚠️
+公式ドキュメント間で記述が食い違っている。
+- [Transcription](https://elevenlabs.io/docs/overview/capabilities/speech-to-text): リアルタイムは「**最大 100 語・合計 1000 文字**」
+- [Models](https://elevenlabs.io/docs/overview/models): v3 Live は v2 Realtime の機能を引き継ぎ、keyterm prompting は「**最大 50 語**」
+- 1 語あたりの文字数上限: リアルタイムでは記載なし（以前は 20 文字の上限があったとする changelog がある）
+
+→ **Phase 1 では安全側をとり、最大 50 語・合計 1000 文字以内に UI で制限する。** keyterm prompting は追加料金（下記）がかかるため、用語集が空のときは `keyterms` を送らない。
+
+### 2.8 料金（推定コスト算出用）
+出典: [API Pricing](https://elevenlabs.io/pricing/api)、[Changelog 2026-11-17](https://elevenlabs.io/docs/changelog/2026/11/17)
+- リアルタイム（Scribe v3 Live / v2 Realtime）: **$0.22 / 時間**。1 秒単位の課金で最低料金なし（2026-11-17 以降、セルフサーブ／Business 全プラン）。✅
+- keyterm prompting（リアルタイム）: **+$0.050 / 時間**。✅
+- ⚠️ `diarize` の追加料金の有無は確認できなかった。
+- ⚠️ 料金は改定されることがある。コード内で定数にする場合は、本書の調査日（2026-11-29）をコメントで残すこと。
+
+---
+
+## 3. Anthropic Messages API（ブラウザから直接呼ぶ）
+
+出典: [Models overview](https://platform.claude.com/docs/en/about-claude/models/overview)、[Claude Haiku 5.5](https://platform.claude.com/docs/en/models/haiku-5-5/overview)、[Claude Opus 5.5](https://platform.claude.com/docs/en/models/opus-5-5/overview)、[Authentication](https://platform.claude.com/docs/en/manage-claude/authentication)、[API versions](https://platform.claude.com/docs/en/api/versioning)、[Prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)、[Effort](https://platform.claude.com/docs/en/build-with-claude/effort)、[Thinking](https://platform.claude.com/docs/en/build-with-claude/thinking)、[Create a Message](https://platform.claude.com/docs/en/api/messages/create)、[Errors](https://platform.claude.com/docs/en/api/errors)
+
+### 3.1 モデル ID（2026-11-29 時点の最新版）
+
+| 用途 | モデル | Claude API の ID | 料金（入力 / 出力, $/MTok） | 思考（thinking） | effort の既定値 | 状態 |
+|---|---|---|---|---|---|---|
+| 仮訳（draft） | Claude Haiku 5.5 | **`claude-haiku-5-5`** | $0.10 / $0.50（プロンプト 100K トークン以下）。100K 超は $0.50 / $2.50 | Adaptive（既定で ON。`high` 以下の effort なら OFF にできる） | `medium` | ✅ |
+| 精製（refine） | Claude Opus 5.5 | **`claude-opus-5-5`** | $4 / $20 | Adaptive（**常に ON。OFF にできない**） | `medium` | ✅ |
+
+- モデル ID は**日付サフィックスのない固定スナップショット**であり、このまま使う（`-20xxxxxx` を付けない）。✅
+- どちらもコンテキストは 1M トークン、最大出力は 128K トークン。✅
+- 提供終了日: Haiku 5.5 は 2027-10-07 以降、Opus 5.5 は 2027-09-22 以降。✅
+
+### 3.2 ブラウザから直接呼ぶ際のリクエスト形式
+
+```http
+POST https://api.anthropic.com/v1/messages
+x-api-key: <Anthropic API key>
+anthropic-version: 2026-10-21
+anthropic-dangerous-direct-browser-access: true
+content-type: application/json
+```
+
+| ヘッダー | 値 | 根拠 | 状態 |
+|---|---|---|---|
+| `x-api-key` | API キー（`Authorization: Bearer <key>` も可。`x-api-key` は「legacy」と記載されているが現役で受け付けられる） | Authentication | ✅ |
+| `anthropic-version` | **`2026-10-21`**（最新版。公式の推奨） | API versions | ✅ |
+| `anthropic-dangerous-direct-browser-access` | **`true`** — ブラウザからの CORS リクエストは、このヘッダーがある場合にのみ受け付けられる | Authentication > Browser-based applications | ✅ |
+| `content-type` | `application/json` | — | ✅ |
+
+- **ZDR 組織:** ゼロデータ保持（ZDR）の組織は、このヘッダーを付けてもブラウザから呼べない。`401 authentication_error` が返り、メッセージは `CORS requests are not allowed for this Organization` で始まる。この場合はキーが有効でも失敗するため、**UI ではキー不正と区別したメッセージを表示する**こと。✅
+- **公式 TypeScript SDK を使う場合:** `dangerouslyAllowBrowser: true` を指定すると、SDK がこのヘッダーを自動で付ける。✅（SDK と素の `fetch` のどちらで実装するかは Builder が決める。SDK を使う場合はバンドルサイズへの影響を確認すること）
+- **`anthropic-version: 2026-10-21` の破壊的変更（Messages API）:** ✅
+  - **`temperature` / `top_p` / `top_k` を送ると、値にかかわらず 400 エラー**になる → 送らない。
+  - `assistant` メッセージに `document` ブロックを直接置くと 400。
+  - `user` メッセージの `text` ブロックに空でない `citations` を付けると 400。
+- Haiku 5.5 と Opus 5.5 は **assistant prefill（最後の assistant ターンを先に書いておく手法）にも対応していない**（4.6 以降の世代は 400 を返す）。出力形式はシステムプロンプトで指示すること。
+
+### 3.3 リクエストボディ（翻訳用途での推奨形）
+
+```json
+{
+  "model": "claude-haiku-5-5",
+  "max_tokens": 1024,
+  "system": [
+    {
+      "type": "text",
+      "text": "<固定の翻訳指示 + 用語集 + 会議コンテキスト>",
+      "cache_control": { "type": "ephemeral" }
+    }
+  ],
+  "messages": [
+    { "role": "user", "content": "<翻訳対象の原文>" }
+  ],
+  "thinking": { "type": "disabled" },
+  "output_config": { "effort": "low" }
+}
+```
+
+| フィールド | 仕様 | 状態 |
+|---|---|---|
+| `model` / `max_tokens` / `messages` | 必須 | ✅ |
+| `system` | string、または `{ type: "text", text, cache_control? }` の配列 | ✅ |
+| `output_config.effort` | `"low"` / `"medium"` / `"high"` / `"xhigh"` / `"max"`。**トップレベルではなく `output_config` の中に置く** | ✅ |
+| `thinking` | Haiku 5.5: `{ "type": "disabled" }` は effort が **`high` 以下のときのみ**有効（`xhigh` / `max` との組み合わせは 400）。Opus 5.5: **`disabled` を送るとどの effort でも 400** → `thinking` フィールド自体を省略する | ✅ |
+
+**Phase 1 での設定案（Researcher の推奨。最終的には Builder が実測して調整する）:**
+- **Haiku（仮訳）:** `output_config.effort: "low"`（公式は「チャット・単純な大量リクエストには `low`」と推奨）＋ `thinking: {type: "disabled"}` で最小遅延にする。思考トークンは `max_tokens` に含まれる点にも注意。
+- **Opus（精製）:** `thinking` は省略（常に adaptive で動く）＋ `output_config.effort: "low"` または `"medium"`。思考トークンは出力トークンとして課金されるため、`max_tokens` には思考分の余裕を持たせる。
+- **effort は会話の途中で変えない。** トップレベルの effort を変えるとメッセージ部分のキャッシュが無効になる。✅
+
+### 3.4 Prompt Caching
+
+| 項目 | 仕様 | 状態 |
+|---|---|---|
+| ブロック単位の指定 | 対象ブロックに `"cache_control": { "type": "ephemeral" }` を付ける | ✅ |
+| 1 時間 TTL | `"cache_control": { "type": "ephemeral", "ttl": "1h" }`（既定は 5 分。`"5m"` / `"1h"`） | ✅ |
+| 自動キャッシュ | リクエストのトップレベルに `"cache_control": { "type": "ephemeral" }` を置く | ✅ |
+| ブレークポイント上限 | **最大 4 個**（自動キャッシュも 1 枠を使う）。TTL を混在させる場合は、長い TTL のブロックを前に置く | ✅ |
+| **最小キャッシュ長** | **Haiku 5.5 / Opus 5.5 ともに 512 トークン**。これより短いとキャッシュされない（**エラーは出ず**、`cache_creation_input_tokens: 0` になるだけ） | ✅ |
+| キャッシュの評価順 | `tools` → `system` → `messages` の前方一致。**1 バイトでも変わると、それ以降のキャッシュはすべて無効** | ✅ |
+| キャッシュが効く条件 | キャッシュ対象部分が 100% 同一であること。組織単位（Claude API ではワークスペース単位）で分離される | ✅ |
+| 料金（Haiku 5.5, 100K 以下） | 5 分書き込み $0.125 / 1 時間書き込み $0.20 / 読み込み $0.01（$/MTok） | ✅ |
+| 料金（Opus 5.5） | 5 分書き込み $5 / 1 時間書き込み $8 / 読み込み **$0.20（基本料金の 0.05 倍）** | ✅ |
+| 一般則 | 書き込みは 5 分 TTL で 1.25 倍、1 時間 TTL で 2 倍。読み込みは 0.1 倍（Opus 5.5 は 0.05 倍） | ✅ |
+| モデル間の共有 | ❌ 記載なし。翻訳の 2 段階構成では **Haiku と Opus のキャッシュは別々になる前提**で設計すること（skill の資料にも「キャッシュはモデル単位」とある） | ⚠️ |
+
+**本プロジェクトへの適用:**
+- 固定の翻訳指示・用語集・会議コンテキストを `system` の先頭に置き、その最後のブロックに `cache_control` を付ける。**タイムスタンプなどリクエストごとに変わる値を `system` に入れない。**
+- `system` 部分が 512 トークン未満だとキャッシュされない。用語集が短いと Haiku のキャッシュは効かない可能性がある（コスト算出ではそれを前提にする）。
+- 会議中の発言間隔は通常 5 分以内なので、既定の 5 分 TTL で十分（キャッシュを読むたびに TTL がリセットされる）。
+- キャッシュが効いているかは `usage.cache_read_input_tokens` が 0 より大きいかで確認する。
+
+### 3.5 レスポンス（`usage` と `stop_reason`）
+
+公式の例（抜粋）:
+```json
+{
+  "id": "msg_013Zva2CMHLNnXjNJJKqJ2EF",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-opus-5-5",
+  "content": [ { "type": "text", "text": "Hi! My name is Claude.", "citations": null } ],
+  "stop_reason": "end_turn",
+  "stop_sequence": null,
+  "stop_details": null,
+  "usage": {
+    "input_tokens": 2095,
+    "cache_creation_input_tokens": 2051,
+    "cache_read_input_tokens": 2051,
+    "cache_creation": { "ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 0 },
+    "output_tokens": 503,
+    "output_tokens_details": { "thinking_tokens": 0 },
+    "inference_geo": "global"
+  }
+}
+```
+
+- **`content` には `thinking` ブロックが含まれることがある**（Opus 5.5 は思考が常に ON。表示の既定は `"omitted"` で中身は空文字）。**翻訳文は `type === "text"` のブロックだけから取り出す**こと。✅
+- `stop_reason` の値: `end_turn` / `max_tokens` / `stop_sequence` / `tool_use` / `pause_turn` / **`refusal`**（安全分類器による拒否。HTTP は 200 で返る）。`stop_details` は `refusal` のときだけ値が入る（`type: "refusal"`, `category`, `explanation`）。✅
+  - → `refusal` と `max_tokens` は**翻訳失敗（`translationStatus: 'error'`）として扱い、原文の表示と保存は続行する**（CLAUDE.md §3-3）。
+- 入力トークンの合計は `input_tokens + cache_creation_input_tokens + cache_read_input_tokens`。`output_tokens` は思考トークンを含む、課金上の正式な値。✅
+  - → `contracts.ts` の `SessionUsageMetrics`（`opusCacheReadTokens` など）は、これらのフィールドから集計できる。
+
+### 3.6 エラー（翻訳層の障害時フォールバックに使う）
+
+| HTTP | `error.type` | 意味 | 文字起こしへの影響 |
+|---|---|---|---|
+| 400 | `invalid_request_error` | リクエスト不正。**自分で設定した支出上限に達した場合も 400** | 翻訳のみ停止して警告を表示 |
+| 401 | `authentication_error` | キー不正・失効。CORS が拒否された場合（ZDR 組織）もこれ | 同上 |
+| 402 | `billing_error` | 支払い情報の問題（残高不足など） | 同上 |
+| 403 | `permission_error` | 権限なし | 同上 |
+| 404 | `not_found_error` | — | 同上 |
+| 413 | `request_too_large` | リクエストサイズ超過 | 同上 |
+| 429 | `rate_limit_error` | レート制限。**月間の支出上限に達した 429 には `retry-after` が付かず、解除されるまで失敗し続ける** | `retry-after` があれば待って再試行する |
+| 500 | `api_error` | 内部エラー。`x-should-retry: false` のときは再試行しない | バックオフして再試行 |
+| 504 | `timeout_error` | タイムアウト | 同上 |
+| 529 | `overloaded_error` | 過負荷 | 同上 |
+
+- エラーレスポンスの形: `{ "type": "error", "error": { "type": "...", "message": "..." }, "request_id": "req_..." }` ✅
+- 再試行: `retry-after` ヘッダーがあればその秒数だけ待つ。なければ指数バックオフ（SDK は 0.5〜8 秒）。SDK を使わない場合は `x-should-retry` と `retry-after` を自前で処理し、再試行回数に上限を設ける。✅
+- **どのエラーが起きても、ElevenLabs の WebSocket と IndexedDB への保存は止めない**（CLAUDE.md §3-3）。
+
+---
+
+## 4. 未解決事項（Step 2/3 で実機確認が必要）
+
+| # | 内容 | 確認する Step |
+|---|---|---|
+| U1 | `scribe_v3_live` で `turn_prediction` + `diarize` + `multilang_mode` + `include_language_detection` を同時に指定して接続できるか | Step 2 |
+| U2 | レスポンスの `language_code` は ISO 639-1 と 639-3 のどちらか（`ja` / `jpn`） | Step 2 |
+| U3 | クライアント側 VAD で音声送信を止めたときに `insufficient_audio_activity` で切断されるか、また `keepalive_interval_ms` でそれを防げるか | Step 2 |
+| U4 | `input_audio_chunk` のサイズ上限（`chunk_size_exceeded` になる閾値） | Step 2 |
+| U5 | `keyterms` の上限（50 語か 100 語か、1 語あたりの文字数上限） | Step 2 |
+| U6 | `diarize=true` の追加料金の有無 | Step 3（コスト算出） |
+| U7 | `turn_prediction` で接続したとき `session_started.config.commit_strategy` に何が返るか | Step 2 |
+| U8 | keyterm library の送信形式（Phase 1 では使わない） | 対象外 |
+| U9 | Haiku と Opus の間でキャッシュが共有されないこと（共有されない前提で設計する） | Step 3 |
+
+---
+
+## 5. 参照した一次情報（URL 一覧）
+
+**ElevenLabs**
+- https://elevenlabs.io/docs/api-reference/tokens/create
+- https://elevenlabs.io/docs/api-reference/authentication
+- https://elevenlabs.io/docs/api-reference/speech-to-text/v-1-speech-to-text-realtime
+- https://elevenlabs.io/docs/eleven-api/guides/how-to/speech-to-text/realtime/event-reference
+- https://elevenlabs.io/docs/eleven-api/guides/how-to/speech-to-text/realtime/diarization
+- https://elevenlabs.io/docs/eleven-api/guides/how-to/speech-to-text/realtime/language-options
+- https://elevenlabs.io/docs/eleven-api/guides/how-to/speech-to-text/realtime/client-side-streaming
+- https://elevenlabs.io/docs/eleven-api/guides/how-to/speech-to-text/realtime/server-side-streaming
+- https://elevenlabs.io/docs/overview/models
+- https://elevenlabs.io/docs/overview/capabilities/speech-to-text
+- https://elevenlabs.io/docs/changelog/2026/11/9
+- https://elevenlabs.io/docs/changelog/2026/11/17
+- https://elevenlabs.io/pricing/api
+
+**Anthropic**
+- https://platform.claude.com/docs/en/about-claude/models/overview
+- https://platform.claude.com/docs/en/models/haiku-5-5/overview
+- https://platform.claude.com/docs/en/models/opus-5-5/overview
+- https://platform.claude.com/docs/en/manage-claude/authentication
+- https://platform.claude.com/docs/en/api/versioning
+- https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+- https://platform.claude.com/docs/en/build-with-claude/effort
+- https://platform.claude.com/docs/en/build-with-claude/thinking
+- https://platform.claude.com/docs/en/api/messages/create
+- https://platform.claude.com/docs/en/api/errors

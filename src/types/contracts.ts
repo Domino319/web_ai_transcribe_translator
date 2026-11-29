@@ -1,0 +1,315 @@
+/**
+ * Web会議リアルタイム文字起こし・翻訳ツール（Phase 1）
+ * 共通データ型・モジュール間インターフェース契約
+ *
+ * 【不変条件】
+ * - すべてのモジュール（Audio / STT / Translation / Storage / UI / Workers）はこの型を唯一の正とする。
+ * - Phase 1 スコープ外のプロバイダー・機能向けフィールドを勝手に追加しないこと。
+ */
+
+// ============================================================================
+// 1. 基本列挙・設定型（BYOK / UI / VAD / 2段階翻訳）
+// ============================================================================
+
+/** 翻訳エンジンの動作モード */
+export type TranslationMode = 'off' | 'haiku_only' | 'haiku_opus';
+
+/** 字幕エリアの表示モード */
+export type DisplayMode = 'dual' | 'translation_only' | 'original_only';
+
+/** 字幕の文字サイズ */
+export type FontSize = 'sm' | 'md' | 'lg';
+
+/**
+ * BYOK APIキー設定
+ * @security ブラウザの localStorage のみに保存し、サーバーへ永続化しないこと
+ */
+export interface ApiKeyConfig {
+  elevenLabsApiKey: string;
+  anthropicApiKey: string;
+}
+
+/** 無音カット（VAD）およびマイク入力設定 */
+export interface AudioVadConfig {
+  /** 自分のマイク音声を1ストリーム合成に含めるか */
+  micEnabled: boolean;
+  /** ブラウザ内蔵エコーキャンセル（デフォルト true） */
+  echoCancellation: boolean;
+  /** 無音カット機能の ON/OFF */
+  vadEnabled: boolean;
+  /** 発話検知の音量閾値（dBFS 目安: -50 〜 -20） */
+  thresholdDb: number;
+  /** 語頭欠け防止のプリロールバッファ長（推奨: 300〜500ms） */
+  preRollMs: number;
+  /** 語尾欠け防止のハングオーバー長（推奨: 500〜1000ms） */
+  hangoverMs: number;
+}
+
+/** Claude 2段階翻訳（Haiku → Opus）の制御パラメータ */
+export interface OpusRefinementConfig {
+  /** 日本語（スペース区切りなし言語）で Opus 精製をスキップする文字数閾値（例: 15） */
+  minCharsNonSpaced: number;
+  /** 英語等のスペース区切り言語で Opus 精製をスキップする単語数閾値（例: 5） */
+  minWordsSpaced: number;
+  /** 同一話者の連続発話で Opus をまとめて発火させる文数上限（例: 3） */
+  maxSentencesPerBatch: number;
+  /** Opus に文脈として渡す直近の発言ブロック数（例: 6） */
+  contextWindowBlocks: number;
+  /** Anthropic Prompt Caching の有効化（デフォルト true） */
+  enablePromptCaching: boolean;
+}
+
+/** アプリケーション全体設定（localStorage 保存対象） */
+export interface AppSettings {
+  apiKeys: ApiKeyConfig;
+  translationMode: TranslationMode;
+  /** 翻訳先の基準言語（ISO 639-1 準拠, デフォルト 'ja'） */
+  targetLanguage: string;
+  /** 検出言語 === targetLanguage の場合に翻訳をスキップするか（デフォルト true） */
+  skipSameLanguage: boolean;
+  /** 専門用語辞書（ElevenLabs Keyterm Prompting および Claude 翻訳プロンプトへ共有） */
+  keyterms: string[];
+  /** 会議の前提コンテキスト（プロジェクト名・議題など） */
+  meetingContext: string;
+  audio: AudioVadConfig;
+  opusRefinement: OpusRefinementConfig;
+  ui: {
+    displayMode: DisplayMode;
+    fontSize: FontSize;
+  };
+}
+
+// ============================================================================
+// 2. リアルタイム接続・音声監視・コスト計測
+// ============================================================================
+
+export type ConnectionStatus =
+  | 'idle'
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'error';
+
+/** ヘッダー音量メーター・VAD ランプ用のリアルタイム監視状態 */
+export interface AudioMonitorState {
+  /** 会議タブ音声の正規化レベル（0.0 〜 1.0） */
+  tabLevel: number;
+  /** マイク音声の正規化レベル（0.0 〜 1.0） */
+  micLevel: number;
+  /** VAD が発話中と判定して送信しているか */
+  isSpeechActive: boolean;
+  /** タブ音声トラックが正常に取得できているか */
+  hasTabAudioTrack: boolean;
+}
+
+/** セッション単位の推定 API 使用量・コスト */
+export interface SessionUsageMetrics {
+  /** ElevenLabs へ実際に送信した音声時間（秒） */
+  sttAudioSeconds: number;
+  /** Haiku の累計入力・出力トークン */
+  haikuInputTokens: number;
+  haikuOutputTokens: number;
+  /** Opus の累計入力・キャッシュ読込・出力トークン */
+  opusInputTokens: number;
+  opusCacheReadTokens: number;
+  opusOutputTokens: number;
+  /** 概算コスト合計（USD） */
+  estimatedCostUsd: number;
+}
+
+// ============================================================================
+// 3. 発話・翻訳データ構造（UI 描画 ＆ IndexedDB 永続化のコア）
+// ============================================================================
+
+export type TranslationStatus =
+  | 'off'           // 翻訳機能自体が OFF
+  | 'skipped'       // 同一言語スキップ対象
+  | 'draft_pending' // Haiku 仮訳リクエスト中
+  | 'draft_ready'   // Haiku 仮訳完了（Opus スキップまたは待機中）
+  | 'refining'      // Opus 精製リクエスト中
+  | 'refined'       // Opus 精製完了（確定訳）
+  | 'error';        // 翻訳 API エラー（原文は保持・継続）
+
+/**
+ * 発話中（partial）の暫定データ
+ * @invariant DB に保存しない。翻訳 API にも絶対に送信しない。
+ */
+export interface PartialUtterance {
+  speakerId: string;
+  detectedLanguage?: string;
+  text: string;
+  updatedAtMs: number;
+}
+
+/**
+ * ElevenLabs Scribe から確定（committed）した 1 発話単位
+ */
+export interface UtteranceSegment {
+  segmentId: string;
+  timestampMs: number;
+  speakerId: string;
+  /** ElevenLabs が自動検出した言語コード（例: 'en', 'ja', 'zh', 'unknown'） */
+  detectedLanguage: string;
+  originalText: string;
+  /** Haiku による即時仮訳 */
+  draftTranslation?: string;
+  /** Opus による精製済み確定訳 */
+  refinedTranslation?: string;
+  translationStatus: TranslationStatus;
+  /** 翻訳失敗時のエラー概要（デバッグ・警告表示用） */
+  translationError?: string;
+  modelsUsed?: {
+    stt: string;
+    draft?: string;
+    refine?: string;
+  };
+}
+
+/**
+ * UI 表示およびターン単位精製のための連続発言ブロック
+ * 同一話者（speakerId）の連続発話を 1 ブロックに結合して高密度表示する。
+ */
+export interface SpeakerTurnBlock {
+  blockId: string;
+  sessionId: string;
+  speakerId: string;
+  startedAtMs: number;
+  updatedAtMs: number;
+  segments: UtteranceSegment[];
+}
+
+/** IndexedDB に保存される 1 会議分のセッションレコード */
+export interface MeetingSession {
+  sessionId: string;
+  title: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+  targetLanguage: string;
+  blocks: SpeakerTurnBlock[];
+  usage: SessionUsageMetrics;
+}
+
+/** 一覧表示用の軽量サマリー */
+export interface MeetingSessionSummary {
+  sessionId: string;
+  title: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+  segmentCount: number;
+  estimatedCostUsd: number;
+}
+
+/** JSON ローカルエクスポートのスキーマ */
+export interface SessionExportJson {
+  schemaVersion: '1.0';
+  exportedAtIso: string;
+  session: MeetingSession;
+}
+
+// ============================================================================
+// 4. モジュール間アダプター契約（疎結合の強制）
+// ============================================================================
+
+export interface SttCallbacks {
+  onPartial: (partial: PartialUtterance) => void;
+  onCommitted: (segment: UtteranceSegment) => void;
+  onStatusChange: (status: ConnectionStatus, detail?: string) => void;
+  onError: (error: Error) => void;
+}
+
+/** 文字起こし（STT）層の抽象インターフェース */
+export interface SttProviderAdapter {
+  connect(params: {
+    singleUseToken: string;
+    keyterms: string[];
+    callbacks: SttCallbacks;
+  }): Promise<void>;
+  /** 16kHz / 16bit / Mono PCM チャンクを送信 */
+  sendPcmChunk(pcmInt16: Int16Array): void;
+  disconnect(): void;
+}
+
+export interface TranslationResult {
+  translatedText: string;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens?: number;
+}
+
+/** 翻訳層の抽象インターフェース（STT 層からは直接依存しない） */
+export interface TranslationProviderAdapter {
+  /** Haiku による即時仮訳 */
+  translateDraft(params: {
+    apiKey: string;
+    text: string;
+    sourceLanguage: string;
+    targetLanguage: string;
+    keyterms: string[];
+    meetingContext: string;
+    recentContext: Array<{ speakerId: string; original: string; translation?: string }>;
+  }): Promise<TranslationResult>;
+
+  /** Opus によるターン／バッチ単位の高精度精製 */
+  refineSegments(params: {
+    apiKey: string;
+    segments: Array<{
+      segmentId: string;
+      speakerId: string;
+      sourceLanguage: string;
+      originalText: string;
+      draftTranslation?: string;
+    }>;
+    targetLanguage: string;
+    keyterms: string[];
+    meetingContext: string;
+    recentContext: Array<{ speakerId: string; original: string; translation?: string }>;
+    enablePromptCaching: boolean;
+  }): Promise<{
+    refinedBySegmentId: Record<string, string>;
+    model: string;
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadTokens: number;
+  }>;
+}
+
+/** IndexedDB 永続化リポジトリ契約 */
+export interface SessionRepository {
+  createSession(title: string, targetLanguage: string): Promise<MeetingSession>;
+  appendCommittedSegment(sessionId: string, segment: UtteranceSegment): Promise<SpeakerTurnBlock>;
+  updateSegmentTranslation(
+    sessionId: string,
+    segmentId: string,
+    patch: Partial<
+      Pick<
+        UtteranceSegment,
+        'draftTranslation' | 'refinedTranslation' | 'translationStatus' | 'translationError' | 'modelsUsed'
+      >
+    >
+  ): Promise<void>;
+  updateUsage(sessionId: string, usage: SessionUsageMetrics): Promise<void>;
+  getSession(sessionId: string): Promise<MeetingSession | null>;
+  listSessions(): Promise<MeetingSessionSummary[]>;
+  deleteSession(sessionId: string): Promise<void>;
+}
+
+// ============================================================================
+// 5. Cloudflare Workers API 契約（単回利用トークン発行のみ）
+// ============================================================================
+
+/**
+ * POST /api/elevenlabs/token
+ * ヘッダー `X-ElevenLabs-Api-Key` でユーザーのキーを受け取り、
+ * メモリ上でのみ ElevenLabs へ中継して単回利用トークンを返す。
+ * @security キーをログ出力・保存しないこと
+ */
+export interface ElevenLabsTokenResponse {
+  token: string;
+  expiresAtIso?: string;
+}
+
+export interface ApiErrorResponse {
+  error: string;
+  code: 'MISSING_API_KEY' | 'UPSTREAM_AUTH_FAILED' | 'UPSTREAM_ERROR';
+}

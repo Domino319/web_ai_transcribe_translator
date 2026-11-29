@@ -1,0 +1,179 @@
+/**
+ * AppSettings の localStorage 永続化
+ * @security API キーはこの localStorage 以外へ保存・送信・ログ出力しないこと（CLAUDE.md §3-1）。
+ */
+import type { AppSettings, DisplayMode, FontSize, TranslationMode } from '../types/contracts';
+
+const SETTINGS_KEY = 'meeting-translator.settings.v1';
+/** ヘッダーの [翻訳: ON] で復帰させる直近の翻訳モード（UI 状態。AppSettings 外） */
+const LAST_ON_MODE_KEY = 'meeting-translator.lastTranslationOnMode.v1';
+
+export type TranslationOnMode = Exclude<TranslationMode, 'off'>;
+
+/** Keyterms の UI 制限（docs/api_spec_verified.md §2.7: 安全側で最大 50 語・合計 1000 文字） */
+export const KEYTERMS_MAX_COUNT = 50;
+export const KEYTERMS_MAX_TOTAL_CHARS = 1000;
+
+export function createDefaultSettings(): AppSettings {
+  return {
+    apiKeys: { elevenLabsApiKey: '', anthropicApiKey: '' },
+    translationMode: 'off',
+    targetLanguage: 'ja',
+    skipSameLanguage: true,
+    keyterms: [],
+    meetingContext: '',
+    audio: {
+      micEnabled: true,
+      echoCancellation: true,
+      vadEnabled: true,
+      thresholdDb: -45,
+      preRollMs: 400,
+      hangoverMs: 800,
+    },
+    opusRefinement: {
+      minCharsNonSpaced: 15,
+      minWordsSpaced: 5,
+      maxSentencesPerBatch: 3,
+      contextWindowBlocks: 6,
+      enablePromptCaching: true,
+    },
+    ui: { displayMode: 'dual', fontSize: 'md' },
+  };
+}
+
+type JsonObject = Record<string, unknown>;
+
+function isObject(v: unknown): v is JsonObject {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+function str(v: unknown, fallback: string): string {
+  return typeof v === 'string' ? v : fallback;
+}
+function num(v: unknown, fallback: number): number {
+  return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+}
+function bool(v: unknown, fallback: boolean): boolean {
+  return typeof v === 'boolean' ? v : fallback;
+}
+export function oneOf<T extends string>(v: unknown, allowed: readonly T[], fallback: T): T {
+  return typeof v === 'string' && (allowed as readonly string[]).includes(v) ? (v as T) : fallback;
+}
+
+export const TRANSLATION_MODES: readonly TranslationMode[] = ['off', 'haiku_only', 'haiku_opus'];
+export const DISPLAY_MODES: readonly DisplayMode[] = ['dual', 'translation_only', 'original_only'];
+export const FONT_SIZES: readonly FontSize[] = ['sm', 'md', 'lg'];
+
+/** 保存値を検証しつつ既定値とマージする（壊れた値・古いスキーマでも起動できるように） */
+function normalize(raw: unknown): AppSettings {
+  const d = createDefaultSettings();
+  if (!isObject(raw)) return d;
+  const keys = isObject(raw.apiKeys) ? raw.apiKeys : {};
+  const audio = isObject(raw.audio) ? raw.audio : {};
+  const opus = isObject(raw.opusRefinement) ? raw.opusRefinement : {};
+  const ui = isObject(raw.ui) ? raw.ui : {};
+  return {
+    apiKeys: {
+      elevenLabsApiKey: str(keys.elevenLabsApiKey, ''),
+      anthropicApiKey: str(keys.anthropicApiKey, ''),
+    },
+    translationMode: oneOf(raw.translationMode, TRANSLATION_MODES, d.translationMode),
+    targetLanguage: str(raw.targetLanguage, d.targetLanguage) || d.targetLanguage,
+    skipSameLanguage: bool(raw.skipSameLanguage, d.skipSameLanguage),
+    keyterms: Array.isArray(raw.keyterms)
+      ? raw.keyterms.filter((t): t is string => typeof t === 'string')
+      : d.keyterms,
+    meetingContext: str(raw.meetingContext, d.meetingContext),
+    audio: {
+      micEnabled: bool(audio.micEnabled, d.audio.micEnabled),
+      echoCancellation: bool(audio.echoCancellation, d.audio.echoCancellation),
+      vadEnabled: bool(audio.vadEnabled, d.audio.vadEnabled),
+      thresholdDb: num(audio.thresholdDb, d.audio.thresholdDb),
+      preRollMs: num(audio.preRollMs, d.audio.preRollMs),
+      hangoverMs: num(audio.hangoverMs, d.audio.hangoverMs),
+    },
+    opusRefinement: {
+      minCharsNonSpaced: num(opus.minCharsNonSpaced, d.opusRefinement.minCharsNonSpaced),
+      minWordsSpaced: num(opus.minWordsSpaced, d.opusRefinement.minWordsSpaced),
+      maxSentencesPerBatch: num(opus.maxSentencesPerBatch, d.opusRefinement.maxSentencesPerBatch),
+      contextWindowBlocks: num(opus.contextWindowBlocks, d.opusRefinement.contextWindowBlocks),
+      enablePromptCaching: bool(opus.enablePromptCaching, d.opusRefinement.enablePromptCaching),
+    },
+    ui: {
+      displayMode: oneOf(ui.displayMode, DISPLAY_MODES, d.ui.displayMode),
+      fontSize: oneOf(ui.fontSize, FONT_SIZES, d.ui.fontSize),
+    },
+  };
+}
+
+export function loadSettings(): AppSettings {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    return normalize(raw ? (JSON.parse(raw) as unknown) : null);
+  } catch {
+    return createDefaultSettings();
+  }
+}
+
+/** 保存に成功したら true（容量超過・ストレージ無効化などで失敗した場合は false） */
+export function saveSettings(settings: AppSettings): boolean {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function loadLastOnMode(): TranslationOnMode {
+  try {
+    const v = localStorage.getItem(LAST_ON_MODE_KEY);
+    return v === 'haiku_only' || v === 'haiku_opus' ? v : 'haiku_opus';
+  } catch {
+    return 'haiku_opus';
+  }
+}
+
+/** 保存に成功したら true */
+export function saveLastOnMode(mode: TranslationOnMode): boolean {
+  try {
+    localStorage.setItem(LAST_ON_MODE_KEY, mode);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function hasAnthropicKey(settings: AppSettings): boolean {
+  return settings.apiKeys.anthropicApiKey.trim() !== '';
+}
+
+/** 翻訳が実効的に有効か（翻訳 ON かつ Anthropic キー設定済み）。CLAUDE.md §4-4 */
+export function isTranslationEffective(settings: AppSettings): boolean {
+  return settings.translationMode !== 'off' && hasAnthropicKey(settings);
+}
+
+/** 実際に画面へ適用する表示モード（翻訳が実効 OFF なら強制的に原文のみ） */
+export function effectiveDisplayMode(settings: AppSettings): DisplayMode {
+  return isTranslationEffective(settings) ? settings.ui.displayMode : 'original_only';
+}
+
+/** テキストエリア入力（1 行 1 語）→ keyterms 配列。重複・空行を除去し UI 制限を適用 */
+export function parseKeyterms(input: string): { terms: string[]; truncated: boolean } {
+  const seen = new Set<string>();
+  const all: string[] = [];
+  for (const line of input.split(/\r?\n/)) {
+    const t = line.trim();
+    if (t && !seen.has(t)) {
+      seen.add(t);
+      all.push(t);
+    }
+  }
+  const terms: string[] = [];
+  let total = 0;
+  for (const t of all) {
+    if (terms.length >= KEYTERMS_MAX_COUNT || total + t.length > KEYTERMS_MAX_TOTAL_CHARS) break;
+    terms.push(t);
+    total += t.length;
+  }
+  return { terms, truncated: terms.length < all.length };
+}

@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="referrer" content="no-referrer" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect width=%2216%22 height=%2216%22 rx=%223%22 fill=%22%232f6fdb%22/%3E%3C/svg%3E" />
+    <title>Meeting Translator (Phase 1)</title>
+  </head>
+  <body>
+    <div class="app">
+      <header class="app-header">
+        <div class="hdr-group">
+          <span id="conn-status" class="conn-status st-idle" title="接続ステータス">○ 待機中</span>
+          <button id="btn-dummy" type="button" class="btn btn-primary" title="ダミー会話（自動ストリーミング＋話者交代＋仮訳→精製）を再生">▶ ダミー会話再生</button>
+          <select id="dummy-speed" class="select" title="ダミー再生速度">
+            <option value="1">×1</option>
+            <option value="2">×2</option>
+            <option value="4">×4</option>
+          </select>
+        </div>
+
+        <div class="hdr-group">
+          <button id="btn-translation" type="button" class="btn toggle" aria-pressed="false">翻訳: OFF</button>
+        </div>
+
+        <div class="hdr-group seg-group" role="group" aria-label="表示モード">
+          <span class="hdr-label">表示:</span>
+          <button type="button" class="btn seg-btn" data-display="dual">原文+翻訳</button>
+          <button type="button" class="btn seg-btn" data-display="translation_only">翻訳のみ</button>
+          <button type="button" class="btn seg-btn" data-display="original_only">原文のみ</button>
+        </div>
+
+        <div class="hdr-group seg-group" role="group" aria-label="文字サイズ">
+          <span class="hdr-label">文字:</span>
+          <button type="button" class="btn seg-btn" data-font="sm">小</button>
+          <button type="button" class="btn seg-btn" data-font="md">中</button>
+          <button type="button" class="btn seg-btn" data-font="lg">大</button>
+        </div>
+
+        <div class="hdr-group hdr-right">
+          <button id="btn-follow" type="button" class="btn" title="自動スクロール追従の停止／再開">⏸ 追従停止</button>
+          <button id="btn-export-json" type="button" class="btn" title="表示中のセッションを JSON でダウンロード">JSON</button>
+          <button id="btn-export-md" type="button" class="btn" title="表示中のセッションを Markdown でダウンロード">MD</button>
+          <button id="btn-copy-md" type="button" class="btn" title="Markdown をクリップボードへコピー">MDコピー</button>
+          <button id="btn-history" type="button" class="btn">履歴</button>
+          <button id="btn-settings" type="button" class="btn">⚙ 設定</button>
+        </div>
+      </header>
+
+      <div id="banners" class="banners" aria-live="polite"></div>
+
+      <div id="session-bar" class="session-bar">
+        <span id="session-title" class="session-title">セッションなし</span>
+        <span id="session-stats" class="session-stats"></span>
+        <span id="translation-note" class="translation-note"></span>
+        <button id="btn-close-view" type="button" class="btn btn-small" hidden>閲覧を閉じる</button>
+      </div>
+
+      <main class="timeline-wrap">
+        <div id="timeline" class="timeline mode-original_only fs-md" tabindex="0">
+          <div class="col-heads" aria-hidden="true">
+            <div class="col-head col-head-orig">原文 (Original)</div>
+            <div class="col-head col-head-trans">翻訳 (Translation)</div>
+          </div>
+          <div id="timeline-list" class="timeline-list"></div>
+        </div>
+        <button id="new-badge" type="button" class="new-badge" hidden>↓ 新着の発言があります</button>
+      </main>
+    </div>
+
+    <!-- 設定モーダル（BYOK） -->
+    <dialog id="settings-dialog" class="dialog">
+      <div id="settings-form" class="dialog-body">
+        <h2 class="dialog-title">設定</h2>
+        <p class="note">API キーはこのブラウザの <code>localStorage</code> にのみ保存されます。サーバーには保存しません。</p>
+
+        <fieldset class="field-set">
+          <legend>API キー（BYOK）</legend>
+          <label class="field">
+            <span class="field-label">ElevenLabs API キー <span class="req">必須</span></span>
+            <span class="key-row">
+              <input id="set-el-key" type="text" class="secret-input masked" autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" data-1p-ignore data-lpignore="true" data-form-type="other" />
+              <button type="button" class="btn btn-small" data-reveal="set-el-key">表示</button>
+            </span>
+            <span class="hint">Step 2 で文字起こし接続に使用します（Step 1 のダミー再生では未使用）。</span>
+          </label>
+          <label class="field">
+            <span class="field-label">Anthropic API キー <span class="opt">任意</span></span>
+            <span class="key-row">
+              <input id="set-an-key" type="text" class="secret-input masked" autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" data-1p-ignore data-lpignore="true" data-form-type="other" />
+              <button type="button" class="btn btn-small" data-reveal="set-an-key">表示</button>
+            </span>
+            <span class="hint">未設定の場合、翻訳は無効（原文のみ表示）になります。Step 1 のダミー翻訳を確認するには任意の文字列を入力してください（送信はされません）。</span>
+          </label>
+        </fieldset>
+
+        <fieldset class="field-set">
+          <legend>翻訳</legend>
+          <label class="field">
+            <span class="field-label">翻訳モード</span>
+            <select id="set-mode" class="select">
+              <option value="off">OFF（文字起こしのみ）</option>
+              <option value="haiku_only">Claude Haiku 単段</option>
+              <option value="haiku_opus">Claude Haiku → Opus 2 段階精製</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label">翻訳先の言語</span>
+            <select id="set-target" class="select">
+              <option value="ja">日本語 (ja)</option>
+              <option value="en">English (en)</option>
+              <option value="zh">中文 (zh)</option>
+              <option value="ko">한국어 (ko)</option>
+              <option value="es">Español (es)</option>
+              <option value="fr">Français (fr)</option>
+              <option value="de">Deutsch (de)</option>
+              <option value="pt">Português (pt)</option>
+              <option value="it">Italiano (it)</option>
+              <option value="vi">Tiếng Việt (vi)</option>
+              <option value="th">ไทย (th)</option>
+              <option value="id">Bahasa Indonesia (id)</option>
+            </select>
+          </label>
+          <label class="field field-inline">
+            <input id="set-skip-same" type="checkbox" />
+            <span>検出言語が翻訳先と同じなら翻訳をスキップする</span>
+          </label>
+        </fieldset>
+
+        <fieldset class="field-set">
+          <legend>用語集・コンテキスト</legend>
+          <label class="field">
+            <span class="field-label">用語集（Keyterms・1 行に 1 語）</span>
+            <textarea id="set-keyterms" rows="4" spellcheck="false"></textarea>
+            <span id="keyterms-counter" class="hint"></span>
+          </label>
+          <label class="field">
+            <span class="field-label">会議コンテキスト（プロジェクト名・議題など）</span>
+            <textarea id="set-context" rows="3"></textarea>
+          </label>
+        </fieldset>
+
+        <div class="dialog-actions">
+          <button id="settings-cancel" type="button" class="btn">キャンセル</button>
+          <button id="settings-save" type="button" class="btn btn-primary">保存</button>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- 履歴ドロワー -->
+    <dialog id="history-dialog" class="dialog drawer">
+      <div class="dialog-body">
+        <div class="drawer-head">
+          <h2 class="dialog-title">会議履歴（このブラウザ内）</h2>
+          <button id="history-close" type="button" class="btn btn-small">閉じる</button>
+        </div>
+        <div id="history-list" class="history-list"></div>
+      </div>
+    </dialog>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
