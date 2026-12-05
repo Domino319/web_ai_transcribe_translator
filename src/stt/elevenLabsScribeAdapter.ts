@@ -203,8 +203,12 @@ export class ElevenLabsScribeAdapter implements SttProviderAdapter {
   private silenceCommitTimer: ReturnType<typeof setTimeout> | null = null;
   /** 最後のコミット後に音声を送ったか */
   private audioSinceCommit = false;
-  /** 送った commit: true に対する committed_transcript を待っているか（どの committed でも false に戻る） */
-  private awaitingCommit = false;
+  /**
+   * 送った commit: true のうち、まだ committed_transcript が届いていない数（どの committed でも 1 減らす。0 未満にしない）。
+   * 400ms の commit には、確定するものがなくても空の committed が 1 つ返る（§4.1 実機確認）。turn_prediction の確定でも
+   * 減るため実際より少なく数えることはあるが、多く数えることはない（再々監査対応の監査 W-1）
+   */
+  private pendingCommits = 0;
   /** 最後に commit: true を送った時刻 */
   private lastCommitSentAtMs = 0;
   /** 最後の committed_transcript の後に、中身のある partial が届いたか（まだ確定していない発言がある。W-a） */
@@ -346,7 +350,7 @@ export class ElevenLabsScribeAdapter implements SttProviderAdapter {
     if (this.sentChunks <= 3 || this.sentChunks % 100 === 0) diag('chunk_sent', { n: this.sentChunks, bytes: pcm.byteLength, commit });
     this.audioSinceCommit = !commit;
     if (commit) {
-      this.awaitingCommit = true;
+      this.pendingCommits++;
       this.lastCommitSentAtMs = Date.now();
     }
   }
@@ -358,22 +362,23 @@ export class ElevenLabsScribeAdapter implements SttProviderAdapter {
    * 待つ理由（どれもなくなった時点ですぐ終える。切断されたらすぐ終える）:
    * - 組み立て途中の committed がある
    * - 最後の committed の後に中身のある partial が届いている（まだ確定していない発言がある。W-a）
-   * - 送った commit への committed が来ていない（停止時の commit は上限まで、それより前の commit は
-   *   送ってから COMMIT_RESPONSE_WAIT_MS まで。N-a）
+   * - 送った commit の数だけ committed が来ていない（停止時に commit を送ったなら上限まで、送っていなければ
+   *   最後の commit から COMMIT_RESPONSE_WAIT_MS まで。N-a）
    * - 停止時に commit を送ってから FINISH_MIN_WAIT_MS たっていない（W-a）
    *
-   * commit: true を送った直後に届いた committed は、それより前に turn_prediction が区切った発言のことがあり、
-   * その後に自分の commit への committed（言いかけの部分）がまだ来る。committed が届いても awaitingCommit は
-   * どれへの応答か区別できずに false になるため、partial と最低待ち時間で取りこぼしを防ぐ（再監査 W-new-1・再々監査 W-a）
+   * 応答待ちの commit は数で持つ。無音時の commit の応答を待つ間に話して停止すると commit が 2 つ並ぶが、
+   * 先の応答だけで待ちを解かない（再々監査対応の監査 W-1）。
+   * ただし commit: true を送った直後に届いた committed は、それより前に turn_prediction が区切った発言のこともあり、
+   * どの commit への応答か区別できずに数を減らす。その後に自分の commit への committed（言いかけの部分）がまだ来るため、
+   * partial と最低待ち時間で取りこぼしを防ぐ（再監査 W-new-1・再々監査 W-a）
    */
   async finish(): Promise<void> {
     this.clearSilenceCommit();
     const startedAt = Date.now();
-    const shouldWait =
-      this.isReady &&
-      (this.audioSinceCommit ||
-        this.partialSinceCommitted ||
-        (this.awaitingCommit && startedAt - this.lastCommitSentAtMs < COMMIT_RESPONSE_WAIT_MS));
+    // 送ってから COMMIT_RESPONSE_WAIT_MS たっても応答のない commit は、もう待たない（N-a）。
+    // 数えたまま停止時の commit を足すと、停止が毎回上限まで延びるため
+    if (this.pendingCommits > 0 && startedAt - this.lastCommitSentAtMs >= COMMIT_RESPONSE_WAIT_MS) this.pendingCommits = 0;
+    const shouldWait = this.isReady && (this.audioSinceCommit || this.partialSinceCommitted || this.pendingCommits > 0);
     if (shouldWait) {
       let stopCommitAtMs: number | null = null;
       if (this.audioSinceCommit) {
@@ -401,10 +406,10 @@ export class ElevenLabsScribeAdapter implements SttProviderAdapter {
           let until = 0;
           if (stopCommitAtMs !== null) {
             until = stopCommitAtMs + FINISH_MIN_WAIT_MS;
-            // 停止時の commit への応答は上限まで待つ（emitReady で見直す）
-            if (this.awaitingCommit && this.lastCommitSentAtMs === stopCommitAtMs) return;
+            // 停止時の commit が最後の commit なので、応答待ちが残る間は上限まで待つ（emitReady で見直す）
+            if (this.pendingCommits > 0) return;
           }
-          if (this.awaitingCommit) until = Math.max(until, this.lastCommitSentAtMs + COMMIT_RESPONSE_WAIT_MS);
+          if (this.pendingCommits > 0) until = Math.max(until, this.lastCommitSentAtMs + COMMIT_RESPONSE_WAIT_MS);
           if (now >= until) return done('drained');
           checkTimer = setTimeout(check, until - now);
         };
@@ -412,7 +417,7 @@ export class ElevenLabsScribeAdapter implements SttProviderAdapter {
         check();
       });
       this.onDrained = null;
-      diag('finish_wait', { reason, ms: Date.now() - startedAt, stopCommit: stopCommitAtMs !== null });
+      diag('finish_wait', { reason, ms: Date.now() - startedAt, stopCommit: stopCommitAtMs !== null, pendingCommits: this.pendingCommits });
     }
     this.disconnect();
   }
@@ -451,7 +456,7 @@ export class ElevenLabsScribeAdapter implements SttProviderAdapter {
           this.diagCommittedChars.set(this.committedCount, chars);
           this.diagCommittedChars.delete(this.committedCount - DIAG_CHARS_HISTORY);
         }
-        this.awaitingCommit = false;
+        if (this.pendingCommits > 0) this.pendingCommits--;
         this.partialSinceCommitted = false;
         let speakerId: string | null | undefined = undefined;
         if (segmentIndex === null) speakerId = null; // 照合できないため話者は推定で確定
