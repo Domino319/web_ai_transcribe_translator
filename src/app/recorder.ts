@@ -113,8 +113,8 @@ export class Recorder {
           this.pendingSamples += samples;
         },
         onFatal: (message) => void this.end(`文字起こしを続けられないため、記録を停止しました: ${message}`),
+        // どちらも記録の終了後も残す（次の記録開始で消す）。W-4・再監査 Nit-5
         onNotice: (message) => this.callbacks.onWarning('stt-buffer', message),
-        // 記録の終了後も残すため、終了時に消す 'stt-buffer' とは別の警告にする（W-4）
         onDiscarded: (message) => this.callbacks.onWarning('stt-discarded', message),
       },
     });

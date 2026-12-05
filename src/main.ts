@@ -106,6 +106,8 @@ let stt: DummySttAdapter | null = null;
 let recorder: Recorder | null = null;
 /** 記録の開始・停止の処理中 */
 let recordBusy = false;
+/** 記録の停止処理中か（停止の待ちの間、開始処理の後始末でボタンが「記録停止」に戻らないようにする。再監査 Nit-1） */
+let recordStopping = false;
 const captureGuide = initCaptureGuide();
 const audioMonitor = new AudioMonitorView();
 /**
@@ -237,10 +239,10 @@ function applyTranslationControls(): void {
 
 /** 記録・ダミー再生のボタン状態（同時には動かさない） */
 function updateRecordButtons(): void {
-  el.btnRecord.disabled = readOnly || recordBusy || stt !== null;
-  el.btnRecord.textContent = recorder ? '■ 記録停止' : '● 記録開始';
+  el.btnRecord.disabled = readOnly || recordBusy || recordStopping || stt !== null;
+  el.btnRecord.textContent = recordStopping ? '■ 停止中…' : recorder ? '■ 記録停止' : '● 記録開始';
   el.btnRecord.classList.toggle('recording', recorder !== null);
-  el.btnDummy.disabled = readOnly || recordBusy || recorder !== null;
+  el.btnDummy.disabled = readOnly || recordBusy || recordStopping || recorder !== null;
 }
 
 // ------------------------------------------------------------------ セッション表示
@@ -437,7 +439,7 @@ async function startRecording(): Promise<void> {
   try {
     const sources = await chooseSources();
     if (!sources) return;
-    for (const key of ['rec-start', 'rec-capture', 'rec-ended', 'rec-stt-discarded']) banners.dismiss(key);
+    for (const key of ['rec-start', 'rec-capture', 'rec-ended', 'rec-stt-buffer', 'rec-stt-discarded']) banners.dismiss(key);
 
     let session: MeetingSession;
     try {
@@ -457,7 +459,9 @@ async function startRecording(): Promise<void> {
         onStatus: setConnStatus,
         onMonitor: (m) => audioMonitor.update(m, recorder !== null),
         onAudioSeconds: (seconds) => addUsage(sessionId, { sttAudioSeconds: seconds }),
-        onWarning: showRecWarning,
+        // 音声を捨てた警告は記録の終了後も残るため、どの記録についての警告かを文の頭に付ける（再々監査 N-e）
+        onWarning: (key, message) =>
+          showRecWarning(key, message && (key === 'stt-buffer' || key === 'stt-discarded') ? `「${session.title}」: ${message}` : message),
         onEnded: (reason) => {
           finishRecording(rec);
           banners.show('rec-ended', 'warn', reason);
@@ -493,7 +497,8 @@ function finishRecording(rec: Recorder): void {
   recorder = null;
   controller.endLiveSession();
   setConnStatus('idle');
-  for (const key of ['rec-mic', 'rec-stt-buffer']) banners.dismiss(key);
+  // 音声を捨てた警告（rec-stt-buffer・rec-stt-discarded）は記録に欠けがあることを示すため残す（再監査 Nit-5）
+  banners.dismiss('rec-mic');
   audioMonitor.update({ tabLevel: 0, micLevel: 0, isSpeechActive: false, hasTabAudioTrack: false }, false);
   updateRecordButtons();
   // 記録中の翻訳の一時停止を解き、元の表示に戻す（W-3）
@@ -504,14 +509,13 @@ function finishRecording(rec: Recorder): void {
 async function stopRecording(): Promise<void> {
   const rec = recorder;
   if (!rec) return;
-  recordBusy = true;
+  recordStopping = true;
   updateRecordButtons();
-  el.btnRecord.textContent = '■ 停止中…';
   try {
     await rec.stop();
   } finally {
+    recordStopping = false;
     finishRecording(rec);
-    recordBusy = false;
     updateRecordButtons();
   }
 }
@@ -579,7 +583,7 @@ el.btnDummy.addEventListener('click', () => {
 });
 
 el.btnRecord.addEventListener('click', () => {
-  if (readOnly || recordBusy) return;
+  if (readOnly || recordBusy || recordStopping) return;
   if (recorder) void stopRecording();
   else void startRecording();
 });

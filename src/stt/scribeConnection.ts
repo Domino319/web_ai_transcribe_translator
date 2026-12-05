@@ -6,9 +6,12 @@
  *     none      → 再接続しない（記録を止めて知らせる）
  *     immediate → すぐ再接続
  *     backoff   → 指数バックオフで再接続
- *     on_speech → 無音待機。次に音声（VAD が送信を始めたチャンク）が来た時点で再接続する（無音 PCM は送らない: §2.6）。
+ *     on_speech → 無音待機。次に音声（VAD が送信を始めたチャンク）が来た時点で再接続する（無音 PCM は送り続けない: §2.6。
+ *                 ただし、未確定の発言を確定させる commit: true を載せるため、無音時と停止時に 400ms の無音を 1 回ずつ送る: §4.1）。
  *                 実機では無音約 15 秒でエラー通知なしの close 1000 になるため、それもこの扱いにする（§4.1）。
  *                 ただし session_started の後の切断だけ。開始前の切断は失敗として数えてバックオフする（W-2）
+ * - 連続失敗の回数は、接続できたときではなく発言が確定したときに 0 に戻す。つないだ直後に制限エラーで切られ続けても、
+ *   バックオフが広がり MAX_CONSECUTIVE_FAILURES 回で止まる（§2.4「バックオフして再接続」。再監査 W-new-2）。
  * - 接続していない間の音声は最大 BUFFER_MAX_SECONDS 秒ためておき、接続後に順番どおり送る（語頭を欠かさない）。
  * - 停止処理（beginStop → stop）の中では新しい接続を始めない。接続中で送信待ちの音声があれば上限時間つきで接続を待って送り切り、
  *   送れなかった音声は秒数を知らせる（停止時・再接続を諦めたとき。W-4）。
@@ -34,9 +37,9 @@ export interface ScribeConnectionCallbacks {
   onAudioSent: (samples: number) => void;
   /** 再接続できないエラー。記録を止めること */
   onFatal: (message: string) => void;
-  /** 一時的な警告（null で解除） */
-  onNotice: (message: string | null) => void;
-  /** 停止時に送れずに捨てた音声の知らせ（記録の終了後も残す警告） */
+  /** 接続できない間に古い音声を捨てた知らせ（記録の終了後も残す警告。再監査 Nit-5） */
+  onNotice: (message: string) => void;
+  /** 停止時・再接続を諦めたときに送れずに捨てた音声の知らせ（記録の終了後も残す警告） */
   onDiscarded: (message: string) => void;
 }
 
@@ -57,6 +60,8 @@ export class ScribeConnection {
   private stopRequested = false;
   /** 進行中の connect()（停止時に接続を待つため） */
   private connecting: Promise<string | null> | null = null;
+  /** 進行中の停止処理（2 回呼ばれても同じ完了を待たせる。再監査 Nit-4） */
+  private stopping: Promise<void> | null = null;
 
   constructor(
     private readonly opts: {
@@ -112,7 +117,12 @@ export class ScribeConnection {
    * 接続中で送信待ちの音声があれば、上限時間つきで接続を待ち、その音声を送ってから終える（音声がなければ待たない）。
    * 送れなかった音声は onDiscarded で知らせる（W-4）。
    */
-  async stop(): Promise<void> {
+  stop(): Promise<void> {
+    this.stopping ??= this.runStop();
+    return this.stopping;
+  }
+
+  private async runStop(): Promise<void> {
     if (this.state === 'stopped') return;
     this.beginStop();
     const connecting = this.connecting;
@@ -127,7 +137,7 @@ export class ScribeConnection {
         }),
       ]);
       if (timer) clearTimeout(timer);
-      // 待っている間に別の stop() が済ませていれば終わり（状態は await 中に変わりうるため読み直す）
+      // 待っている間に再接続を諦めて止まっていれば終わり（状態は await 中に変わりうるため読み直す）
       if (this.isStopped()) return;
     }
     // 接続済みなら、ためていた音声を先に送り切る
@@ -135,23 +145,29 @@ export class ScribeConnection {
     this.state = 'stopped';
     const adapter = this.adapter;
     this.adapter = null;
-    this.discardBuffer(true);
+    this.discardBuffer('stop');
     // 接続待ちが上限時間を過ぎた場合、ここで接続を中止する（connect() は adapter の reject で終わる）
     if (adapter) await adapter.finish();
     this.opts.callbacks.onStatus('idle');
   }
 
-  /** 送れなかった送信待ちの音声を捨て、捨てた秒数を知らせる（W-4。停止時と、再接続を諦めたとき） */
-  private discardBuffer(notify: boolean): void {
+  /**
+   * 送れなかった送信待ちの音声を捨て、捨てた秒数を知らせる（W-4）。
+   * @param reason stop: 停止時 / give_up: 再接続を諦めたとき / null: 知らせない
+   */
+  private discardBuffer(reason: 'stop' | 'give_up' | null): void {
     const discardedSamples = this.bufferedSamples;
     this.buffer = [];
     this.bufferedSamples = 0;
-    if (discardedSamples === 0 || !notify) return;
-    diag('buffer_discarded', { samples: discardedSamples });
-    this.opts.callbacks.onDiscarded(
-      // 0.1 秒未満でも「0.0 秒」と出さないよう切り上げる
-      `記録の停止時に文字起こしサーバーへ接続できていなかったため、最後の音声 ${(Math.ceil((discardedSamples / SCRIBE_SAMPLE_RATE) * 10) / 10).toFixed(1)} 秒分を文字起こしできませんでした。`
-    );
+    if (discardedSamples === 0 || reason === null) return;
+    diag('buffer_discarded', { samples: discardedSamples, reason });
+    // 0.1 秒未満でも「0.0 秒」と出さないよう切り上げる
+    const seconds = (Math.ceil((discardedSamples / SCRIBE_SAMPLE_RATE) * 10) / 10).toFixed(1);
+    const when =
+      reason === 'stop'
+        ? '記録の停止時に文字起こしサーバーへ接続できていなかったため'
+        : '文字起こしサーバーへの再接続を諦めたため';
+    this.opts.callbacks.onDiscarded(`${when}、最後の音声 ${seconds} 秒分を文字起こしできませんでした。`);
   }
 
   private enqueue(pcm: Int16Array): void {
@@ -225,7 +241,11 @@ export class ScribeConnection {
             if (this.adapter === adapter) this.opts.callbacks.onPartial(p);
           },
           // 停止処理中（finish）の最後の確定も届けるため、アダプターの一致は見ない
-          onCommitted: (s) => this.opts.callbacks.onCommitted(s),
+          onCommitted: (s) => {
+            // 発言が確定した＝この接続は正常に動いている。連続失敗の回数はここで 0 に戻す（再監査 W-new-2）
+            if (this.adapter === adapter) this.failures = 0;
+            this.opts.callbacks.onCommitted(s);
+          },
           onStatusChange: () => undefined, // 表示する状態はこのクラスが決める
           onError: (err) => this.handleDrop(adapter, err),
         },
@@ -243,10 +263,11 @@ export class ScribeConnection {
       return null;
     }
     this.state = 'live';
-    this.failures = 0;
+    // 連続失敗の回数は session_started では 0 に戻さない（最初の発言の確定で戻す）。
+    // つないだ直後に rate_limited などで切られ続けた場合も、回数が増えてバックオフが広がり、上限で止まるようにする（再監査 W-new-2）
     this.everConnected = true;
     this.opts.callbacks.onStatus('connected');
-    this.opts.callbacks.onNotice(null);
+    // 古い音声を捨てた警告は、再接続しても消さない（記録に欠けがあることを残す。再監査 Nit-5）
     this.flushBuffer();
     return null;
   }
@@ -299,7 +320,7 @@ export class ScribeConnection {
       this.state = 'stopped';
       // この後の stop() は何もしないため、ここで送れなかった音声を知らせる
       // （最初の接続での失敗は、開始できなかったことを呼び出し側が知らせる）
-      this.discardBuffer(!this.starting);
+      this.discardBuffer(this.starting ? null : 'give_up');
       this.opts.callbacks.onStatus('error', msg);
       // start() の最初の接続では呼び出し側が reject として受け取るため、それ以外のときだけ onFatal を呼ぶ
       if (!this.starting) this.opts.callbacks.onFatal(msg);

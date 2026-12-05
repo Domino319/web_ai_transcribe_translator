@@ -33,6 +33,31 @@ const KEEPALIVE_INTERVAL_MS = 5000;
 const ASSEMBLY_TIMEOUT_MS = 3000;
 /** 記録停止時、最後のコミット結果を待つ上限 */
 const FINISH_TIMEOUT_MS = 3000;
+/**
+ * 記録停止時、停止時に送った commit から最低限待つ時間（再々監査 W-a）。
+ * 停止の直前に turn_prediction の確定が届いた後、言いかけの部分の partial がまだ来ていなくても、
+ * 自分の commit への committed（実機で 0.2〜0.7 秒）を取りこぼさないため
+ */
+const FINISH_MIN_WAIT_MS = 800;
+/**
+ * 停止より前に送った commit（無音時の commit）への応答を待つのは、送ってからこの時間まで（再々監査 N-a）。
+ * 確定済みの状態で送った無音時の commit にはサーバーが何も返さないことがあり、待ち続けると停止が毎回上限まで延びる
+ */
+const COMMIT_RESPONSE_WAIT_MS = 1500;
+/**
+ * 最後に音声を送ってからこの時間たっても確定していなければ、commit: true を送る。
+ * クライアント側 VAD が無音を送らないため、turn_prediction は話し終わりを判断できず、
+ * 無音約 15 秒の切断で未確定の発言が捨てられる（docs/api_spec_verified.md §4.1。実機で再現）
+ */
+const SILENCE_COMMIT_MS = 2000;
+/** commit 用の無音チャンク 1 つの長さ（100ms。実機で確認済みの大きさ: §4.1 U4） */
+const COMMIT_CHUNK_SAMPLES = SCRIBE_SAMPLE_RATE / 10;
+/**
+ * commit 用に送る無音チャンクの数（計 400ms。最後の 1 つに commit: true を載せる）。
+ * 未確定の音声が 0.3 秒未満で commit すると、サーバーが commit_throttled でセッションを閉じる（§4.1 実機確認）。
+ * 確定するものがない状態（turn_prediction で確定済みなど）でも閉じられないよう、0.3 秒を余裕をもって超える無音を送る
+ */
+const COMMIT_CHUNKS = 4;
 /** 診断用に committed の文字数を覚えておく件数（W-5） */
 const DIAG_CHARS_HISTORY = 50;
 /** 話者が決まらなかった場合の ID */
@@ -174,10 +199,16 @@ export class ElevenLabsScribeAdapter implements SttProviderAdapter {
   private lastPartialLanguage: string | null = null;
   private lastSpeaker: string | null = null;
   private assemblyTimer: ReturnType<typeof setTimeout> | null = null;
+  /** 無音が続いたときに commit: true を送るタイマー */
+  private silenceCommitTimer: ReturnType<typeof setTimeout> | null = null;
   /** 最後のコミット後に音声を送ったか */
   private audioSinceCommit = false;
-  /** finish() で送った commit: true に対する committed_transcript を待っているか */
+  /** 送った commit: true に対する committed_transcript を待っているか（どの committed でも false に戻る） */
   private awaitingCommit = false;
+  /** 最後に commit: true を送った時刻 */
+  private lastCommitSentAtMs = 0;
+  /** 最後の committed_transcript の後に、中身のある partial が届いたか（まだ確定していない発言がある。W-a） */
+  private partialSinceCommitted = false;
   private onDrained: (() => void) | null = null;
   private sentChunks = 0;
   /** 受信した committed_transcript の数 */
@@ -246,6 +277,7 @@ export class ElevenLabsScribeAdapter implements SttProviderAdapter {
       ws.onclose = (e: CloseEvent) => {
         diag('ws_close', { code: e.code, reason: e.reason, wasClean: e.wasClean, started: this.started, sentChunks: this.sentChunks });
         this.ws = null;
+        this.clearSilenceCommit();
         // 切断時点で組み立て途中の発話は、わかっている情報で確定させる
         this.emitReady(true);
         this.onDrained?.();
@@ -278,6 +310,26 @@ export class ElevenLabsScribeAdapter implements SttProviderAdapter {
   sendPcmChunk(pcmInt16: Int16Array): void {
     if (!this.isReady || !this.ws || pcmInt16.length === 0) return;
     this.sendAudio(pcmInt16, false);
+    this.clearSilenceCommit();
+    this.silenceCommitTimer = setTimeout(() => this.commitAfterSilence(), SILENCE_COMMIT_MS);
+  }
+
+  /** 無音が続いたので、まだ確定していない音声を確定させる（§2.3 の commit: true） */
+  private commitAfterSilence(): void {
+    this.silenceCommitTimer = null;
+    if (!this.isReady || !this.audioSinceCommit) return;
+    diag('silence_commit', { afterMs: SILENCE_COMMIT_MS });
+    this.sendCommit();
+  }
+
+  /** 無音チャンクを COMMIT_CHUNKS 個送り、最後の 1 つに commit: true を載せる */
+  private sendCommit(): void {
+    for (let i = 0; i < COMMIT_CHUNKS; i++) this.sendAudio(new Int16Array(COMMIT_CHUNK_SAMPLES), i === COMMIT_CHUNKS - 1);
+  }
+
+  private clearSilenceCommit(): void {
+    if (this.silenceCommitTimer) clearTimeout(this.silenceCommitTimer);
+    this.silenceCommitTimer = null;
   }
 
   private sendAudio(pcm: Int16Array, commit: boolean): void {
@@ -293,32 +345,81 @@ export class ElevenLabsScribeAdapter implements SttProviderAdapter {
     this.sentChunks++;
     if (this.sentChunks <= 3 || this.sentChunks % 100 === 0) diag('chunk_sent', { n: this.sentChunks, bytes: pcm.byteLength, commit });
     this.audioSinceCommit = !commit;
-    if (commit) this.awaitingCommit = true;
+    if (commit) {
+      this.awaitingCommit = true;
+      this.lastCommitSentAtMs = Date.now();
+    }
   }
 
   /**
    * 記録停止時: 未コミットの音声があれば短い無音チャンクで commit: true を送り（§2.3）、
-   * 最後の committed（話者・言語の組み立てを含む）を待ってから切断する。
+   * 最後の committed（話者・言語の組み立てを含む）を待ってから切断する。全体の上限は FINISH_TIMEOUT_MS。
+   *
+   * 待つ理由（どれもなくなった時点ですぐ終える。切断されたらすぐ終える）:
+   * - 組み立て途中の committed がある
+   * - 最後の committed の後に中身のある partial が届いている（まだ確定していない発言がある。W-a）
+   * - 送った commit への committed が来ていない（停止時の commit は上限まで、それより前の commit は
+   *   送ってから COMMIT_RESPONSE_WAIT_MS まで。N-a）
+   * - 停止時に commit を送ってから FINISH_MIN_WAIT_MS たっていない（W-a）
+   *
+   * commit: true を送った直後に届いた committed は、それより前に turn_prediction が区切った発言のことがあり、
+   * その後に自分の commit への committed（言いかけの部分）がまだ来る。committed が届いても awaitingCommit は
+   * どれへの応答か区別できずに false になるため、partial と最低待ち時間で取りこぼしを防ぐ（再監査 W-new-1・再々監査 W-a）
    */
   async finish(): Promise<void> {
-    if (this.isReady && this.audioSinceCommit) {
-      // 100ms の無音（コミットを載せるためのチャンク）
-      this.sendAudio(new Int16Array(SCRIBE_SAMPLE_RATE / 10), true);
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, FINISH_TIMEOUT_MS);
-        this.onDrained = () => {
-          if (this.awaitingCommit || this.pending.length > 0) return;
+    this.clearSilenceCommit();
+    const startedAt = Date.now();
+    const shouldWait =
+      this.isReady &&
+      (this.audioSinceCommit ||
+        this.partialSinceCommitted ||
+        (this.awaitingCommit && startedAt - this.lastCommitSentAtMs < COMMIT_RESPONSE_WAIT_MS));
+    if (shouldWait) {
+      let stopCommitAtMs: number | null = null;
+      if (this.audioSinceCommit) {
+        // 400ms の無音（最後のチャンクに commit: true）
+        this.sendCommit();
+        stopCommitAtMs = this.lastCommitSentAtMs;
+      }
+      const reason = await new Promise<string>((resolve) => {
+        let checkTimer: ReturnType<typeof setTimeout> | null = null;
+        const done = (why: string): void => {
           clearTimeout(timer);
-          resolve();
+          if (checkTimer) clearTimeout(checkTimer);
+          checkTimer = null;
+          resolve(why);
         };
+        const timer = setTimeout(() => done('timeout'), FINISH_TIMEOUT_MS);
+        const check = (): void => {
+          if (checkTimer) clearTimeout(checkTimer);
+          checkTimer = null;
+          // 切断済みなら、これ以上届かない（組み立て途中の発話は onclose で確定済み）
+          if (!this.ws) return done('closed');
+          // 次の committed（emitReady → onDrained）で見直す
+          if (this.pending.length > 0 || this.partialSinceCommitted) return;
+          const now = Date.now();
+          let until = 0;
+          if (stopCommitAtMs !== null) {
+            until = stopCommitAtMs + FINISH_MIN_WAIT_MS;
+            // 停止時の commit への応答は上限まで待つ（emitReady で見直す）
+            if (this.awaitingCommit && this.lastCommitSentAtMs === stopCommitAtMs) return;
+          }
+          if (this.awaitingCommit) until = Math.max(until, this.lastCommitSentAtMs + COMMIT_RESPONSE_WAIT_MS);
+          if (now >= until) return done('drained');
+          checkTimer = setTimeout(check, until - now);
+        };
+        this.onDrained = check;
+        check();
       });
       this.onDrained = null;
+      diag('finish_wait', { reason, ms: Date.now() - startedAt, stopCommit: stopCommitAtMs !== null });
     }
     this.disconnect();
   }
 
   disconnect(): void {
     this.closedByUs = true;
+    this.clearSilenceCommit();
     if (this.assemblyTimer) clearTimeout(this.assemblyTimer);
     this.assemblyTimer = null;
     this.emitReady(true);
@@ -351,6 +452,7 @@ export class ElevenLabsScribeAdapter implements SttProviderAdapter {
           this.diagCommittedChars.delete(this.committedCount - DIAG_CHARS_HISTORY);
         }
         this.awaitingCommit = false;
+        this.partialSinceCommitted = false;
         let speakerId: string | null | undefined = undefined;
         if (segmentIndex === null) speakerId = null; // 照合できないため話者は推定で確定
         else if (this.earlyDiarized.has(segmentIndex)) {
@@ -431,6 +533,7 @@ export class ElevenLabsScribeAdapter implements SttProviderAdapter {
     const text = getString(msg, 'text') ?? '';
     // keepalive の空 partial は表示しない（§2.6）
     if (text.trim() === '') return;
+    this.partialSinceCommitted = true;
     const words = getWords(msg);
     let speaker: string | null = null;
     for (let i = words.length - 1; i >= 0; i--) {
