@@ -193,6 +193,8 @@ controller.subscribe((e) => {
   switch (e.type) {
     case 'reset':
       timeline.reset(controller.session?.blocks ?? [], EMPTY_MESSAGE);
+      // 表示を作り直したので、表示の更新に失敗した知らせは不要になる
+      banners.dismiss('settle');
       break;
     case 'block':
       timeline.upsertBlock(e.block, e.newSegment);
@@ -317,6 +319,14 @@ function exportSession(session: MeetingSession, format: 'json' | 'md'): void {
   else downloadSessionMarkdown(session);
 }
 
+/** 閲覧中の会議の翻訳中の発言を「中断」として表示し直す。失敗しても reject を残さず、バナーで知らせる */
+function settleShownTranslations(): void {
+  controller.settleShownTranslations().catch((e: unknown) => {
+    const message = e instanceof Error ? e.message : String(e);
+    banners.show('settle', 'error', `翻訳状態の表示の更新に失敗しました。「閲覧を閉じる」を押してから、履歴でこの会議を開き直してください: ${message}`);
+  });
+}
+
 const historyDrawer = initHistoryDrawer({
   repo,
   beforeList: () => controller.flush(),
@@ -334,7 +344,7 @@ const historyDrawer = initHistoryDrawer({
     const ok = await controller.openSession(sessionId, settleInterrupted);
     if (!ok) banners.show('history', 'error', '会議データが見つかりませんでした。');
     // 閲覧専用として開いている間に主タブへ切り替わった場合は、完了しなくなった翻訳を「中断」として扱い直す
-    else if (!settleInterrupted && !readOnly) void controller.settleShownTranslations();
+    else if (!settleInterrupted && !readOnly) settleShownTranslations();
     return true;
   },
   onDelete: async (sessionId) => {
@@ -443,7 +453,7 @@ void claimPrimaryTab(() => {
   applySettingsToUi();
   applyTabRole();
   // 翻訳していた主タブが閉じられたため、閲覧中の会議の翻訳中の発言は完了しない。「中断」として表示し直す
-  void controller.settleShownTranslations();
+  settleShownTranslations();
 }).then((primary) => {
   // 待機中にすでに主タブへ切り替わっていた場合は、閲覧専用に戻さない
   if (primary) readOnly = false;
