@@ -66,17 +66,29 @@ const fontButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[da
 // ------------------------------------------------------------------ 状態
 
 let settings: AppSettings = loadSettings();
+/** localStorage に保存する翻訳モード。別タブで変更されると、このタブで使用中の settings.translationMode と異なる */
+let savedTranslationMode = settings.translationMode;
 const repo = new IndexedDbSessionRepository();
 const banners = new Banners(el.banners);
-const controller = new SessionController(repo, (e) =>
-  banners.show('storage', 'error', `ブラウザ内保存（IndexedDB）に失敗しました: ${e.message}。表示は継続しています。`)
-);
+const controller = new SessionController(repo, (e) => {
+  if (!e) {
+    banners.dismiss('storage');
+    return;
+  }
+  banners.show(
+    'storage',
+    'error',
+    `ブラウザ内保存（IndexedDB）に失敗しました: ${e.message}。表示は継続し、未保存の内容は後で再試行します（このタブを閉じないでください）。`
+  );
+});
 const timeline = new Timeline(el.timeline, el.timelineList, el.newBadge, (following) => {
   el.btnFollow.textContent = following ? '⏸ 追従停止' : '▶ 追従再開';
   el.btnFollow.classList.toggle('active', !following);
 });
 
 let stt: DummySttAdapter | null = null;
+/** 記録中の会議の翻訳条件。別タブの設定変更では変えず、このタブの設定画面で変更したときだけ変える */
+let meetingLanguage: Pick<AppSettings, 'targetLanguage' | 'skipSameLanguage'> | null = null;
 /**
  * 会議ごとの累計使用量（sessionId → 使用量）。
  * 終了済み会議の翻訳が後から完了しても、他会議の使用量や IndexedDB を上書きしないよう会議単位で保持する。
@@ -90,8 +102,10 @@ const EMPTY_MESSAGE = '「▶ ダミー会話再生」で会話のシミュレ�
 // ------------------------------------------------------------------ 設定の適用
 
 function setSettings(next: AppSettings): void {
+  // このタブで翻訳モードを変えたときだけ、保存済みの値を置き換える
+  if (next.translationMode !== settings.translationMode) savedTranslationMode = next.translationMode;
   settings = next;
-  if (!saveSettings(next)) {
+  if (!saveSettings({ ...next, translationMode: savedTranslationMode })) {
     banners.show('settings', 'error', '設定を localStorage に保存できませんでした。');
   }
   applySettingsToUi();
@@ -99,6 +113,7 @@ function setSettings(next: AppSettings): void {
 
 // 別タブの変更を取り込む。翻訳モードと表示設定はタブごとに保ち、記録中の会議の翻訳が勝手に切り替わらないようにする
 onSettingsSavedInOtherTab((saved) => {
+  savedTranslationMode = saved.translationMode;
   settings = { ...saved, translationMode: settings.translationMode, ui: settings.ui };
   applySettingsToUi();
 });
@@ -209,7 +224,7 @@ function addUsage(sessionId: string, delta: Partial<SessionUsageMetrics>): void 
  * 翻訳の成否は ① に影響しない（CLAUDE.md §3-3）。partial ではここを通らない（§4-5）。
  */
 function handleCommitted(sessionId: string, segment: UtteranceSegment, adapter: DummySttAdapter): void {
-  const snapshot = settings;
+  const snapshot: AppSettings = { ...settings, ...meetingLanguage };
   let status: TranslationStatus = 'off';
   if (isTranslationEffective(snapshot)) {
     status =
@@ -232,7 +247,9 @@ async function startDummy(): Promise<void> {
   el.btnDummy.disabled = true;
   try {
     const title = `ダミー会議 ${formatDateTime(Date.now())}`;
-    const session = await controller.startLiveSession(title, settings.targetLanguage);
+    const { targetLanguage, skipSameLanguage } = settings;
+    meetingLanguage = { targetLanguage, skipSameLanguage };
+    const session = await controller.startLiveSession(title, targetLanguage);
     liveUsage.set(session.sessionId, createEmptyUsage());
     const adapter = new DummySttAdapter({ speed, onFinished: () => stopDummy() });
     stt = adapter;
@@ -255,6 +272,7 @@ async function startDummy(): Promise<void> {
 function stopDummy(): void {
   stt?.disconnect();
   stt = null;
+  meetingLanguage = null;
   controller.endLiveSession();
   el.btnDummy.textContent = '▶ ダミー会話再生';
   setConnStatus('idle');
@@ -263,9 +281,16 @@ function stopDummy(): void {
 // ------------------------------------------------------------------ モーダル・履歴
 
 const settingsModal = initSettingsModal({
-  getSettings: () => settings,
-  onSave: (next) => {
-    if (next.translationMode !== 'off') saveLastOnMode(next.translationMode);
+  getSettings: () => ({ ...settings, ...meetingLanguage }),
+  onSave: (changes) => {
+    const next: AppSettings = { ...settings, ...changes, apiKeys: { ...settings.apiKeys, ...changes.apiKeys } };
+    if (meetingLanguage) {
+      meetingLanguage = {
+        targetLanguage: changes.targetLanguage ?? meetingLanguage.targetLanguage,
+        skipSameLanguage: changes.skipSameLanguage ?? meetingLanguage.skipSameLanguage,
+      };
+    }
+    if (changes.translationMode && changes.translationMode !== 'off') saveLastOnMode(changes.translationMode);
     setSettings(next);
   },
 });
@@ -370,8 +395,8 @@ el.btnCloseView.addEventListener('click', () => controller.close());
 // 記録中、または IndexedDB への未保存データが残っている間はページ離脱を確認する
 window.addEventListener('beforeunload', (e) => {
   if (controller.mode !== 'live' && !controller.hasPendingWrites()) return;
-  // デバウンス中の使用量は可能な限りキューへ積んでおく（離脱がキャンセルされた場合も保存が進む）
-  controller.flushUsage();
+  // 未保存データの保存を進めておく（離脱がキャンセルされた場合に保存が済むように）
+  void controller.flush();
   e.preventDefault();
   // 旧仕様ブラウザ向け（returnValue の設定で確認ダイアログを表示）
   e.returnValue = '';

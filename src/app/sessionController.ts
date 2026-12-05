@@ -2,7 +2,7 @@
  * 表示中セッションの状態管理と IndexedDB 永続化の仲介
  *
  * - 画面表示はインメモリ状態を即時更新し、IndexedDB 書き込みは直列キューで非同期に行う。
- *   保存に失敗しても表示・文字起こしは止めない（onStorageError で警告のみ）。
+ *   保存に失敗しても表示・文字起こしは止めず、書き込みを残して次の機会に順番どおり再試行する。
  * - partial は保存しない（contracts.ts PartialUtterance の不変条件）。
  */
 import type {
@@ -17,6 +17,7 @@ import { createEmptyUsage } from '../storage/indexedDbSessionRepository';
 import {
   appendSegmentToBlocks,
   applyTranslationPatch,
+  findSegment,
   settleInterruptedTranslations,
   type SegmentTranslationPatch,
 } from '../storage/sessionBlocks';
@@ -34,37 +35,42 @@ export type SessionEvent =
 /** 使用量の IndexedDB 書き込みをまとめる間隔（W4: 翻訳完了ごとの書き込みを間引く） */
 const USAGE_FLUSH_INTERVAL_MS = 2000;
 
-/** 会議の作成に失敗し、まだ IndexedDB に保存できていないライブセッション */
-interface UnstoredSession {
+type PendingWrite =
+  | { type: 'segment'; segment: UtteranceSegment }
+  | { type: 'translation'; segmentId: string; patch: SegmentTranslationPatch };
+
+/** このページで開始した会議の保存状態 */
+interface SessionSave {
   title: string;
   targetLanguage: string;
-  /** 再作成に成功した後の保存先 ID（画面側の sessionId とは異なる） */
+  /** IndexedDB 上の ID（作成し直すと画面側の sessionId と異なる）。未作成なら null */
   storedId: string | null;
-  /** 保存待ちの確定発話 */
-  backlog: UtteranceSegment[];
+  /** 未保存の書き込み（古い順）。保存に成功するまで残す */
+  writes: PendingWrite[];
+  /** 未保存の使用量（累計値なので最新だけ残す） */
+  usage: SessionUsageMetrics | null;
+  /** 履歴から削除された（以降は書き込まない） */
+  deleted: boolean;
 }
 
 export class SessionController {
   private _session: MeetingSession | null = null;
   private _mode: SessionViewMode = 'empty';
   private _partial: PartialUtterance | null = null;
-  private writeQueue: Promise<void> = Promise.resolve();
-  /** 書き込みキューに積まれて未完了のタスク数 */
-  private pendingWriteCount = 0;
-  /** デバウンス中でまだキューに積んでいない使用量（sessionId → 最新値） */
+  /** 実行中の保存処理。保存は必ずこの後ろにつなげて直列化する */
+  private saving: Promise<void> = Promise.resolve();
+  /** デバウンス中の使用量（sessionId → 最新値） */
   private readonly pendingUsage = new Map<string, SessionUsageMetrics>();
   private usageTimer: ReturnType<typeof setTimeout> | null = null;
-  /** 作成に失敗したセッション（画面側の sessionId → 保存待ち情報） */
-  private readonly unstored = new Map<string, UnstoredSession>();
-  /** このページで開始したセッション（翻訳がまだ実行中の可能性がある） */
-  private readonly startedHere = new Set<string>();
-  /** 削除済みセッション（遅れて届いた翻訳・使用量を書き込まない） */
-  private readonly deletedIds = new Set<string>();
+  /** 画面側の sessionId → 保存状態 */
+  private readonly saves = new Map<string, SessionSave>();
+  private storageFailed = false;
   private listeners = new Set<(e: SessionEvent) => void>();
 
   constructor(
     private readonly repo: SessionRepository,
-    private readonly onStorageError: (error: Error) => void
+    /** 保存に失敗したらエラー、その後すべて保存できたら null を通知する */
+    private readonly onStorageStatus: (error: Error | null) => void
   ) {}
 
   get session(): MeetingSession | null {
@@ -73,7 +79,7 @@ export class SessionController {
   /** 表示中セッションの IndexedDB 上の ID */
   get storedSessionId(): string | null {
     const id = this._session?.sessionId;
-    return id === undefined ? null : (this.unstored.get(id)?.storedId ?? id);
+    return id === undefined ? null : (this.saves.get(id)?.storedId ?? id);
   }
   get mode(): SessionViewMode {
     return this._mode;
@@ -91,76 +97,100 @@ export class SessionController {
     for (const l of this.listeners) l(e);
   }
 
-  /** IndexedDB 書き込みを直列化する。失敗してもキューは継続する */
-  private enqueue(task: () => Promise<unknown>): void {
-    this.pendingWriteCount++;
-    this.writeQueue = this.writeQueue
-      .then(task)
-      .then(
-        () => undefined,
-        (e: unknown) => this.onStorageError(e instanceof Error ? e : new Error(String(e)))
-      )
-      .finally(() => {
-        this.pendingWriteCount--;
-      });
+  private reportStorageError(e: unknown): void {
+    this.storageFailed = true;
+    this.onStorageStatus(e instanceof Error ? e : new Error(String(e)));
   }
 
-  /** セッションへの書き込みをキューへ積む。削除済みなら何もしない */
-  private enqueueWrite(sessionId: string, write: (storedId: string) => Promise<unknown>): void {
-    this.enqueue(async () => {
-      const storedId = await this.ensureStored(sessionId);
-      if (!this.deletedIds.has(storedId)) await write(storedId);
+  /** 未保存の書き込みをすべて試みる。失敗した会議の分は残し、他の会議の保存は続ける */
+  private save(): Promise<void> {
+    this.saving = this.saving.then(async () => {
+      for (const save of this.saves.values()) {
+        try {
+          await this.saveSession(save);
+        } catch (e) {
+          this.reportStorageError(e);
+        }
+      }
+      if (this.storageFailed && !this.hasUnsavedSession()) {
+        this.storageFailed = false;
+        this.onStorageStatus(null);
+      }
     });
+    return this.saving;
   }
 
-  /** 作成に失敗していたセッションなら作成し直し、保存待ちの発話を書き込む。保存先の ID を返す */
-  private async ensureStored(sessionId: string): Promise<string> {
-    const unstored = this.unstored.get(sessionId);
-    if (!unstored) return sessionId;
-    if (unstored.storedId === null) {
-      const created = await this.repo.createSession(unstored.title, unstored.targetLanguage);
-      unstored.storedId = created.sessionId;
-      this.startedHere.add(created.sessionId);
+  private async saveSession(save: SessionSave): Promise<void> {
+    while (!save.deleted) {
+      if (save.storedId === null) {
+        save.storedId = (await this.repo.createSession(save.title, save.targetLanguage)).sessionId;
+        continue;
+      }
+      const write = save.writes.length > 0 ? save.writes[0] : null;
+      const usage = save.usage;
+      if (!write && !usage) return;
+      try {
+        if (write?.type === 'segment') await this.repo.appendCommittedSegment(save.storedId, write.segment);
+        else if (write) await this.repo.updateSegmentTranslation(save.storedId, write.segmentId, write.patch);
+        else if (usage) await this.repo.updateUsage(save.storedId, usage);
+      } catch (e) {
+        // 保存先が消えていなければ一時的な失敗とみなし、書き込みを残して次の機会に再試行する
+        const stored = await this.repo.getSession(save.storedId);
+        const targetExists = stored && (write?.type !== 'translation' || findSegment(stored.blocks, write.segmentId));
+        if (targetExists) throw e;
+        if (write?.type === 'segment') {
+          // サイトデータの消去などで会議ごと消えた場合は、作成し直して以降の発話を保存する
+          save.storedId = null;
+          continue;
+        }
+        // 消えた発話の翻訳・消えた会議の使用量は保存先がないため、書き込み済みとして扱う
+      }
+      if (write) save.writes.shift();
+      else if (save.usage === usage) save.usage = null;
     }
-    while (unstored.backlog.length > 0 && !this.deletedIds.has(unstored.storedId)) {
-      await this.repo.appendCommittedSegment(unstored.storedId, unstored.backlog[0]);
-      unstored.backlog.shift();
-    }
-    return unstored.storedId;
   }
 
-  /** デバウンス中の使用量を即座に書き込みキューへ積む */
-  flushUsage(): void {
-    if (this.usageTimer) clearTimeout(this.usageTimer);
-    this.usageTimer = null;
-    for (const [sessionId, usage] of this.pendingUsage) {
-      this.enqueueWrite(sessionId, (id) => this.repo.updateUsage(id, usage));
-    }
-    this.pendingUsage.clear();
-  }
-
-  /** 書き込みキューが空になるまで待つ（履歴一覧を開く前などに使用） */
-  flush(): Promise<void> {
-    this.flushUsage();
-    return this.writeQueue;
-  }
-
-  /** IndexedDB への未保存データ（実行待ちキュー・デバウンス中の使用量・保存待ちの発話）が残っているか */
-  hasPendingWrites(): boolean {
-    return (
-      this.pendingWriteCount > 0 ||
-      this.pendingUsage.size > 0 ||
-      [...this.unstored.values()].some((u) => u.backlog.length > 0)
+  private hasUnsavedSession(): boolean {
+    return [...this.saves.values()].some(
+      (s) => !s.deleted && (s.storedId === null || s.writes.length > 0 || s.usage !== null)
     );
   }
 
+  private enqueueWrite(sessionId: string, write: PendingWrite): void {
+    const save = this.saves.get(sessionId);
+    if (!save) return;
+    save.writes.push(write);
+    void this.save();
+  }
+
+  /** デバウンス中の使用量も含めて未保存データの保存（再試行）を行い、完了を待つ。失敗しても例外は投げない */
+  flush(): Promise<void> {
+    if (this.usageTimer) clearTimeout(this.usageTimer);
+    this.usageTimer = null;
+    for (const [sessionId, usage] of this.pendingUsage) {
+      const save = this.saves.get(sessionId);
+      if (save) save.usage = usage;
+    }
+    this.pendingUsage.clear();
+    return this.save();
+  }
+
+  /** IndexedDB への未保存データが残っているか */
+  hasPendingWrites(): boolean {
+    return this.pendingUsage.size > 0 || this.hasUnsavedSession();
+  }
+
   async startLiveSession(title: string, targetLanguage: string): Promise<MeetingSession> {
+    // 以前の会議の未保存データを再試行する（会議の開始は待たせない）
+    void this.flush();
     let session: MeetingSession;
+    let storedId: string | null = null;
     try {
       session = await this.repo.createSession(title, targetLanguage);
+      storedId = session.sessionId;
     } catch (e) {
-      // IndexedDB が使えない環境でも文字起こし表示は継続させる（保存は次の発話以降で再試行する）
-      this.onStorageError(e instanceof Error ? e : new Error(String(e)));
+      // IndexedDB が使えない環境でも文字起こし表示は継続させる（作成は次の保存時に再試行する）
+      this.reportStorageError(e);
       const now = Date.now();
       session = {
         sessionId: newId('ses'),
@@ -171,9 +201,8 @@ export class SessionController {
         blocks: [],
         usage: createEmptyUsage(),
       };
-      this.unstored.set(session.sessionId, { title, targetLanguage, storedId: null, backlog: [] });
     }
-    this.startedHere.add(session.sessionId);
+    this.saves.set(session.sessionId, { title, targetLanguage, storedId, writes: [], usage: null, deleted: false });
     // リポジトリが返したオブジェクトと共有しないよう複製して保持する
     this._session = structuredClone(session);
     this._mode = 'live';
@@ -182,18 +211,56 @@ export class SessionController {
     return this._session;
   }
 
+  private findSaveByStoredId(storedId: string): [string, SessionSave] | undefined {
+    return [...this.saves].find(([, save]) => save.storedId === storedId);
+  }
+
+  /** 表示中なら返す。作成し直した会議を履歴から開いた場合（ID が保存先のもの）も含む */
+  private shownSession(sessionId: string): MeetingSession | null {
+    const shown = this._session;
+    if (!shown) return null;
+    return shown.sessionId === sessionId || shown.sessionId === this.saves.get(sessionId)?.storedId ? shown : null;
+  }
+
   /** 履歴から復元したセッションを閲覧モードで表示する */
   async openSession(sessionId: string): Promise<boolean> {
     await this.flush();
+    // 読み込みと未保存分の反映の間に保存が進んで発話が抜けないよう、保存処理と直列に行う
+    const opening = this.saving.then(() => this.showStoredSession(sessionId));
+    this.saving = opening.then(
+      () => undefined,
+      () => undefined
+    );
+    return opening;
+  }
+
+  private async showStoredSession(sessionId: string): Promise<boolean> {
     const session = await this.repo.getSession(sessionId);
     if (!session) return false;
+    const found = this.findSaveByStoredId(sessionId);
+    if (found) this.applyUnsaved(session, ...found);
     // 以前のページで中断された翻訳は完了しないため、「翻訳中…」のまま残さない
-    if (!this.startedHere.has(sessionId)) settleInterruptedTranslations(session.blocks);
+    else settleInterruptedTranslations(session.blocks);
     this._session = session;
     this._mode = 'viewing';
     this._partial = null;
     this.emit({ type: 'reset' });
     return true;
+  }
+
+  /** IndexedDB から読み込んだ会議に、まだ保存できていない内容を反映する */
+  private applyUnsaved(session: MeetingSession, liveId: string, save: SessionSave): void {
+    for (const write of save.writes) {
+      if (write.type === 'segment') {
+        // 画面側の発話は翻訳で書き換わるため、保存待ちの内容と共有しない
+        appendSegmentToBlocks(session.blocks, session.sessionId, structuredClone(write.segment));
+        session.updatedAtMs = Math.max(session.updatedAtMs, write.segment.timestampMs);
+      } else {
+        applyTranslationPatch(session.blocks, write.segmentId, write.patch);
+      }
+    }
+    const usage = this.pendingUsage.get(liveId) ?? save.usage;
+    if (usage) session.usage = { ...usage };
   }
 
   close(): void {
@@ -207,7 +274,7 @@ export class SessionController {
   endLiveSession(): void {
     if (this._mode !== 'live') return;
     this.setPartial(null);
-    this.flushUsage();
+    void this.flush();
     this._mode = this._session ? 'viewing' : 'empty';
     this.emit({ type: 'mode', mode: this._mode });
   }
@@ -227,48 +294,44 @@ export class SessionController {
     session.updatedAtMs = Math.max(session.updatedAtMs, segment.timestampMs);
     this.emit({ type: 'partial', partial: null });
     this.emit({ type: 'block', block, newSegment: true });
-    const unstored = this.unstored.get(session.sessionId);
-    if (unstored) {
-      unstored.backlog.push(segment);
-      this.enqueue(() => this.ensureStored(session.sessionId));
-      return;
-    }
-    const toSave = structuredClone(segment);
-    this.enqueueWrite(session.sessionId, (id) => this.repo.appendCommittedSegment(id, toSave));
+    // 画面側の発話は翻訳で書き換わるため、確定時点の内容を複製して保存する
+    this.enqueueWrite(session.sessionId, { type: 'segment', segment: structuredClone(segment) });
   }
 
   /** 翻訳結果を反映する。セッションが切り替わっていても保存は元のセッションへ行う */
   patchTranslation(sessionId: string, segmentId: string, patch: SegmentTranslationPatch): void {
-    const session = this._session;
-    if (session && session.sessionId === sessionId) {
+    const session = this.shownSession(sessionId);
+    if (session) {
       const block = applyTranslationPatch(session.blocks, segmentId, patch);
       if (block) this.emit({ type: 'block', block, newSegment: false });
     }
-    const toSave = structuredClone(patch);
-    this.enqueueWrite(sessionId, (id) => this.repo.updateSegmentTranslation(id, segmentId, toSave));
+    this.enqueueWrite(sessionId, { type: 'translation', segmentId, patch: structuredClone(patch) });
   }
 
   updateUsage(sessionId: string, usage: SessionUsageMetrics): void {
-    const session = this._session;
-    if (session && session.sessionId === sessionId) {
+    const session = this.shownSession(sessionId);
+    if (session) {
       session.usage = { ...usage };
       this.emit({ type: 'usage', usage: session.usage });
     }
     // 書き込みはデバウンスし、USAGE_FLUSH_INTERVAL_MS ごと（＋会議終了時）にまとめて保存する
     this.pendingUsage.set(sessionId, { ...usage });
-    this.usageTimer ??= setTimeout(() => this.flushUsage(), USAGE_FLUSH_INTERVAL_MS);
+    this.usageTimer ??= setTimeout(() => void this.flush(), USAGE_FLUSH_INTERVAL_MS);
   }
 
   /** 履歴からセッションを削除する。表示中なら閉じる */
   async deleteSession(sessionId: string): Promise<void> {
+    const isShown = this.storedSessionId === sessionId;
+    const found = this.findSaveByStoredId(sessionId);
     // 実行中の翻訳が削除後に届いても書き込まないよう、削除の前に印を付ける
-    this.deletedIds.add(sessionId);
+    if (found) found[1].deleted = true;
     try {
       await this.repo.deleteSession(sessionId);
     } catch (e) {
-      this.deletedIds.delete(sessionId);
+      if (found) found[1].deleted = false;
       throw e;
     }
-    if (this.storedSessionId === sessionId && this._mode !== 'live') this.close();
+    if (found) this.saves.delete(found[0]);
+    if (isShown && this._mode !== 'live') this.close();
   }
 }

@@ -39,6 +39,8 @@ export class Timeline {
   private emptyEl: HTMLElement | null = null;
   private displayMode: DisplayMode = 'original_only';
   private following = true;
+  /** 追従停止の原因が原文の展開か（ユーザー自身が止めた場合は false） */
+  private pausedByExpand = false;
   private newCount = 0;
   private lastScrollTop = 0;
 
@@ -108,6 +110,7 @@ export class Timeline {
     }
     this.newCount = 0;
     this.following = true;
+    this.pausedByExpand = false;
     this.onFollowChange(true);
     this.updateBadge();
     this.scrollToBottom();
@@ -330,13 +333,22 @@ export class Timeline {
     // 最下部へは飛ばさず、クリックした発言が見える最小限だけスクロールする
     target.scrollIntoView({ block: 'nearest' });
     this.lastScrollTop = this.scroller.scrollTop;
-    // 展開で最下部から離れた場合は、次の発言で流されないよう追従を止める
-    if (this.distanceFromBottom() > AT_BOTTOM_PX) this.pauseFollow();
+    const atBottom = this.distanceFromBottom() <= AT_BOTTOM_PX;
+    if (this.following && !atBottom) {
+      // 展開で最下部から離れた場合は、次の発言で流されないよう追従を止める
+      this.pauseFollow();
+      this.pausedByExpand = true;
+    } else if (this.pausedByExpand && atBottom && !this.expanded.has(id)) {
+      // 展開で止まった追従は、閉じて最下部に戻ったら再開する
+      this.resumeFollow();
+    }
   }
 
   // ---------------------------------------------------------------- スクロール制御
 
+  /** ユーザー操作による停止。展開で停止中に呼ばれた場合も、以後はユーザーが止めたものとして扱う */
   pauseFollow(): void {
+    this.pausedByExpand = false;
     if (!this.following) return;
     this.following = false;
     this.newCount = 0;
@@ -346,6 +358,7 @@ export class Timeline {
 
   resumeFollow(): void {
     this.following = true;
+    this.pausedByExpand = false;
     this.newCount = 0;
     this.onFollowChange(true);
     this.updateBadge();
@@ -362,7 +375,7 @@ export class Timeline {
   }
 
   private onWheel(e: WheelEvent): void {
-    if (e.deltaY < 0 && this.following && this.isScrollable()) this.pauseFollow();
+    if (e.deltaY < 0 && this.isScrollable()) this.pauseFollow();
     else if (e.deltaY > 0 && !this.following && this.distanceFromBottom() <= AT_BOTTOM_PX) this.resumeFollow();
   }
 
@@ -378,7 +391,7 @@ export class Timeline {
       return;
     }
     const y = e.touches[0].clientY;
-    if (this.lastTouchY !== null && y > this.lastTouchY + 1 && this.following && this.isScrollable()) {
+    if (this.lastTouchY !== null && y > this.lastTouchY + 1 && this.isScrollable()) {
       this.pauseFollow();
     }
     this.lastTouchY = y;
@@ -389,7 +402,6 @@ export class Timeline {
    * 内容縮小によるクランプ（最下部に張り付いたまま）は停止扱いにしない。
    */
   private detectUserScrollUp(): void {
-    if (!this.following) return;
     if (this.scroller.scrollTop < this.lastScrollTop - 1 && this.distanceFromBottom() > AT_BOTTOM_PX) {
       this.pauseFollow();
     }
@@ -402,11 +414,11 @@ export class Timeline {
   private onScroll(): void {
     const top = this.scroller.scrollTop;
     const dist = this.distanceFromBottom();
-    if (this.following) {
+    if (top < this.lastScrollTop - 1 && dist > AT_BOTTOM_PX) {
       // 上方向への移動（スクロールバー操作・タッチ等）で即時停止。
       // 内容縮小によるブラウザ側のクランプ（最下部に張り付いたまま）は停止扱いにしない。
-      if (top < this.lastScrollTop - 1 && dist > AT_BOTTOM_PX) this.pauseFollow();
-    } else if (top > this.lastScrollTop && dist <= AT_BOTTOM_PX) {
+      this.pauseFollow();
+    } else if (!this.following && top > this.lastScrollTop && dist <= AT_BOTTOM_PX) {
       // ユーザーが自分で最下部まで戻した場合は追従を再開
       this.resumeFollow();
     }
