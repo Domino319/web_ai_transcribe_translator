@@ -13,6 +13,7 @@ import type {
   UtteranceSegment,
 } from './types/contracts';
 import { SessionController } from './app/sessionController';
+import { claimPrimaryTab } from './app/tabLock';
 import { DummySttAdapter } from './mock/dummySttAdapter';
 import { MockTranslationProvider, runMockTranslation } from './mock/mockTranslation';
 import {
@@ -66,8 +67,11 @@ const fontButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[da
 // ------------------------------------------------------------------ 状態
 
 let settings: AppSettings = loadSettings();
-/** localStorage に保存する翻訳モード。別タブで変更されると、このタブで使用中の settings.translationMode と異なる */
-let savedTranslationMode = settings.translationMode;
+/**
+ * 閲覧専用のタブか（2 つ目以降に開いたタブ。履歴の閲覧・エクスポートのみ）。
+ * 主タブかどうかが確定するまでは閲覧専用として扱う。
+ */
+let readOnly = true;
 const repo = new IndexedDbSessionRepository();
 const banners = new Banners(el.banners);
 const controller = new SessionController(repo, (e) => {
@@ -87,8 +91,6 @@ const timeline = new Timeline(el.timeline, el.timelineList, el.newBadge, (follow
 });
 
 let stt: DummySttAdapter | null = null;
-/** 記録中の会議の翻訳条件。別タブの設定変更では変えず、このタブの設定画面で変更したときだけ変える */
-let meetingLanguage: Pick<AppSettings, 'targetLanguage' | 'skipSameLanguage'> | null = null;
 /**
  * 会議ごとの累計使用量（sessionId → 使用量）。
  * 終了済み会議の翻訳が後から完了しても、他会議の使用量や IndexedDB を上書きしないよう会議単位で保持する。
@@ -102,21 +104,38 @@ const EMPTY_MESSAGE = '「▶ ダミー会話再生」で会話のシミュレ�
 // ------------------------------------------------------------------ 設定の適用
 
 function setSettings(next: AppSettings): void {
-  // このタブで翻訳モードを変えたときだけ、保存済みの値を置き換える
-  if (next.translationMode !== settings.translationMode) savedTranslationMode = next.translationMode;
   settings = next;
-  if (!saveSettings({ ...next, translationMode: savedTranslationMode })) {
+  // 設定を保存するのは主タブだけ。閲覧専用のタブでは、このタブの表示にだけ反映する
+  if (!readOnly && !saveSettings(next)) {
     banners.show('settings', 'error', '設定を localStorage に保存できませんでした。');
   }
   applySettingsToUi();
 }
 
-// 別タブの変更を取り込む。翻訳モードと表示設定はタブごとに保ち、記録中の会議の翻訳が勝手に切り替わらないようにする
+// 閲覧専用のタブは、主タブで保存された設定（API キー等）を取り込む。表示設定はこのタブの値を保つ
 onSettingsSavedInOtherTab((saved) => {
-  savedTranslationMode = saved.translationMode;
-  settings = { ...saved, translationMode: settings.translationMode, ui: settings.ui };
+  if (!readOnly) return;
+  settings = { ...saved, ui: settings.ui };
   applySettingsToUi();
 });
+
+/** 主タブ／閲覧専用タブに応じて、書き込みを伴う操作を有効・無効にする */
+function applyTabRole(): void {
+  el.btnDummy.disabled = readOnly;
+  el.btnSettings.disabled = readOnly;
+  const note = readOnly ? 'このアプリは別のタブで開かれているため、このタブは閲覧専用です' : '';
+  el.btnDummy.title = note || 'ダミー会話（自動ストリーミング＋話者交代＋仮訳→精製）を再生';
+  el.btnSettings.title = note;
+  if (readOnly) {
+    banners.show(
+      'tab',
+      'warn',
+      'このアプリは別のタブで開かれています。このタブは閲覧専用です（履歴の閲覧・エクスポートのみ）。別のタブを閉じると、このタブで記録・設定ができるようになります。'
+    );
+  } else {
+    banners.dismiss('tab');
+  }
+}
 
 /** 翻訳 ON/OFF と 3 モード表示切替の連動（CLAUDE.md §4-4） */
 function applySettingsToUi(): void {
@@ -224,7 +243,7 @@ function addUsage(sessionId: string, delta: Partial<SessionUsageMetrics>): void 
  * 翻訳の成否は ① に影響しない（CLAUDE.md §3-3）。partial ではここを通らない（§4-5）。
  */
 function handleCommitted(sessionId: string, segment: UtteranceSegment, adapter: DummySttAdapter): void {
-  const snapshot: AppSettings = { ...settings, ...meetingLanguage };
+  const snapshot: AppSettings = { ...settings };
   let status: TranslationStatus = 'off';
   if (isTranslationEffective(snapshot)) {
     status =
@@ -247,9 +266,7 @@ async function startDummy(): Promise<void> {
   el.btnDummy.disabled = true;
   try {
     const title = `ダミー会議 ${formatDateTime(Date.now())}`;
-    const { targetLanguage, skipSameLanguage } = settings;
-    meetingLanguage = { targetLanguage, skipSameLanguage };
-    const session = await controller.startLiveSession(title, targetLanguage);
+    const session = await controller.startLiveSession(title, settings.targetLanguage);
     liveUsage.set(session.sessionId, createEmptyUsage());
     const adapter = new DummySttAdapter({ speed, onFinished: () => stopDummy() });
     stt = adapter;
@@ -272,7 +289,6 @@ async function startDummy(): Promise<void> {
 function stopDummy(): void {
   stt?.disconnect();
   stt = null;
-  meetingLanguage = null;
   controller.endLiveSession();
   el.btnDummy.textContent = '▶ ダミー会話再生';
   setConnStatus('idle');
@@ -281,16 +297,9 @@ function stopDummy(): void {
 // ------------------------------------------------------------------ モーダル・履歴
 
 const settingsModal = initSettingsModal({
-  getSettings: () => ({ ...settings, ...meetingLanguage }),
-  onSave: (changes) => {
-    const next: AppSettings = { ...settings, ...changes, apiKeys: { ...settings.apiKeys, ...changes.apiKeys } };
-    if (meetingLanguage) {
-      meetingLanguage = {
-        targetLanguage: changes.targetLanguage ?? meetingLanguage.targetLanguage,
-        skipSameLanguage: changes.skipSameLanguage ?? meetingLanguage.skipSameLanguage,
-      };
-    }
-    if (changes.translationMode && changes.translationMode !== 'off') saveLastOnMode(changes.translationMode);
+  getSettings: () => settings,
+  onSave: (next) => {
+    if (next.translationMode !== 'off') saveLastOnMode(next.translationMode);
     setSettings(next);
   },
 });
@@ -303,8 +312,10 @@ function exportSession(session: MeetingSession, format: 'json' | 'md'): void {
 const historyDrawer = initHistoryDrawer({
   repo,
   beforeList: () => controller.flush(),
+  loadSession: (sessionId) => controller.loadSession(sessionId),
   currentSessionId: () => controller.storedSessionId,
   isLive: () => controller.mode === 'live',
+  canDelete: () => !readOnly,
   onOpenSession: async (sessionId) => {
     if (controller.mode === 'live') {
       if (!confirm('記録中のダミー再生を停止して、この会議を開きますか？')) return false;
@@ -325,6 +336,7 @@ const historyDrawer = initHistoryDrawer({
 // ------------------------------------------------------------------ イベント
 
 el.btnDummy.addEventListener('click', () => {
+  if (readOnly) return;
   if (stt) stopDummy();
   else void startDummy();
 });
@@ -335,13 +347,13 @@ el.dummySpeed.addEventListener('change', () => {
 
 el.btnTranslation.addEventListener('click', () => {
   if (!hasAnthropicKey(settings)) {
-    settingsModal.open('anthropic');
+    if (!readOnly) settingsModal.open('anthropic');
     return;
   }
   if (settings.translationMode === 'off') {
     setSettings({ ...settings, translationMode: loadLastOnMode() });
   } else {
-    saveLastOnMode(settings.translationMode);
+    if (!readOnly) saveLastOnMode(settings.translationMode);
     setSettings({ ...settings, translationMode: 'off' });
   }
 });
@@ -389,7 +401,9 @@ el.btnCopyMd.addEventListener('click', () => {
 });
 
 el.btnHistory.addEventListener('click', () => void historyDrawer.open());
-el.btnSettings.addEventListener('click', () => settingsModal.open());
+el.btnSettings.addEventListener('click', () => {
+  if (!readOnly) settingsModal.open();
+});
 el.btnCloseView.addEventListener('click', () => controller.close());
 
 // 記録中、または IndexedDB への未保存データが残っている間はページ離脱を確認する
@@ -408,3 +422,16 @@ applySettingsToUi();
 timeline.reset([], EMPTY_MESSAGE);
 updateSessionBar();
 setConnStatus('idle');
+el.btnDummy.disabled = true;
+el.btnSettings.disabled = true;
+void claimPrimaryTab(() => {
+  // 主タブが閉じられて、このタブが主タブになった。閲覧専用の間に保存された設定を読み込み直す
+  readOnly = false;
+  settings = loadSettings();
+  applySettingsToUi();
+  applyTabRole();
+}).then((primary) => {
+  // 待機中にすでに主タブへ切り替わっていた場合は、閲覧専用に戻さない
+  if (primary) readOnly = false;
+  applyTabRole();
+});

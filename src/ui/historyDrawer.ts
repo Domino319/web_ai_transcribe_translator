@@ -11,8 +11,12 @@ export function initHistoryDrawer(opts: {
   repo: SessionRepository;
   /** 一覧取得前に未保存の書き込みを待つ */
   beforeList: () => Promise<void>;
+  /** エクスポート用に会議を読み込む（まだ保存できていない内容も含める） */
+  loadSession: (sessionId: string) => Promise<MeetingSession | null>;
   currentSessionId: () => string | null;
   isLive: () => boolean;
+  /** 削除できるか（閲覧専用のタブでは削除しない） */
+  canDelete: () => boolean;
   /** 開く処理を実行したら true。確認ダイアログでキャンセルされたら false（ドロワーを閉じない） */
   onOpenSession: (sessionId: string) => Promise<boolean>;
   onDelete: (sessionId: string) => Promise<void>;
@@ -24,7 +28,7 @@ export function initHistoryDrawer(opts: {
   byId('history-close', HTMLButtonElement).addEventListener('click', () => dialog.close());
 
   const exportById = async (sessionId: string, format: 'json' | 'md'): Promise<void> => {
-    const session = await opts.repo.getSession(sessionId);
+    const session = await opts.loadSession(sessionId);
     if (session) opts.onExport(session, format);
   };
 
@@ -54,6 +58,9 @@ export function initHistoryDrawer(opts: {
     if (isLiveCurrent) {
       delBtn.disabled = true;
       delBtn.title = '記録中のセッションは削除できません';
+    } else if (!opts.canDelete()) {
+      delBtn.disabled = true;
+      delBtn.title = '閲覧専用のタブでは削除できません';
     }
     return h(
       'div',

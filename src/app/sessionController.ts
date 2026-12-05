@@ -34,6 +34,9 @@ export type SessionEvent =
 
 /** 使用量の IndexedDB 書き込みをまとめる間隔（W4: 翻訳完了ごとの書き込みを間引く） */
 const USAGE_FLUSH_INTERVAL_MS = 2000;
+/** 保存に失敗したときの自動再試行の間隔（失敗が続くたびに倍にし、上限で止める） */
+const SAVE_RETRY_MIN_MS = 5000;
+const SAVE_RETRY_MAX_MS = 60000;
 
 type PendingWrite =
   | { type: 'segment'; segment: UtteranceSegment }
@@ -65,6 +68,8 @@ export class SessionController {
   /** 画面側の sessionId → 保存状態 */
   private readonly saves = new Map<string, SessionSave>();
   private storageFailed = false;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private retryDelayMs = SAVE_RETRY_MIN_MS;
   private listeners = new Set<(e: SessionEvent) => void>();
 
   constructor(
@@ -105,22 +110,52 @@ export class SessionController {
   /** 未保存の書き込みをすべて試みる。失敗した会議の分は残し、他の会議の保存は続ける */
   private save(): Promise<void> {
     this.saving = this.saving.then(async () => {
-      for (const save of this.saves.values()) {
+      for (const [liveId, save] of this.saves) {
         try {
-          await this.saveSession(save);
+          await this.saveSession(liveId, save);
         } catch (e) {
           this.reportStorageError(e);
         }
       }
-      if (this.storageFailed && !this.hasUnsavedSession()) {
-        this.storageFailed = false;
-        this.onStorageStatus(null);
+      if (this.hasUnsavedSession()) {
+        // 会議の終了後など、次の発話や操作がなくても保存を再試行する
+        this.scheduleRetry();
+      } else {
+        this.retryDelayMs = SAVE_RETRY_MIN_MS;
+        if (this.storageFailed) {
+          this.storageFailed = false;
+          this.onStorageStatus(null);
+        }
       }
     });
     return this.saving;
   }
 
-  private async saveSession(save: SessionSave): Promise<void> {
+  private scheduleRetry(): void {
+    if (this.retryTimer) return;
+    const delay = this.retryDelayMs;
+    this.retryDelayMs = Math.min(delay * 2, SAVE_RETRY_MAX_MS);
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      void this.save();
+    }, delay);
+  }
+
+  /** 保存処理と直列に実行する（実行中は保存が進まない）。失敗しても後続の保存は止めない */
+  private serialized<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.saving.then(task);
+    this.saving = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
+
+  private isLive(liveId: string): boolean {
+    return this._mode === 'live' && this._session?.sessionId === liveId;
+  }
+
+  private async saveSession(liveId: string, save: SessionSave): Promise<void> {
     while (!save.deleted) {
       if (save.storedId === null) {
         save.storedId = (await this.repo.createSession(save.title, save.targetLanguage)).sessionId;
@@ -139,9 +174,16 @@ export class SessionController {
         const targetExists = stored && (write?.type !== 'translation' || findSegment(stored.blocks, write.segmentId));
         if (targetExists) throw e;
         if (write?.type === 'segment') {
-          // サイトデータの消去などで会議ごと消えた場合は、作成し直して以降の発話を保存する
-          save.storedId = null;
-          continue;
+          if (this.isLive(liveId)) {
+            // 記録中の会議がサイトデータの消去などで消えた場合は、作成し直して以降の発話を保存する
+            save.storedId = null;
+            continue;
+          }
+          // 終了済みの会議が消えていた（サイトデータの消去等）場合は作り直さず、未保存分を破棄する
+          save.deleted = true;
+          save.writes = [];
+          save.usage = null;
+          return;
         }
         // 消えた発話の翻訳・消えた会議の使用量は保存先がないため、書き込み済みとして扱う
       }
@@ -226,26 +268,32 @@ export class SessionController {
   async openSession(sessionId: string): Promise<boolean> {
     await this.flush();
     // 読み込みと未保存分の反映の間に保存が進んで発話が抜けないよう、保存処理と直列に行う
-    const opening = this.saving.then(() => this.showStoredSession(sessionId));
-    this.saving = opening.then(
-      () => undefined,
-      () => undefined
-    );
-    return opening;
+    return this.serialized(async () => {
+      const session = await this.loadStored(sessionId);
+      if (!session) return false;
+      this._session = session;
+      this._mode = 'viewing';
+      this._partial = null;
+      this.emit({ type: 'reset' });
+      return true;
+    });
   }
 
-  private async showStoredSession(sessionId: string): Promise<boolean> {
+  /** 履歴からのエクスポート用に、未保存の内容も含めて会議を読み込む */
+  async loadSession(sessionId: string): Promise<MeetingSession | null> {
+    await this.flush();
+    return this.serialized(() => this.loadStored(sessionId));
+  }
+
+  /** IndexedDB から読み込み、まだ保存できていない内容を反映する（保存処理と直列に呼ぶこと） */
+  private async loadStored(sessionId: string): Promise<MeetingSession | null> {
     const session = await this.repo.getSession(sessionId);
-    if (!session) return false;
+    if (!session) return null;
     const found = this.findSaveByStoredId(sessionId);
     if (found) this.applyUnsaved(session, ...found);
     // 以前のページで中断された翻訳は完了しないため、「翻訳中…」のまま残さない
     else settleInterruptedTranslations(session.blocks);
-    this._session = session;
-    this._mode = 'viewing';
-    this._partial = null;
-    this.emit({ type: 'reset' });
-    return true;
+    return session;
   }
 
   /** IndexedDB から読み込んだ会議に、まだ保存できていない内容を反映する */
@@ -321,17 +369,21 @@ export class SessionController {
 
   /** 履歴からセッションを削除する。表示中なら閉じる */
   async deleteSession(sessionId: string): Promise<void> {
-    const isShown = this.storedSessionId === sessionId;
-    const found = this.findSaveByStoredId(sessionId);
-    // 実行中の翻訳が削除後に届いても書き込まないよう、削除の前に印を付ける
-    if (found) found[1].deleted = true;
-    try {
-      await this.repo.deleteSession(sessionId);
-    } catch (e) {
-      if (found) found[1].deleted = false;
-      throw e;
-    }
-    if (found) this.saves.delete(found[0]);
-    if (isShown && this._mode !== 'live') this.close();
+    // 開く処理・保存と直列に行い、削除中に同じ会議が開かれたり書き込まれたりしないようにする
+    return this.serialized(async () => {
+      const found = this.findSaveByStoredId(sessionId);
+      // 実行中の翻訳が削除後に届いても書き込まないよう、削除の前に印を付ける
+      if (found) found[1].deleted = true;
+      try {
+        await this.repo.deleteSession(sessionId);
+      } catch (e) {
+        if (found) found[1].deleted = false;
+        throw e;
+      }
+      // 削除中に開かれた場合も閉じられるよう、表示中かどうかは削除の後で判定する
+      const isShown = this.storedSessionId === sessionId;
+      if (found) this.saves.delete(found[0]);
+      if (isShown && this._mode !== 'live') this.close();
+    });
   }
 }

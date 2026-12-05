@@ -124,7 +124,7 @@ export function saveSettings(settings: AppSettings): boolean {
   }
 }
 
-/** 別タブで設定が保存されたときに通知する（古い設定での上書きによる API キー消失を防ぐ） */
+/** 別タブ（主タブ）で設定が保存されたときに通知する。閲覧専用のタブが最新の設定を取り込むために使う */
 export function onSettingsSavedInOtherTab(listener: (saved: AppSettings) => void): void {
   window.addEventListener('storage', (e) => {
     // key === null は localStorage.clear()
