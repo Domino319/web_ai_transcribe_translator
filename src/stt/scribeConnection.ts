@@ -10,8 +10,8 @@
  *                 実機では無音約 15 秒でエラー通知なしの close 1000 になるため、それもこの扱いにする（§4.1）。
  *                 ただし session_started の後の切断だけ。開始前の切断は失敗として数えてバックオフする（W-2）
  * - 接続していない間の音声は最大 BUFFER_MAX_SECONDS 秒ためておき、接続後に順番どおり送る（語頭を欠かさない）。
- * - 停止処理（beginStop → stop）の中では新しい接続を始めない。再接続中なら上限時間つきで接続を待って送り切り、
- *   送れなかった音声は秒数を知らせる（W-4）。
+ * - 停止処理（beginStop → stop）の中では新しい接続を始めない。接続中で送信待ちの音声があれば上限時間つきで接続を待って送り切り、
+ *   送れなかった音声は秒数を知らせる（停止時・再接続を諦めたとき。W-4）。
  */
 import type { ConnectionStatus, PartialUtterance, UtteranceSegment } from '../types/contracts';
 import { diag } from './diag';
@@ -109,13 +109,15 @@ export class ScribeConnection {
 
   /**
    * 最後のコミットを待ってから切断する。
-   * 再接続中なら上限時間つきで接続を待ち、送信待ちの音声を送ってから終える。送れなかった音声は onDiscarded で知らせる（W-4）。
+   * 接続中で送信待ちの音声があれば、上限時間つきで接続を待ち、その音声を送ってから終える（音声がなければ待たない）。
+   * 送れなかった音声は onDiscarded で知らせる（W-4）。
    */
   async stop(): Promise<void> {
     if (this.state === 'stopped') return;
     this.beginStop();
     const connecting = this.connecting;
-    if (this.state === 'connecting' && connecting) {
+    // 待つのは送信待ちの音声があるときだけ（なければ接続を待たずに中止する）
+    if (this.state === 'connecting' && connecting && this.bufferedSamples > 0) {
       diag('stop_wait_connect', { bufferedSamples: this.bufferedSamples });
       let timer: ReturnType<typeof setTimeout> | null = null;
       await Promise.race([
@@ -130,22 +132,26 @@ export class ScribeConnection {
     }
     // 接続済みなら、ためていた音声を先に送り切る
     if (this.state === 'live') this.flushBuffer();
-    const discardedSamples = this.bufferedSamples;
     this.state = 'stopped';
     const adapter = this.adapter;
     this.adapter = null;
-    this.buffer = [];
-    this.bufferedSamples = 0;
-    if (discardedSamples > 0) {
-      diag('stop_discarded', { samples: discardedSamples });
-      this.opts.callbacks.onDiscarded(
-        // 0.1 秒未満でも「0.0 秒」と出さないよう切り上げる
-        `記録の停止時に文字起こしサーバーへ接続できていなかったため、最後の音声 ${(Math.ceil((discardedSamples / SCRIBE_SAMPLE_RATE) * 10) / 10).toFixed(1)} 秒分を文字起こしできませんでした。`
-      );
-    }
+    this.discardBuffer(true);
     // 接続待ちが上限時間を過ぎた場合、ここで接続を中止する（connect() は adapter の reject で終わる）
     if (adapter) await adapter.finish();
     this.opts.callbacks.onStatus('idle');
+  }
+
+  /** 送れなかった送信待ちの音声を捨て、捨てた秒数を知らせる（W-4。停止時と、再接続を諦めたとき） */
+  private discardBuffer(notify: boolean): void {
+    const discardedSamples = this.bufferedSamples;
+    this.buffer = [];
+    this.bufferedSamples = 0;
+    if (discardedSamples === 0 || !notify) return;
+    diag('buffer_discarded', { samples: discardedSamples });
+    this.opts.callbacks.onDiscarded(
+      // 0.1 秒未満でも「0.0 秒」と出さないよう切り上げる
+      `記録の停止時に文字起こしサーバーへ接続できていなかったため、最後の音声 ${(Math.ceil((discardedSamples / SCRIBE_SAMPLE_RATE) * 10) / 10).toFixed(1)} 秒分を文字起こしできませんでした。`
+    );
   }
 
   private enqueue(pcm: Int16Array): void {
@@ -291,6 +297,9 @@ export class ScribeConnection {
     if (fatal || this.failures >= MAX_CONSECUTIVE_FAILURES) {
       const msg = fatal ? message : `${message}（再接続に ${this.failures} 回続けて失敗しました）`;
       this.state = 'stopped';
+      // この後の stop() は何もしないため、ここで送れなかった音声を知らせる
+      // （最初の接続での失敗は、開始できなかったことを呼び出し側が知らせる）
+      this.discardBuffer(!this.starting);
       this.opts.callbacks.onStatus('error', msg);
       // start() の最初の接続では呼び出し側が reject として受け取るため、それ以外のときだけ onFatal を呼ぶ
       if (!this.starting) this.opts.callbacks.onFatal(msg);
