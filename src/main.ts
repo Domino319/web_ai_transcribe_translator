@@ -201,8 +201,9 @@ controller.subscribe((e) => {
       timeline.setPartial(e.partial);
       return;
     case 'discarded':
+      // 複数の会議を破棄した場合に先の通知を上書きしないよう、会議ごとに別のバナーにする
       banners.show(
-        'discarded',
+        `discarded:${e.sessionId}`,
         'warn',
         `「${e.title}」の保存先が IndexedDB から消えていたため、未保存の発言 ${e.segmentCount} 件を保存できませんでした。この会議を表示中であれば、画面上部の JSON / MD からエクスポートできます。`
       );
@@ -329,8 +330,11 @@ const historyDrawer = initHistoryDrawer({
       if (!confirm('記録中のダミー再生を停止して、この会議を開きますか？')) return false;
       stopDummy();
     }
-    const ok = await controller.openSession(sessionId, !readOnly);
+    const settleInterrupted = !readOnly;
+    const ok = await controller.openSession(sessionId, settleInterrupted);
     if (!ok) banners.show('history', 'error', '会議データが見つかりませんでした。');
+    // 閲覧専用として開いている間に主タブへ切り替わった場合は、完了しなくなった翻訳を「中断」として扱い直す
+    else if (!settleInterrupted && !readOnly) controller.settleShownTranslations();
     return true;
   },
   onDelete: async (sessionId) => {
@@ -438,6 +442,8 @@ void claimPrimaryTab(() => {
   settings = loadSettings();
   applySettingsToUi();
   applyTabRole();
+  // 翻訳していた主タブが閉じられたため、閲覧中の会議の翻訳中の発言は完了しない。「中断」として表示し直す
+  controller.settleShownTranslations();
 }).then((primary) => {
   // 待機中にすでに主タブへ切り替わっていた場合は、閲覧専用に戻さない
   if (primary) readOnly = false;

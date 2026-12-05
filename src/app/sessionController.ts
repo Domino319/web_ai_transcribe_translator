@@ -32,7 +32,7 @@ export type SessionEvent =
   | { type: 'partial'; partial: PartialUtterance | null }
   | { type: 'usage'; usage: SessionUsageMetrics }
   /** 終了済み会議の保存先が消えていたため、未保存の発話を破棄した */
-  | { type: 'discarded'; title: string; segmentCount: number };
+  | { type: 'discarded'; sessionId: string; title: string; segmentCount: number };
 
 /** 使用量の IndexedDB 書き込みをまとめる間隔（W4: 翻訳完了ごとの書き込みを間引く） */
 const USAGE_FLUSH_INTERVAL_MS = 2000;
@@ -189,7 +189,7 @@ export class SessionController {
           save.usage = null;
           this.saves.delete(liveId);
           this.pendingUsage.delete(liveId);
-          this.emit({ type: 'discarded', title: save.title, segmentCount });
+          this.emit({ type: 'discarded', sessionId: liveId, title: save.title, segmentCount });
           return;
         }
         // 消えた発話の翻訳・消えた会議の使用量は保存先がないため、書き込み済みとして扱う
@@ -320,6 +320,26 @@ export class SessionController {
     }
     const usage = this.pendingUsage.get(liveId) ?? save.usage;
     if (usage) session.usage = { ...usage };
+  }
+
+  /**
+   * 閲覧中の会議で完了していない翻訳を「中断」として扱い、表示を更新する。
+   * 閲覧専用のタブが主タブに切り替わったとき（翻訳していた主タブが閉じられ、翻訳が完了しなくなったとき）に使う。
+   * このタブで記録した会議は翻訳が進行中の場合があるため対象外とする。
+   */
+  settleShownTranslations(): void {
+    const session = this._session;
+    if (this._mode !== 'viewing' || !session) return;
+    if (this.saves.has(session.sessionId) || this.findSaveByStoredId(session.sessionId)) return;
+    for (const block of session.blocks) {
+      const pending = block.segments.some(
+        (s) => s.translationStatus === 'draft_pending' || s.translationStatus === 'refining'
+      );
+      if (!pending) continue;
+      settleInterruptedTranslations([block]);
+      // ブロック単位で更新し、閲覧中のスクロール位置や原文の展開状態を保つ
+      this.emit({ type: 'block', block, newSegment: false });
+    }
   }
 
   close(): void {
