@@ -142,7 +142,8 @@ function describeHttpError(status: number, errorType: string | null, serverMessa
     case 413:
       return `翻訳リクエストが大きすぎます${detail}`;
     case 429:
-      return `Anthropic API のレート制限です（月間の支出上限に達した場合は解除まで続きます）${detail}`;
+      // 止めた理由・再開の見込み（支出上限の可能性など）は、エンジンが retry-after の有無で書き足す
+      return `Anthropic API のレート制限です${detail}`;
     case 529:
       return `Anthropic API が過負荷です${detail}`;
     default:

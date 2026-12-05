@@ -109,7 +109,7 @@ export class TranslationEngine {
   /** 記録の停止後（これ以降にたまった精製はすぐ送る） */
   private flushed = false;
   /** 一時停止の原因になったキーと、その説明（同じキーで直らないエラー・429 で再試行をあきらめたとき） */
-  private fatal: { apiKey: string; message: string; untilMs: number; pauseMs: number; rateLimited: boolean } | null = null;
+  private fatal: { apiKey: string; message: string; untilMs: number; note: string } | null = null;
   private readonly draftLimiter = new Limiter(MAX_DRAFT_IN_FLIGHT);
   private readonly refineLimiter = new Limiter(MAX_REFINE_IN_FLIGHT);
 
@@ -357,18 +357,31 @@ export class TranslationEngine {
       this.fatal = null;
       return null;
     }
-    const action = this.fatal.rateLimited ? '設定でキーを変えると' : '設定でキーを直すと';
-    return `翻訳を一時停止中（${this.fatal.message}）。${action}すぐ、そのままでも ${durationLabel(this.fatal.pauseMs)}後に再開を試みます`;
+    return `翻訳を一時停止中（${this.fatal.message}）。${this.fatal.note}`;
   }
 
-  /** 失敗を記録し、表示用の説明を返す */
+  /**
+   * 失敗を記録し、表示用の説明を返す（発言の説明と警告バナーに使う）。
+   * 429 で一時停止したときは、会議中に操作しなくてよいことが分かるよう、止めた理由と再開の見込みを書き足す
+   */
   private noteFailure(e: unknown, settings: AppSettings): string {
     const message = messageOf(e);
-    if (e instanceof AnthropicError && (e.kind === 'fatal' || e.pause)) {
-      // fatal は FATAL_PAUSE_MS。429 は retry-after があればその時間、なければ FATAL_PAUSE_MS
-      const rateLimited = e.kind !== 'fatal';
-      const pauseMs = rateLimited ? (e.pause?.retryAfterMs ?? FATAL_PAUSE_MS) : FATAL_PAUSE_MS;
-      this.fatal = { apiKey: settings.apiKeys.anthropicApiKey, message, untilMs: Date.now() + pauseMs, pauseMs, rateLimited };
+    if (!(e instanceof AnthropicError)) return message;
+    const apiKey = settings.apiKeys.anthropicApiKey;
+    if (e.kind === 'fatal') {
+      this.fatal = { apiKey, message, untilMs: Date.now() + FATAL_PAUSE_MS, note: `設定でキーを直すとすぐ、そのままでも ${durationLabel(FATAL_PAUSE_MS)}後に再開を試みます` };
+      return message;
+    }
+    if (e.pause) {
+      const retryAfter = e.pause.retryAfterMs;
+      // retry-after あり: 一時的な送りすぎ。その時間で治る
+      // retry-after なし: 月間の支出上限の可能性（§3.6: 解除されるまで続く）。FATAL_PAUSE_MS ごとに確かめる
+      const note =
+        retryAfter !== null
+          ? `${durationLabel(retryAfter)}後に自動で再開します`
+          : `支出上限に達した可能性があります。解除されるまで翻訳は止まります（${durationLabel(FATAL_PAUSE_MS)}ごとに確認）。上限は Anthropic のコンソールで確認できます`;
+      this.fatal = { apiKey, message, untilMs: Date.now() + (retryAfter ?? FATAL_PAUSE_MS), note };
+      return `${message}。${note}`;
     }
     return message;
   }
