@@ -325,21 +325,52 @@ export class SessionController {
   /**
    * 閲覧中の会議で完了していない翻訳を「中断」として扱い、表示を更新する。
    * 閲覧専用のタブが主タブに切り替わったとき（翻訳していた主タブが閉じられ、翻訳が完了しなくなったとき）に使う。
-   * このタブで記録した会議は翻訳が進行中の場合があるため対象外とする。
+   * 開いた後に主タブが保存した訳を IndexedDB から読み直して表示に反映し、IndexedDB でも完了していない翻訳だけを「中断」にする。
+   * IndexedDB には書き込まない。開いた後に記録された発言は追加しない。
+   * このタブで記録した会議は翻訳が進行中の場合があるため対象外とする。失敗しても例外は投げない。
    */
-  settleShownTranslations(): void {
+  async settleShownTranslations(): Promise<void> {
     const session = this._session;
     if (this._mode !== 'viewing' || !session) return;
     if (this.saves.has(session.sessionId) || this.findSaveByStoredId(session.sessionId)) return;
-    for (const block of session.blocks) {
-      const pending = block.segments.some(
-        (s) => s.translationStatus === 'draft_pending' || s.translationStatus === 'refining'
-      );
-      if (!pending) continue;
-      settleInterruptedTranslations([block]);
+    // 保存・開く・削除の処理と直列に読み込む
+    await this.serialized(async () => {
+      let stored: MeetingSession | null = null;
+      try {
+        stored = await this.repo.getSession(session.sessionId);
+      } catch {
+        // 読み込めない場合は画面上の内容だけで判断する
+        stored = null;
+      }
+      // 読み込み中に別の会議を開いた・閉じた・削除した場合は、古い結果で表示を書き換えない
+      if (this._session !== session || this._mode !== 'viewing') return;
+      const changed = new Set<SpeakerTurnBlock>();
+      if (stored) {
+        // IndexedDB でも完了していない翻訳は先に「中断」にしてから比べ、変わっていない発言で更新を出さない
+        settleInterruptedTranslations(stored.blocks);
+        for (const storedSegment of stored.blocks.flatMap((b) => b.segments)) {
+          const shown = findSegment(session.blocks, storedSegment.segmentId);
+          if (!shown || !syncTranslation(shown.segment, storedSegment)) continue;
+          changed.add(shown.block);
+        }
+        if (JSON.stringify(stored.usage) !== JSON.stringify(session.usage)) {
+          session.usage = { ...stored.usage };
+          this.emit({ type: 'usage', usage: session.usage });
+        }
+      }
+      for (const block of session.blocks) {
+        const pending = block.segments.some(
+          (s) => s.translationStatus === 'draft_pending' || s.translationStatus === 'refining'
+        );
+        if (!pending) continue;
+        settleInterruptedTranslations([block]);
+        changed.add(block);
+      }
       // ブロック単位で更新し、閲覧中のスクロール位置や原文の展開状態を保つ
-      this.emit({ type: 'block', block, newSegment: false });
-    }
+      for (const block of session.blocks) {
+        if (changed.has(block)) this.emit({ type: 'block', block, newSegment: false });
+      }
+    });
   }
 
   close(): void {
@@ -417,4 +448,30 @@ export class SessionController {
       if (isShown && this._mode !== 'live') this.close();
     });
   }
+}
+
+/** 翻訳結果のうち省略できる項目（contracts.ts の SessionRepository.updateSegmentTranslation で更新できるもの） */
+const OPTIONAL_TRANSLATION_KEYS = [
+  'draftTranslation',
+  'refinedTranslation',
+  'translationError',
+  'modelsUsed',
+] as const satisfies readonly (keyof SegmentTranslationPatch)[];
+
+/** 画面側の発言の翻訳結果を IndexedDB の内容にそろえる。変わったら true を返す */
+function syncTranslation(shown: UtteranceSegment, stored: UtteranceSegment): boolean {
+  const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+  let changed = false;
+  if (shown.translationStatus !== stored.translationStatus) {
+    shown.translationStatus = stored.translationStatus;
+    changed = true;
+  }
+  for (const key of OPTIONAL_TRANSLATION_KEYS) {
+    if (same(shown[key], stored[key])) continue;
+    changed = true;
+    // IndexedDB にない項目（例: 翻訳し直して消えた translationError）は画面側からも取り除く
+    if (stored[key] === undefined) delete shown[key];
+    else Object.assign(shown, structuredClone({ [key]: stored[key] }));
+  }
+  return changed;
 }

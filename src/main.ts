@@ -334,7 +334,7 @@ const historyDrawer = initHistoryDrawer({
     const ok = await controller.openSession(sessionId, settleInterrupted);
     if (!ok) banners.show('history', 'error', '会議データが見つかりませんでした。');
     // 閲覧専用として開いている間に主タブへ切り替わった場合は、完了しなくなった翻訳を「中断」として扱い直す
-    else if (!settleInterrupted && !readOnly) controller.settleShownTranslations();
+    else if (!settleInterrupted && !readOnly) void controller.settleShownTranslations();
     return true;
   },
   onDelete: async (sessionId) => {
@@ -443,7 +443,7 @@ void claimPrimaryTab(() => {
   applySettingsToUi();
   applyTabRole();
   // 翻訳していた主タブが閉じられたため、閲覧中の会議の翻訳中の発言は完了しない。「中断」として表示し直す
-  controller.settleShownTranslations();
+  void controller.settleShownTranslations();
 }).then((primary) => {
   // 待機中にすでに主タブへ切り替わっていた場合は、閲覧専用に戻さない
   if (primary) readOnly = false;
