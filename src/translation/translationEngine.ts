@@ -1,0 +1,347 @@
+/**
+ * 疎結合の 2 段階翻訳エンジン（Phase 1 / Step 3）
+ *
+ * 文字起こし層からは committed の発言を受け取るだけで、文字起こし・保存の流れには一切影響しない（CLAUDE.md §3-3）。
+ * - 呼ぶのは committed のときだけ（partial では呼ばない: CLAUDE.md §4-5）。
+ * - 仮訳（Haiku）: committed ごとにすぐ送る。
+ * - 精製（Opus, haiku_opus のときだけ）:
+ *   - 短文フィルタ: 相槌などの短い発言は仮訳で確定し、Opus に送らない（OpusRefinementConfig の閾値）。
+ *   - ターン集約: 同じ話者の発言をためて、話者が交代したとき・maxSentencesPerBatch 件たまったとき・
+ *     BATCH_IDLE_MS 新しい発言がないとき・記録の停止時にまとめて送る。
+ *   - 直近 contextWindowBlocks ブロックの発言を文脈として渡す。Prompt Caching は設定に従う（プロバイダーが付ける）。
+ * - 障害時: 例外を外へ投げない。仮訳の失敗は発言を 'error' に、精製の失敗は仮訳を残して 'draft_ready' にし、
+ *   警告（バナー）を出すだけで続ける。キー不正・残高不足など同じキーで直らないエラーの後は、
+ *   キーが変わるか FATAL_PAUSE_MS たつまで API を呼ばずに 'error' にする（失敗するリクエストを送り続けない）。
+ * - 推定コスト: 応答の usage から算出して使用量に足す（pricing.ts）。
+ *
+ * @security API キー・原文・訳文をログに出さない。
+ */
+import type {
+  AppSettings,
+  SessionUsageMetrics,
+  TranslationProviderAdapter,
+  TranslationResult,
+  UtteranceSegment,
+} from '../types/contracts';
+import type { SegmentTranslationPatch } from '../storage/sessionBlocks';
+import { AnthropicError } from './anthropicClient';
+import { translationCostUsd } from './pricing';
+
+/** 同じ話者の発言が続いている間、新しい発言がこの時間なければ、ためた分を精製に送る */
+export const BATCH_IDLE_MS = 6000;
+/** 同時に送る仮訳リクエストの上限 */
+const MAX_DRAFT_IN_FLIGHT = 3;
+/** 同時に送る精製リクエストの上限 */
+const MAX_REFINE_IN_FLIGHT = 2;
+/** 仮訳に渡す直近の発言数 */
+const DRAFT_CONTEXT_SEGMENTS = 3;
+/** 同じキーで直らないエラーの後、API を呼ばずに待つ時間（残高の補充など、キーを変えずに直る場合に備えて再試行する） */
+export const FATAL_PAUSE_MS = 60_000;
+/** 文脈用に覚えておく発言数 */
+const HISTORY_LIMIT = 300;
+
+/** スペースで区切らない言語（文字数で短文を判定する） */
+const NON_SPACED = new Set(['ja', 'zh', 'th']);
+
+/** Opus 精製をスキップする短文か（OpusRefinementConfig の閾値を使う。plan.md §3.4「短文フィルタ」） */
+export function isShortUtterance(text: string, language: string, settings: AppSettings): boolean {
+  const cfg = settings.opusRefinement;
+  if (NON_SPACED.has(language)) return Array.from(text.trim()).length < cfg.minCharsNonSpaced;
+  return text.trim().split(/\s+/).filter(Boolean).length < cfg.minWordsSpaced;
+}
+
+export interface TranslationEngineHooks {
+  patch: (segmentId: string, patch: SegmentTranslationPatch) => void;
+  addUsage: (delta: Partial<SessionUsageMetrics>) => void;
+  /**
+   * 仮訳の失敗を知らせる。成功しても自動では消さない（失敗した発言があったことを残す。発言には 'error' の印も付く）
+   */
+  onDraftError: (message: string) => void;
+  /** 精製の失敗を知らせる（仮訳を表示中。成功しても自動では消さない） */
+  onRefineError: (message: string) => void;
+}
+
+interface HistoryEntry {
+  seq: number;
+  segmentId: string;
+  speakerId: string;
+  sourceLanguage: string;
+  original: string;
+  stt: string;
+  draft?: string;
+  draftModel?: string;
+  refined?: string;
+}
+
+/** 同時実行数の上限つきで順番に実行する */
+class Limiter {
+  private running = 0;
+  private readonly queue: Array<() => void> = [];
+  constructor(private readonly max: number) {}
+  async run<T>(task: () => Promise<T>): Promise<T> {
+    if (this.running >= this.max) await new Promise<void>((r) => this.queue.push(r));
+    this.running++;
+    try {
+      return await task();
+    } finally {
+      this.running--;
+      this.queue.shift()?.();
+    }
+  }
+}
+
+function messageOf(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+export class TranslationEngine {
+  private seq = 0;
+  private readonly history: HistoryEntry[] = [];
+  private lastCommittedSpeaker: string | null = null;
+  private batch: HistoryEntry[] = [];
+  private batchTimer: ReturnType<typeof setTimeout> | null = null;
+  /** 記録の停止後（これ以降にたまった精製はすぐ送る） */
+  private flushed = false;
+  /** 同じキーで直らないエラーが起きたキーと、その説明 */
+  private fatal: { apiKey: string; message: string; untilMs: number } | null = null;
+  private readonly draftLimiter = new Limiter(MAX_DRAFT_IN_FLIGHT);
+  private readonly refineLimiter = new Limiter(MAX_REFINE_IN_FLIGHT);
+
+  constructor(
+    private readonly provider: TranslationProviderAdapter,
+    private readonly getSettings: () => AppSettings,
+    private readonly hooks: TranslationEngineHooks
+  ) {}
+
+  /**
+   * committed の発言ごとに呼ぶ（翻訳しない発言も。話者交代の検出と文脈に使う）。
+   * @param translate 翻訳する発言か（呼び出し側が draft_pending にしたもの）
+   */
+  onCommitted(segment: UtteranceSegment, translate: boolean): void {
+    const entry: HistoryEntry = {
+      seq: this.seq++,
+      segmentId: segment.segmentId,
+      speakerId: segment.speakerId,
+      sourceLanguage: segment.detectedLanguage,
+      original: segment.originalText,
+      stt: segment.modelsUsed?.stt ?? 'unknown',
+    };
+    this.history.push(entry);
+    if (this.history.length > HISTORY_LIMIT) this.history.shift();
+    // 話者が交代したら、前の話者のためた発言を精製に送る（ターン集約）
+    if (this.batch.length > 0 && this.batch[0].speakerId !== segment.speakerId) this.flushBatch();
+    this.lastCommittedSpeaker = segment.speakerId;
+    if (translate) void this.draft(entry);
+  }
+
+  /** 記録の停止時に呼ぶ。ためている精製をすぐ送り、以降にたまる分もすぐ送る */
+  flush(): void {
+    this.flushed = true;
+    this.flushBatch();
+  }
+
+  // ---------------------------------------------------------------- 仮訳
+
+  private async draft(entry: HistoryEntry): Promise<void> {
+    try {
+      await this.draftLimiter.run(() => this.runDraft(entry));
+    } catch (e) {
+      // runDraft は例外を外へ出さないが、念のため（文字起こしの流れに影響させない）
+      this.hooks.patch(entry.segmentId, { translationStatus: 'error', translationError: messageOf(e) });
+    }
+  }
+
+  private async runDraft(entry: HistoryEntry): Promise<void> {
+    const settings = this.getSettings();
+    // 順番待ちの間に翻訳が OFF にされたら送らない（課金を止めるための OFF: plan.md §3.5）
+    if (settings.translationMode === 'off' || !settings.apiKeys.anthropicApiKey.trim()) {
+      this.hooks.patch(entry.segmentId, { translationStatus: 'off' });
+      return;
+    }
+    const paused = this.pausedMessage(settings);
+    if (paused) {
+      this.hooks.patch(entry.segmentId, { translationStatus: 'error', translationError: paused });
+      return;
+    }
+    let result: TranslationResult;
+    try {
+      result = await this.provider.translateDraft({
+        apiKey: settings.apiKeys.anthropicApiKey,
+        text: entry.original,
+        sourceLanguage: entry.sourceLanguage,
+        targetLanguage: settings.targetLanguage,
+        keyterms: settings.keyterms,
+        meetingContext: settings.meetingContext,
+        recentContext: this.contextBefore(entry, { maxSegments: DRAFT_CONTEXT_SEGMENTS }),
+      });
+    } catch (e) {
+      const message = this.noteFailure(e, settings);
+      this.hooks.patch(entry.segmentId, { translationStatus: 'error', translationError: message });
+      this.hooks.onDraftError(message);
+      return;
+    }
+    this.hooks.addUsage({
+      // Haiku の入力はキャッシュ読み込みを含めた合計で数える（SessionUsageMetrics に読み込みの欄がないため）
+      haikuInputTokens: result.inputTokens + (result.cacheReadTokens ?? 0),
+      haikuOutputTokens: result.outputTokens,
+      estimatedCostUsd: translationCostUsd(result),
+    });
+    entry.draft = result.translatedText;
+    entry.draftModel = result.model;
+
+    const latest = this.getSettings();
+    const refine = latest.translationMode === 'haiku_opus' && !isShortUtterance(entry.original, entry.sourceLanguage, latest);
+    this.hooks.patch(entry.segmentId, {
+      draftTranslation: result.translatedText,
+      translationStatus: refine ? 'refining' : 'draft_ready',
+      modelsUsed: { stt: entry.stt, draft: result.model },
+    });
+    if (refine) this.addToBatch(entry);
+  }
+
+  // ---------------------------------------------------------------- 精製（ターン集約）
+
+  private addToBatch(entry: HistoryEntry): void {
+    if (this.batch.length > 0 && this.batch[0].speakerId !== entry.speakerId) this.flushBatch();
+    // 仮訳の完了順は発言順と限らないため、発言順に並べる
+    this.batch.push(entry);
+    this.batch.sort((a, b) => a.seq - b.seq);
+    const max = Math.max(1, Math.floor(this.getSettings().opusRefinement.maxSentencesPerBatch));
+    // 仮訳を待つ間に話者が交代していた・上限に達した・停止後なら、すぐ送る
+    if (this.flushed || this.lastCommittedSpeaker !== entry.speakerId || this.batch.length >= max) {
+      this.flushBatch();
+      return;
+    }
+    if (this.batchTimer) clearTimeout(this.batchTimer);
+    this.batchTimer = setTimeout(() => this.flushBatch(), BATCH_IDLE_MS);
+  }
+
+  private flushBatch(): void {
+    if (this.batchTimer) clearTimeout(this.batchTimer);
+    this.batchTimer = null;
+    const items = this.batch;
+    this.batch = [];
+    if (items.length > 0) void this.refine(items);
+  }
+
+  private async refine(items: HistoryEntry[]): Promise<void> {
+    try {
+      await this.refineLimiter.run(() => this.runRefine(items));
+    } catch (e) {
+      // runRefine は例外を外へ出さないが、念のため仮訳で確定させる
+      for (const it of items) this.hooks.patch(it.segmentId, { translationStatus: 'draft_ready', translationError: messageOf(e) });
+    }
+  }
+
+  private async runRefine(items: HistoryEntry[]): Promise<void> {
+    const settings = this.getSettings();
+    const keepDraft = (translationError?: string): void => {
+      for (const it of items) {
+        this.hooks.patch(it.segmentId, translationError ? { translationStatus: 'draft_ready', translationError } : { translationStatus: 'draft_ready' });
+      }
+    };
+    // 待つ間に翻訳 OFF・Haiku 単段に切り替えられたら、精製せず仮訳で確定する
+    if (settings.translationMode !== 'haiku_opus' || !settings.apiKeys.anthropicApiKey.trim()) {
+      keepDraft();
+      return;
+    }
+    const paused = this.pausedMessage(settings);
+    if (paused) {
+      keepDraft(paused);
+      return;
+    }
+    let res: Awaited<ReturnType<TranslationProviderAdapter['refineSegments']>>;
+    try {
+      res = await this.provider.refineSegments({
+        apiKey: settings.apiKeys.anthropicApiKey,
+        segments: items.map((it) => ({
+          segmentId: it.segmentId,
+          speakerId: it.speakerId,
+          sourceLanguage: it.sourceLanguage,
+          originalText: it.original,
+          draftTranslation: it.draft,
+        })),
+        targetLanguage: settings.targetLanguage,
+        keyterms: settings.keyterms,
+        meetingContext: settings.meetingContext,
+        recentContext: this.contextBefore(items[0], {
+          maxBlocks: Math.max(0, Math.floor(settings.opusRefinement.contextWindowBlocks)),
+        }),
+        enablePromptCaching: settings.opusRefinement.enablePromptCaching,
+      });
+    } catch (e) {
+      const message = this.noteFailure(e, settings);
+      keepDraft(`精製に失敗したため仮訳を表示しています: ${message}`);
+      this.hooks.onRefineError(message);
+      return;
+    }
+    this.hooks.addUsage({
+      opusInputTokens: res.inputTokens,
+      opusCacheReadTokens: res.cacheReadTokens,
+      opusOutputTokens: res.outputTokens,
+      estimatedCostUsd: translationCostUsd(res),
+    });
+    for (const it of items) {
+      const text = res.refinedBySegmentId[it.segmentId];
+      if (!text) {
+        this.hooks.patch(it.segmentId, { translationStatus: 'draft_ready', translationError: '精製の結果にこの発言が含まれていなかったため、仮訳を表示しています' });
+        continue;
+      }
+      it.refined = text;
+      this.hooks.patch(it.segmentId, {
+        refinedTranslation: text,
+        translationStatus: 'refined',
+        modelsUsed: { stt: it.stt, draft: it.draftModel, refine: res.model },
+      });
+    }
+  }
+
+  // ---------------------------------------------------------------- 文脈・障害
+
+  /**
+   * entry より前の発言を文脈として返す（翻訳は精製済み → 仮訳の順に使う）。
+   * maxBlocks: 話者のまとまり（ブロック）単位の上限 / maxSegments: 発言数の上限
+   */
+  private contextBefore(
+    entry: HistoryEntry,
+    limit: { maxBlocks?: number; maxSegments?: number }
+  ): Array<{ speakerId: string; original: string; translation?: string }> {
+    const end = this.history.findIndex((h) => h.seq === entry.seq);
+    const picked: HistoryEntry[] = [];
+    let blocks = 0;
+    let prevSpeaker: string | null = null;
+    for (let i = (end < 0 ? this.history.length : end) - 1; i >= 0; i--) {
+      const h = this.history[i];
+      if (h.speakerId !== prevSpeaker) {
+        blocks++;
+        prevSpeaker = h.speakerId;
+      }
+      if (limit.maxBlocks !== undefined && blocks > limit.maxBlocks) break;
+      if (limit.maxSegments !== undefined && picked.length >= limit.maxSegments) break;
+      picked.push(h);
+    }
+    return picked.reverse().map((h) => {
+      const translation = h.refined ?? h.draft;
+      return translation ? { speakerId: h.speakerId, original: h.original, translation } : { speakerId: h.speakerId, original: h.original };
+    });
+  }
+
+  /** 同じキーで直らないエラーの後なら、その説明（キーが変わるか FATAL_PAUSE_MS たったら解除） */
+  private pausedMessage(settings: AppSettings): string | null {
+    if (!this.fatal) return null;
+    if (this.fatal.apiKey !== settings.apiKeys.anthropicApiKey || Date.now() >= this.fatal.untilMs) {
+      this.fatal = null;
+      return null;
+    }
+    return `翻訳を一時停止中（${this.fatal.message}）。設定でキーを直すとすぐ、そのままでも 1 分後に再開を試みます`;
+  }
+
+  /** 失敗を記録し、表示用の説明を返す */
+  private noteFailure(e: unknown, settings: AppSettings): string {
+    const message = messageOf(e);
+    if (e instanceof AnthropicError && e.kind === 'fatal') {
+      this.fatal = { apiKey: settings.apiKeys.anthropicApiKey, message, untilMs: Date.now() + FATAL_PAUSE_MS };
+    }
+    return message;
+  }
+}

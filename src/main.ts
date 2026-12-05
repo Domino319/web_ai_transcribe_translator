@@ -1,8 +1,8 @@
 /**
- * エントリーポイント（Phase 1 / Step 2）
+ * エントリーポイント（Phase 1 / Step 3）
  * - 記録: 会議音声＋マイク → AudioWorklet（PCM・VAD）→ ElevenLabs Scribe v3 Live → 表示・IndexedDB 保存
- * - ダミー再生: UI 確認用に Step 1 のダミー STT を残す
- * - 翻訳は Step 3 で実装する。それまでダミー再生の committed にはダミー翻訳を使い、記録中は翻訳を実質 OFF にする（W-3）。
+ * - 翻訳: committed の発言を翻訳エンジン（Haiku 仮訳 → Opus 精製）に渡す。翻訳は保存・文字起こしと切り離して非同期に行う
+ * - ダミー再生: UI 確認用に Step 1 のダミー STT を残す。翻訳はダミーのプロバイダーで同じエンジンを動かす（費用なし）
  */
 import './styles.css';
 import type {
@@ -18,7 +18,7 @@ import { acquireSources, Recorder, releaseSources, type AcquiredSources } from '
 import { claimPrimaryTab } from './app/tabLock';
 import { CaptureError } from './audio/displayCapture';
 import { DummySttAdapter } from './mock/dummySttAdapter';
-import { MockTranslationProvider, runMockTranslation } from './mock/mockTranslation';
+import { MockTranslationProvider } from './mock/mockTranslation';
 import {
   AUDIO_LIMITS,
   clamp,
@@ -44,6 +44,9 @@ import { byId } from './ui/dom';
 import { initHistoryDrawer } from './ui/historyDrawer';
 import { initSettingsModal } from './ui/settingsModal';
 import { Timeline } from './ui/timeline';
+import { AnthropicTranslationProvider } from './translation/anthropicTranslationProvider';
+import { sttCostUsd } from './translation/pricing';
+import { TranslationEngine } from './translation/translationEngine';
 import { formatDateTime, formatDuration } from './utils/format';
 
 // ------------------------------------------------------------------ 要素
@@ -117,6 +120,11 @@ const audioMonitor = new AudioMonitorView();
 const liveUsage = new Map<string, SessionUsageMetrics>();
 let speed = Number(el.dummySpeed.value) || 1;
 const mockTranslator = new MockTranslationProvider(() => speed);
+const anthropicTranslator = new AnthropicTranslationProvider();
+/** 記録中の翻訳エンジン（記録ごとに作る） */
+let recordEngine: TranslationEngine | null = null;
+/** ダミー再生中の翻訳エンジン */
+let dummyEngine: TranslationEngine | null = null;
 
 const EMPTY_MESSAGE =
   '「● 記録開始」で会議の音声を文字起こしします（「▶ ダミー会話再生」は画面確認用のシミュレーションです）。過去の会議は「履歴」から開けます。';
@@ -161,22 +169,6 @@ function applyTabRole(): void {
   }
 }
 
-// ------------------------------------------------------------------ 【Step 3 で外す】記録中の翻訳の一時停止（W-3）
-/**
- * 本物の翻訳は Step 3 で実装する。それまでは、記録（実音声）の発言にダミー翻訳を保存しないよう、
- * 記録から来た発言と記録中の画面では翻訳を実質 OFF として扱う（翻訳 OFF 時と同じく「原文のみ」に固定）。
- * 保存されている翻訳の設定（translationMode）は書き換えない。ダミー再生では今までどおりダミー翻訳を使う。
- * 条件はこの関数だけにまとめてある。Step 3 ではこの関数と呼び出し箇所を外すこと。
- */
-function isTranslationSuspendedForRecording(fromRecording: boolean): boolean {
-  return fromRecording;
-}
-
-/** 翻訳が実際に有効か（記録中の一時停止を含む） */
-function isTranslationActive(fromRecording: boolean): boolean {
-  return !isTranslationSuspendedForRecording(fromRecording) && isTranslationEffective(settings);
-}
-
 /** 翻訳 ON/OFF と 3 モード表示切替の連動（CLAUDE.md §4-4） */
 function applySettingsToUi(): void {
   applyTranslationControls();
@@ -200,20 +192,16 @@ function applySettingsToUi(): void {
 }
 
 /**
- * 翻訳ボタン・表示モードボタン・表示モードの反映。記録の開始・終了時にも呼ぶ。
- * 翻訳が実質 OFF（翻訳 OFF・キー未設定・記録中の一時停止）なら「原文のみ」に固定し、他の 2 モードを無効にする。
+ * 翻訳ボタン・表示モードボタン・表示モードの反映。
+ * 翻訳が実質 OFF（翻訳 OFF・キー未設定）なら「原文のみ」に固定し、他の 2 モードを無効にする。
  */
 function applyTranslationControls(): void {
-  const suspended = isTranslationSuspendedForRecording(recorder !== null);
-  const effective = isTranslationActive(recorder !== null);
-  const displayMode = effective ? effectiveDisplayMode(settings) : 'original_only';
+  const effective = isTranslationEffective(settings);
+  const displayMode = effectiveDisplayMode(settings);
 
   el.btnTranslation.textContent = `翻訳: ${effective ? 'ON' : 'OFF'}`;
   el.btnTranslation.setAttribute('aria-pressed', String(effective));
-  el.btnTranslation.disabled = suspended;
-  el.btnTranslation.title = suspended
-    ? '翻訳は Step 3 で実装予定（記録中は文字起こしのみ）'
-    : hasAnthropicKey(settings)
+  el.btnTranslation.title = hasAnthropicKey(settings)
       ? `翻訳モード: ${settings.translationMode === 'haiku_opus' ? 'Haiku → Opus 2 段階' : settings.translationMode === 'haiku_only' ? 'Haiku 単段' : 'OFF'}`
       : 'Anthropic API キー未設定（クリックで設定を開く）';
 
@@ -223,9 +211,7 @@ function applyTranslationControls(): void {
     b.classList.toggle('active', mode === displayMode);
   }
 
-  if (suspended) {
-    el.translationNote.textContent = '翻訳は Step 3 で実装予定のため、記録中は文字起こしのみです（原文のみ表示）';
-  } else if (settings.translationMode !== 'off' && !hasAnthropicKey(settings)) {
+  if (settings.translationMode !== 'off' && !hasAnthropicKey(settings)) {
     el.translationNote.textContent = 'Anthropic キー未設定のため翻訳は無効です（原文のみ表示）';
   } else if (!effective) {
     el.translationNote.textContent = '翻訳 OFF（文字起こしのみ）';
@@ -256,7 +242,7 @@ function updateSessionBar(): void {
   const mode = controller.mode;
   el.sessionTitle.textContent = s ? `${mode === 'live' ? '● 記録中: ' : '📂 閲覧中: '}${s.title}` : 'セッションなし';
   el.sessionStats.textContent = s
-    ? `${formatDateTime(s.createdAtMs)} 開始 ・ ${countSegments(s.blocks)} 発言 ・ STT ${formatDuration(s.usage.sttAudioSeconds)} ・ 推定コスト $${s.usage.estimatedCostUsd.toFixed(4)}（Step 3 で算出）`
+    ? `${formatDateTime(s.createdAtMs)} 開始 ・ ${countSegments(s.blocks)} 発言 ・ STT ${formatDuration(s.usage.sttAudioSeconds)} ・ 推定コスト $${s.usage.estimatedCostUsd.toFixed(4)}`
     : '';
   el.btnCloseView.hidden = mode !== 'viewing';
   const noSession = !s;
@@ -323,40 +309,43 @@ function addUsage(sessionId: string, delta: Partial<SessionUsageMetrics>): void 
     opusInputTokens: current.opusInputTokens + (delta.opusInputTokens ?? 0),
     opusCacheReadTokens: current.opusCacheReadTokens + (delta.opusCacheReadTokens ?? 0),
     opusOutputTokens: current.opusOutputTokens + (delta.opusOutputTokens ?? 0),
+    // 推定コストは呼び出し側が算出した差分を足す（Haiku のキャッシュ読み込みなど、トークン数の欄だけでは算出できないため）
+    estimatedCostUsd: current.estimatedCostUsd + (delta.estimatedCostUsd ?? 0),
   };
   liveUsage.set(sessionId, next);
   controller.updateUsage(sessionId, next);
 }
 
+/** 翻訳エラーの警告（記録・ダミー再生の開始時に消す） */
+const TRANSLATION_BANNERS = ['tr-draft', 'tr-refine'];
+
+/** 翻訳エンジンを作る。結果は会議（sessionId）に書き込む。失敗は警告を出すだけで、文字起こしと保存は止めない（CLAUDE.md §3-3） */
+function createEngine(sessionId: string, kind: 'anthropic' | 'mock'): TranslationEngine {
+  // 翻訳が成功しても警告は自動では消さない（訳文のない発言があったことを残す。× で閉じるか、次の記録・ダミー再生の開始で消える）
+  const showError = (key: string, label: string) => (message: string): void =>
+    banners.show(key, 'warn', `⚠ ${label}: ${message} — 文字起こしと保存は継続しています（失敗した発言は原文のみ、または仮訳のまま保存されます）。`);
+  return new TranslationEngine(kind === 'anthropic' ? anthropicTranslator : mockTranslator, () => settings, {
+    patch: (segmentId, patch) => controller.patchTranslation(sessionId, segmentId, patch),
+    addUsage: (delta) => addUsage(sessionId, delta),
+    onDraftError: showError('tr-draft', '翻訳（Haiku 仮訳）のエラー'),
+    onRefineError: showError('tr-refine', '翻訳の精製（Opus）のエラー'),
+  });
+}
+
 /**
- * committed 発話の処理: ① 翻訳要否を決めて即時表示・保存 → ② 必要なら翻訳（ダミー）を非同期で開始。
+ * committed 発話の処理: ① 翻訳要否を決めて即時表示・保存 → ② 必要なら翻訳エンジンへ渡す（非同期）。
  * 翻訳の成否は ① に影響しない（CLAUDE.md §3-3）。partial ではここを通らない（§4-5）。
  */
-function handleCommitted(
-  sessionId: string,
-  segment: UtteranceSegment,
-  source: 'recording' | 'dummy',
-  dummyAudioSeconds?: number
-): void {
-  const snapshot: AppSettings = { ...settings };
+function handleCommitted(sessionId: string, segment: UtteranceSegment, engine: TranslationEngine, dummyAudioSeconds?: number): void {
   let status: TranslationStatus = 'off';
-  // 記録から来た発言は、Step 3 まで翻訳しない（ダミー翻訳・使用量を足さない。W-3）
-  if (isTranslationActive(source === 'recording')) {
-    status =
-      snapshot.skipSameLanguage && segment.detectedLanguage === snapshot.targetLanguage ? 'skipped' : 'draft_pending';
+  if (isTranslationEffective(settings)) {
+    status = settings.skipSameLanguage && segment.detectedLanguage === settings.targetLanguage ? 'skipped' : 'draft_pending';
   }
   segment.translationStatus = status;
   controller.commitSegment(segment);
   // 実音声の送信秒数は Recorder が送信量から別途加算する（ダミーは発話ごとの推定値）
-  if (dummyAudioSeconds) addUsage(sessionId, { sttAudioSeconds: dummyAudioSeconds });
-
-  if (status !== 'draft_pending') return;
-  void runMockTranslation(mockTranslator, segment, snapshot, {
-    patch: (segmentId, patch) => controller.patchTranslation(sessionId, segmentId, patch),
-    addUsage: (delta) => addUsage(sessionId, delta),
-    onError: (message) =>
-      banners.show('translation', 'warn', `⚠ 翻訳 API エラー: ${message} — 文字起こしと保存は継続しています。`),
-  });
+  if (dummyAudioSeconds) addUsage(sessionId, { sttAudioSeconds: dummyAudioSeconds, estimatedCostUsd: sttCostUsd(dummyAudioSeconds, false) });
+  engine.onCommitted(segment, status === 'draft_pending');
 }
 
 async function startDummy(): Promise<void> {
@@ -367,6 +356,9 @@ async function startDummy(): Promise<void> {
     const title = `ダミー会議 ${formatDateTime(Date.now())}`;
     const session = await controller.startLiveSession(title, settings.targetLanguage);
     liveUsage.set(session.sessionId, createEmptyUsage());
+    for (const key of TRANSLATION_BANNERS) banners.dismiss(key);
+    const engine = createEngine(session.sessionId, 'mock');
+    dummyEngine = engine;
     const adapter = new DummySttAdapter({ speed, onFinished: () => stopDummy() });
     stt = adapter;
     el.btnDummy.textContent = '■ 停止';
@@ -376,7 +368,7 @@ async function startDummy(): Promise<void> {
       callbacks: {
         onPartial: (p) => controller.setPartial(p),
         onCommitted: (seg) =>
-          handleCommitted(session.sessionId, seg, 'dummy', adapter.getPlayedInfo(seg.segmentId)?.audioSeconds ?? 0),
+          handleCommitted(session.sessionId, seg, engine, adapter.getPlayedInfo(seg.segmentId)?.audioSeconds ?? 0),
         onStatusChange: setConnStatus,
         onError: (err) => banners.show('stt', 'error', `文字起こしエラー: ${err.message}`),
       },
@@ -389,6 +381,9 @@ async function startDummy(): Promise<void> {
 function stopDummy(): void {
   stt?.disconnect();
   stt = null;
+  // ためている精製をすぐ送る（停止後に届いた翻訳も、元の会議に保存される）
+  dummyEngine?.flush();
+  dummyEngine = null;
   controller.endLiveSession();
   el.btnDummy.textContent = '▶ ダミー会話再生';
   setConnStatus('idle');
@@ -439,7 +434,7 @@ async function startRecording(): Promise<void> {
   try {
     const sources = await chooseSources();
     if (!sources) return;
-    for (const key of ['rec-start', 'rec-capture', 'rec-ended', 'rec-stt-buffer', 'rec-stt-discarded']) banners.dismiss(key);
+    for (const key of ['rec-start', 'rec-capture', 'rec-ended', 'rec-stt-buffer', 'rec-stt-discarded', ...TRANSLATION_BANNERS]) banners.dismiss(key);
 
     let session: MeetingSession;
     try {
@@ -450,15 +445,20 @@ async function startRecording(): Promise<void> {
     }
     const sessionId = session.sessionId;
     liveUsage.set(sessionId, createEmptyUsage());
+    const engine = createEngine(sessionId, 'anthropic');
+    recordEngine = engine;
+    // keyterm prompting の追加料金は、記録の開始時に用語集を送ったかで決まる（§2.8）
+    const withKeyterms = settings.keyterms.length > 0;
     const rec = new Recorder(
       sources,
       { getApiKey: () => settings.apiKeys.elevenLabsApiKey, keyterms: [...settings.keyterms], audio: settings.audio },
       {
         onPartial: (p) => controller.setPartial(p),
-        onCommitted: (seg) => handleCommitted(sessionId, seg, 'recording'),
+        onCommitted: (seg) => handleCommitted(sessionId, seg, engine),
         onStatus: setConnStatus,
         onMonitor: (m) => audioMonitor.update(m, recorder !== null),
-        onAudioSeconds: (seconds) => addUsage(sessionId, { sttAudioSeconds: seconds }),
+        onAudioSeconds: (seconds) =>
+          addUsage(sessionId, { sttAudioSeconds: seconds, estimatedCostUsd: sttCostUsd(seconds, withKeyterms) }),
         // 音声を捨てた警告は記録の終了後も残るため、どの記録についての警告かを文の頭に付ける（再々監査 N-e）
         onWarning: (key, message) =>
           showRecWarning(key, message && (key === 'stt-buffer' || key === 'stt-discarded') ? `「${session.title}」: ${message}` : message),
@@ -470,7 +470,6 @@ async function startRecording(): Promise<void> {
     );
     recorder = rec;
     updateRecordButtons();
-    applyTranslationControls();
     try {
       await rec.start();
     } catch (e) {
@@ -495,14 +494,15 @@ async function startRecording(): Promise<void> {
 function finishRecording(rec: Recorder): void {
   if (recorder !== rec) return;
   recorder = null;
+  // ためている精製をすぐ送る（停止後に届いた翻訳も、元の会議に保存される）
+  recordEngine?.flush();
+  recordEngine = null;
   controller.endLiveSession();
   setConnStatus('idle');
   // 音声を捨てた警告（rec-stt-buffer・rec-stt-discarded）は記録に欠けがあることを示すため残す（再監査 Nit-5）
   banners.dismiss('rec-mic');
   audioMonitor.update({ tabLevel: 0, micLevel: 0, isSpeechActive: false, hasTabAudioTrack: false }, false);
   updateRecordButtons();
-  // 記録中の翻訳の一時停止を解き、元の表示に戻す（W-3）
-  applyTranslationControls();
 }
 
 /** 最後の発言の確定を待ってから記録を止める */
@@ -626,7 +626,7 @@ for (const b of displayButtons) {
   b.addEventListener('click', () => {
     if (b.disabled) return;
     // 翻訳が実効 OFF の間は強制「原文のみ」表示中なので、保存済みの表示モードを上書きしない（ON 復帰時に元のモードへ戻す）
-    if (!isTranslationActive(recorder !== null)) return;
+    if (!isTranslationEffective(settings)) return;
     const mode = oneOf(b.dataset.display, DISPLAY_MODES, settings.ui.displayMode);
     setSettings({ ...settings, ui: { ...settings.ui, displayMode: mode } });
   });
