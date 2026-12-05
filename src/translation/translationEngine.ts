@@ -12,7 +12,8 @@
  * - 障害時: 例外を外へ投げない。仮訳の失敗は発言を 'error' に、精製の失敗は仮訳を残して 'draft_ready' にし、
  *   警告（バナー）を出すだけで続ける。キー不正・残高不足など同じキーで直らないエラーの後は、
  *   キーが変わるか FATAL_PAUSE_MS たつまで API を呼ばずに 'error' にする（失敗するリクエストを送り続けない）。
- * - 推定コスト: 応答の usage から算出して使用量に足す（pricing.ts）。
+ *   429 で再試行をあきらめたとき（月間の支出上限など）も同じ仕組みで、retry-after の秒数（なければ FATAL_PAUSE_MS）止める。
+ * - 推定コスト: 応答の usage から算出して使用量に足す（pricing.ts）。max_tokens・refusal・空の応答も課金されるため足す。
  *
  * @security API キー・原文・訳文をログに出さない。
  */
@@ -24,7 +25,7 @@ import type {
   UtteranceSegment,
 } from '../types/contracts';
 import type { SegmentTranslationPatch } from '../storage/sessionBlocks';
-import { AnthropicError } from './anthropicClient';
+import { AnthropicError, HAIKU_MODEL, OPUS_MODEL } from './anthropicClient';
 import { translationCostUsd } from './pricing';
 
 /** 同じ話者の発言が続いている間、新しい発言がこの時間なければ、ためた分を精製に送る */
@@ -90,6 +91,11 @@ class Limiter {
   }
 }
 
+/** 一時停止の時間を表示用に（60000 → 「1 分」、30000 → 「30 秒」） */
+function durationLabel(ms: number): string {
+  return ms >= 60_000 && ms % 60_000 === 0 ? `${ms / 60_000} 分` : `${Math.ceil(ms / 1000)} 秒`;
+}
+
 function messageOf(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
@@ -102,8 +108,8 @@ export class TranslationEngine {
   private batchTimer: ReturnType<typeof setTimeout> | null = null;
   /** 記録の停止後（これ以降にたまった精製はすぐ送る） */
   private flushed = false;
-  /** 同じキーで直らないエラーが起きたキーと、その説明 */
-  private fatal: { apiKey: string; message: string; untilMs: number } | null = null;
+  /** 一時停止の原因になったキーと、その説明（同じキーで直らないエラー・429 で再試行をあきらめたとき） */
+  private fatal: { apiKey: string; message: string; untilMs: number; pauseMs: number; rateLimited: boolean } | null = null;
   private readonly draftLimiter = new Limiter(MAX_DRAFT_IN_FLIGHT);
   private readonly refineLimiter = new Limiter(MAX_REFINE_IN_FLIGHT);
 
@@ -175,6 +181,7 @@ export class TranslationEngine {
         recentContext: this.contextBefore(entry, { maxSegments: DRAFT_CONTEXT_SEGMENTS }),
       });
     } catch (e) {
+      this.addBilledUsage(e, 'draft');
       const message = this.noteFailure(e, settings);
       this.hooks.patch(entry.segmentId, { translationStatus: 'error', translationError: message });
       this.hooks.onDraftError(message);
@@ -184,7 +191,7 @@ export class TranslationEngine {
       // Haiku の入力はキャッシュ読み込みを含めた合計で数える（SessionUsageMetrics に読み込みの欄がないため）
       haikuInputTokens: result.inputTokens + (result.cacheReadTokens ?? 0),
       haikuOutputTokens: result.outputTokens,
-      estimatedCostUsd: translationCostUsd(result),
+      estimatedCostUsd: translationCostUsd(HAIKU_MODEL, result),
     });
     entry.draft = result.translatedText;
     entry.draftModel = result.model;
@@ -202,7 +209,8 @@ export class TranslationEngine {
   // ---------------------------------------------------------------- 精製（ターン集約）
 
   private addToBatch(entry: HistoryEntry): void {
-    if (this.batch.length > 0 && this.batch[0].speakerId !== entry.speakerId) this.flushBatch();
+    // 別の話者の発言をまたいでまとめない（Step 3 監査 W-1）。仮訳の完了順は発言順と限らないため、seq で判定する
+    if (this.batch.length > 0 && this.interruptedBetween(this.batch, entry)) this.flushBatch();
     // 仮訳の完了順は発言順と限らないため、発言順に並べる
     this.batch.push(entry);
     this.batch.sort((a, b) => a.seq - b.seq);
@@ -214,6 +222,18 @@ export class TranslationEngine {
     }
     if (this.batchTimer) clearTimeout(this.batchTimer);
     this.batchTimer = setTimeout(() => this.flushBatch(), BATCH_IDLE_MS);
+  }
+
+  /**
+   * バッチと entry の間に、別の話者の発言（翻訳しない発言・短文も含む）が history にあるか。
+   * entry の seq がバッチの途中に入る場合も含め、バッチと entry を合わせた seq の範囲で調べる
+   * （バッチ自体は常に別の話者をまたがないため、途中に入る場合は false になる）。
+   */
+  private interruptedBetween(batch: HistoryEntry[], entry: HistoryEntry): boolean {
+    if (batch.some((b) => b.speakerId !== entry.speakerId)) return true;
+    const lo = Math.min(batch[0].seq, entry.seq);
+    const hi = Math.max(batch[batch.length - 1].seq, entry.seq);
+    return this.history.some((h) => h.seq > lo && h.seq < hi && h.speakerId !== entry.speakerId);
   }
 
   private flushBatch(): void {
@@ -270,6 +290,7 @@ export class TranslationEngine {
         enablePromptCaching: settings.opusRefinement.enablePromptCaching,
       });
     } catch (e) {
+      this.addBilledUsage(e, 'refine');
       const message = this.noteFailure(e, settings);
       keepDraft(`精製に失敗したため仮訳を表示しています: ${message}`);
       this.hooks.onRefineError(message);
@@ -279,7 +300,7 @@ export class TranslationEngine {
       opusInputTokens: res.inputTokens,
       opusCacheReadTokens: res.cacheReadTokens,
       opusOutputTokens: res.outputTokens,
-      estimatedCostUsd: translationCostUsd(res),
+      estimatedCostUsd: translationCostUsd(OPUS_MODEL, res),
     });
     for (const it of items) {
       const text = res.refinedBySegmentId[it.segmentId];
@@ -326,22 +347,58 @@ export class TranslationEngine {
     });
   }
 
-  /** 同じキーで直らないエラーの後なら、その説明（キーが変わるか FATAL_PAUSE_MS たったら解除） */
+  /**
+   * 一時停止中なら、その説明（キーが変わるか、止めた時間がたったら解除）。
+   * 同じキーで直らないエラー（fatal）と、429 で再試行をあきらめたとき（W-2）に止める
+   */
   private pausedMessage(settings: AppSettings): string | null {
     if (!this.fatal) return null;
     if (this.fatal.apiKey !== settings.apiKeys.anthropicApiKey || Date.now() >= this.fatal.untilMs) {
       this.fatal = null;
       return null;
     }
-    return `翻訳を一時停止中（${this.fatal.message}）。設定でキーを直すとすぐ、そのままでも 1 分後に再開を試みます`;
+    const action = this.fatal.rateLimited ? '設定でキーを変えると' : '設定でキーを直すと';
+    return `翻訳を一時停止中（${this.fatal.message}）。${action}すぐ、そのままでも ${durationLabel(this.fatal.pauseMs)}後に再開を試みます`;
   }
 
   /** 失敗を記録し、表示用の説明を返す */
   private noteFailure(e: unknown, settings: AppSettings): string {
     const message = messageOf(e);
-    if (e instanceof AnthropicError && e.kind === 'fatal') {
-      this.fatal = { apiKey: settings.apiKeys.anthropicApiKey, message, untilMs: Date.now() + FATAL_PAUSE_MS };
+    if (e instanceof AnthropicError && (e.kind === 'fatal' || e.pause)) {
+      // fatal は FATAL_PAUSE_MS。429 は retry-after があればその時間、なければ FATAL_PAUSE_MS
+      const rateLimited = e.kind !== 'fatal';
+      const pauseMs = rateLimited ? (e.pause?.retryAfterMs ?? FATAL_PAUSE_MS) : FATAL_PAUSE_MS;
+      this.fatal = { apiKey: settings.apiKeys.anthropicApiKey, message, untilMs: Date.now() + pauseMs, pauseMs, rateLimited };
     }
     return message;
+  }
+
+  /**
+   * 応答はあったが使えなかった失敗（max_tokens・refusal・空の応答）の課金分を、成功時と同じ方法で使用量に足す（W-3）。
+   * 再試行で捨てた失敗（429・5xx）は課金されず、billed も付かないため足さない。
+   */
+  private addBilledUsage(e: unknown, stage: 'draft' | 'refine'): void {
+    if (!(e instanceof AnthropicError) || !e.billed) return;
+    const u = e.billed.usage;
+    const r = {
+      model: e.billed.model,
+      inputTokens: u.inputTokens + u.cacheCreationInputTokens,
+      outputTokens: u.outputTokens,
+      cacheReadTokens: u.cacheReadInputTokens,
+    };
+    if (stage === 'draft') {
+      this.hooks.addUsage({
+        haikuInputTokens: r.inputTokens + r.cacheReadTokens,
+        haikuOutputTokens: r.outputTokens,
+        estimatedCostUsd: translationCostUsd(HAIKU_MODEL, r),
+      });
+    } else {
+      this.hooks.addUsage({
+        opusInputTokens: r.inputTokens,
+        opusCacheReadTokens: r.cacheReadTokens,
+        opusOutputTokens: r.outputTokens,
+        estimatedCostUsd: translationCostUsd(OPUS_MODEL, r),
+      });
+    }
   }
 }

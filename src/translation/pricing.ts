@@ -14,6 +14,7 @@
  * - 無音時・停止時の commit で送る無音（400ms）は、送信秒数に入らない（Step 2 再々監査 N-c。既知の制限）。
  */
 import type { TranslationResult } from '../types/contracts';
+import { MOCK_DRAFT_MODEL, MOCK_REFINE_MODEL } from '../mock/mockTranslation';
 import { HAIKU_MODEL, OPUS_MODEL } from './anthropicClient';
 
 const PER_MTOK = 1_000_000;
@@ -40,12 +41,22 @@ export function sttCostUsd(seconds: number, withKeyterms: boolean): number {
   return (seconds / 3600) * perHour;
 }
 
+/** ダミー翻訳のモデル（費用はかからないため 0） */
+const DUMMY_MODELS: ReadonlySet<string> = new Set([MOCK_DRAFT_MODEL, MOCK_REFINE_MODEL]);
+
 /**
- * 翻訳 1 回の結果 → 推定コスト（USD）。料金表にないモデル（ダミー翻訳など）は 0。
- * @param r inputTokens はキャッシュ読み込みを含まない入力（通常の入力＋キャッシュ書き込み）
+ * 翻訳 1 回の結果 → 推定コスト（USD）。
+ * 料金は要求したモデルで引く（応答の model が別の文字列で返っても 0 にならないように: Step 3 監査 N-3）。
+ * ダミー翻訳の応答（r.model が mock-haiku・mock-opus）は 0。
+ * @param requestedModel 要求したモデル（HAIKU_MODEL・OPUS_MODEL）
+ * @param r inputTokens はキャッシュ読み込みを含まない入力（通常の入力＋キャッシュ書き込み）。model は応答の model
  */
-export function translationCostUsd(r: Pick<TranslationResult, 'model' | 'inputTokens' | 'outputTokens' | 'cacheReadTokens'>): number {
-  const p = MODEL_PRICES[r.model];
+export function translationCostUsd(
+  requestedModel: string,
+  r: Pick<TranslationResult, 'model' | 'inputTokens' | 'outputTokens' | 'cacheReadTokens'>
+): number {
+  if (DUMMY_MODELS.has(r.model)) return 0;
+  const p = MODEL_PRICES[requestedModel];
   if (!p) return 0;
   return (r.inputTokens * p.input + r.outputTokens * p.output + (r.cacheReadTokens ?? 0) * p.cacheRead) / PER_MTOK;
 }

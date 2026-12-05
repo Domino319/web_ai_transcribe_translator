@@ -70,12 +70,36 @@ export type AnthropicErrorKind =
   /** 応答はあったが訳文として使えない（refusal・max_tokens・空の応答） */
   | 'unusable';
 
+/**
+ * 応答はあったが使えなかった（unusable）ときに、課金された分。
+ * HTTP 200 の max_tokens・refusal・空の応答も課金されるため、推定コストに足すのに使う（Step 3 監査 W-3）。
+ */
+export interface BilledUsage {
+  /** 応答の model（料金は要求したモデルで引く: pricing.ts） */
+  model: string;
+  usage: MessagesUsage;
+}
+
+/**
+ * 一時停止すべき失敗の印（Step 3 監査 W-2）。
+ * 429 で再試行を使い切った・再試行しない 429・retry-after が MAX_RETRY_AFTER_MS を超えた 429 に付ける
+ * （月間の支出上限の 429 は retry-after が付かず、解除されるまで失敗し続ける: §3.6）。
+ */
+export interface PauseHint {
+  /** retry-after の ms。付いていなければ null（エンジンが FATAL_PAUSE_MS で止める） */
+  retryAfterMs: number | null;
+}
+
 export class AnthropicError extends Error {
   constructor(
     readonly kind: AnthropicErrorKind,
     message: string,
     readonly status: number | null = null,
-    readonly errorType: string | null = null
+    readonly errorType: string | null = null,
+    /** unusable のとき、課金された使用量（W-3） */
+    readonly billed: BilledUsage | null = null,
+    /** 一時停止すべき失敗のとき（W-2） */
+    readonly pause: PauseHint | null = null
   ) {
     super(message);
     this.name = 'AnthropicError';
@@ -201,14 +225,28 @@ async function sendOnce(req: MessagesRequest): Promise<MessagesResponse> {
     if (isRetryableStatus(res.status) && shouldRetryHeader !== 'false') {
       throw new RetryableError(new AnthropicError('transient', message, res.status, errorType), retryAfterMs(res));
     }
-    throw new AnthropicError(isFatalStatus(res.status) ? 'fatal' : 'transient', message, res.status, errorType);
+    // x-should-retry: false の 429 も、再試行を使い切った 429 と同じく一時停止させる（W-2）
+    const pause = res.status === 429 ? { retryAfterMs: retryAfterMs(res) } : null;
+    throw new AnthropicError(isFatalStatus(res.status) ? 'fatal' : 'transient', message, res.status, errorType, null, pause);
   }
 
   if (!isObject(json)) throw new AnthropicError('unusable', 'Anthropic API の応答を読めませんでした', res.status);
-  // §3.5: refusal（HTTP 200）と max_tokens は翻訳失敗として扱う
+  const usageJson = isObject(json.usage) ? json.usage : {};
+  const usage: MessagesUsage = {
+    inputTokens: num(usageJson, 'input_tokens'),
+    cacheCreationInputTokens: num(usageJson, 'cache_creation_input_tokens'),
+    cacheReadInputTokens: num(usageJson, 'cache_read_input_tokens'),
+    outputTokens: num(usageJson, 'output_tokens'),
+  };
+  const model = str(json, 'model') ?? req.model;
+  // §3.5: refusal（HTTP 200）と max_tokens は翻訳失敗として扱う。どちらも課金されるため使用量を付けて投げる（W-3）
   const stopReason = str(json, 'stop_reason');
-  if (stopReason === 'refusal') throw new AnthropicError('unusable', 'Claude が翻訳を拒否しました（refusal）', res.status);
-  if (stopReason === 'max_tokens') throw new AnthropicError('unusable', '訳文が出力の上限（max_tokens）で途切れました', res.status);
+  if (stopReason === 'refusal') {
+    throw new AnthropicError('unusable', 'Claude が翻訳を拒否しました（refusal）', res.status, null, { model, usage });
+  }
+  if (stopReason === 'max_tokens') {
+    throw new AnthropicError('unusable', '訳文が出力の上限（max_tokens）で途切れました', res.status, null, { model, usage });
+  }
 
   const parts: string[] = [];
   if (Array.isArray(json.content)) {
@@ -216,17 +254,7 @@ async function sendOnce(req: MessagesRequest): Promise<MessagesResponse> {
       if (isObject(block) && block.type === 'text') parts.push(str(block, 'text') ?? '');
     }
   }
-  const usage = isObject(json.usage) ? json.usage : {};
-  return {
-    text: parts.join(''),
-    model: str(json, 'model') ?? req.model,
-    usage: {
-      inputTokens: num(usage, 'input_tokens'),
-      cacheCreationInputTokens: num(usage, 'cache_creation_input_tokens'),
-      cacheReadInputTokens: num(usage, 'cache_read_input_tokens'),
-      outputTokens: num(usage, 'output_tokens'),
-    },
-  };
+  return { text: parts.join(''), model, usage };
 }
 
 /** 再試行できる失敗（内部用） */
@@ -239,6 +267,16 @@ class RetryableError extends Error {
   }
 }
 
+/**
+ * 再試行をあきらめた失敗を返す。429 なら一時停止の印を付ける（W-2）。
+ * 500 系・529・通信エラー・タイムアウトは印を付けない（一時停止しない）。
+ */
+function withPauseIf429(e: RetryableError): AnthropicError {
+  const err = e.error;
+  if (err.status !== 429) return err;
+  return new AnthropicError(err.kind, err.message, err.status, err.errorType, null, { retryAfterMs: e.retryAfter });
+}
+
 /** Messages API を呼ぶ。再試行できる失敗は上限つきで再試行し、だめなら AnthropicError を投げる */
 export async function createMessage(req: MessagesRequest): Promise<MessagesResponse> {
   for (let attempt = 0; ; attempt++) {
@@ -246,9 +284,8 @@ export async function createMessage(req: MessagesRequest): Promise<MessagesRespo
       return await sendOnce(req);
     } catch (e) {
       if (!(e instanceof RetryableError)) throw e;
-      if (attempt >= MAX_RETRIES) throw e.error;
       const wait = e.retryAfter ?? BACKOFF_BASE_MS * 2 ** attempt;
-      if (wait > MAX_RETRY_AFTER_MS) throw e.error;
+      if (attempt >= MAX_RETRIES || wait > MAX_RETRY_AFTER_MS) throw withPauseIf429(e);
       await sleep(wait);
     }
   }

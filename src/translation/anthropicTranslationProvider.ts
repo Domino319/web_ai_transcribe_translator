@@ -131,7 +131,10 @@ export class AnthropicTranslationProvider implements TranslationProviderAdapter 
       timeoutMs: DRAFT_TIMEOUT_MS,
     });
     const translatedText = res.text.trim();
-    if (!translatedText) throw new AnthropicError('unusable', 'Haiku の応答に訳文がありませんでした');
+    // 空の応答も課金されるため、使用量を付けて投げる（W-3）
+    if (!translatedText) {
+      throw new AnthropicError('unusable', 'Haiku の応答に訳文がありませんでした', null, null, { model: res.model, usage: res.usage });
+    }
     return {
       translatedText,
       model: res.model,
