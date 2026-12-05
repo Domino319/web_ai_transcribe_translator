@@ -357,6 +357,7 @@ content-type: application/json
 
 - エラーレスポンスの形: `{ "type": "error", "error": { "type": "...", "message": "..." }, "request_id": "req_..." }` ✅
 - 再試行: `retry-after` ヘッダーがあればその秒数だけ待つ。なければ指数バックオフ（SDK は 0.5〜8 秒）。SDK を使わない場合は `x-should-retry` と `retry-after` を自前で処理し、再試行回数に上限を設ける。✅
+- CORS: 応答に `access-control-expose-headers: *` が付き、ブラウザから `retry-after`・`x-should-retry` を読める（資格情報なしの fetch のため `*` が効く。2026-12-06、無効なキーの 401 で確認）✅
 - **どのエラーが起きても、ElevenLabs の WebSocket と IndexedDB への保存は止めない**（CLAUDE.md §3-3）。
 
 ---
