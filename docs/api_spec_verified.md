@@ -384,6 +384,7 @@ content-type: application/json
 | # | 項目 | 結果 | 状態 |
 |---|---|---|---|
 | §1 | トークン発行の認証ヘッダー `xi-api-key` | 2026-12-05: 不正なキーを `xi-api-key` で送ると、上流が HTTP 401 を返すことを wrangler dev で確認した（ヘッダーは認識されている）。**有効なキーで 200 と `{token}` が返るかは未確認** | ⚠️ 一部確認 |
+| §2.4 | エラーイベントの形式と、その後の切断 | 2026-12-05: 無効なトークンで本番 URL（Phase 1 の全クエリ付き）へ接続し、接続直後に `{"message_type":"auth_error","error":"You must be authenticated to use this endpoint."}` を受信、続いて close code **1000** で切断されることを確認した（エラー時も close code は 1000）。音声とキーは送っていない | ✅ 実機確認済（2026-12-05） |
 | U1 | `turn_prediction` + `diarize` + `multilang_mode` + `include_language_detection` + `keepalive_interval_ms` の同時指定で `session_started` が返るか | 未確認 | ⚠️ |
 | U7 | `session_started.config.commit_strategy` の値 | 未確認 | ⚠️ |
 | U4 | チャンクサイズ（100ms = 3,200 バイトで開始。250ms も試す）で `chunk_size_exceeded` が出ないか | 未確認 | ⚠️ |
@@ -408,6 +409,7 @@ content-type: application/json
 
 - MDN: `audio: true` かつ `systemAudio: "include"` でも、音声トラックがないことがある → 取得後に必ず音声トラックの有無を検証する。
 - システム音声に対応する OS は MDN に記載がない。Windows の Chrome / Edge で使えることは実機で確認する（未確認）。
+- 2026-12-05: ヘッドレス Chrome（模擬の画面共有、`--auto-select-desktop-capture-source="Entire screen"`）で、上記オプションのまま `displaySurface: "monitor"` と音声トラック 1 本が返り、映像トラックを止めた後も音声トラックが `live` のままであることを確認した。**実際の Windows のシステム音声・Zoom / Teams アプリでの確認ではない**（未確認）。
 
 ---
 

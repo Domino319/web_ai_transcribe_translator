@@ -141,6 +141,8 @@ export function buildScribeUrl(token: string, keyterms: string[]): string {
 // ------------------------------------------------------------------ アダプター
 
 interface PendingCommit {
+  /** committed_transcript の受信番号（0 始まり）。committed_transcript_with_timestamps と受信順で照合する */
+  seq: number;
   /** diarize=true のとき付く（§2.4） */
   segmentIndex: number | null;
   text: string;
@@ -172,6 +174,10 @@ export class ElevenLabsScribeAdapter implements SttProviderAdapter {
   private awaitingCommit = false;
   private onDrained: (() => void) | null = null;
   private sentChunks = 0;
+  /** 受信した committed_transcript の数 */
+  private committedCount = 0;
+  /** 受信した committed_transcript_with_timestamps の数 */
+  private timestampsCount = 0;
 
   /** 送信可能（session_started 受信済みで接続中）か */
   get isReady(): boolean {
@@ -311,6 +317,7 @@ export class ElevenLabsScribeAdapter implements SttProviderAdapter {
           this.earlyDiarized.delete(segmentIndex);
         }
         this.pending.push({
+          seq: this.committedCount++,
           segmentIndex,
           text: getString(msg, 'text') ?? '',
           receivedAtMs: Date.now(),
@@ -324,8 +331,12 @@ export class ElevenLabsScribeAdapter implements SttProviderAdapter {
       case 'committed_transcript_with_timestamps': {
         const raw = getString(msg, 'language_code');
         diag('committed_transcript_with_timestamps', { language_code: raw });
-        const target = this.pending.find((p) => p.language === undefined);
+        // n 番目の with_timestamps は n 番目の committed に対応する（§2.4: committed の後に届く）。
+        // 対応する発言がタイムアウトで確定済みなら捨てる（後続の発言に誤って割り当てない）
+        const seq = this.timestampsCount++;
+        const target = this.pending.find((p) => p.seq === seq);
         if (target) target.language = raw;
+        else diag('timestamps_unmatched', { seq });
         this.emitReady(false);
         return;
       }
