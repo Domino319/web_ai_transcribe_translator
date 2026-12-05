@@ -7,8 +7,11 @@
  *     immediate → すぐ再接続
  *     backoff   → 指数バックオフで再接続
  *     on_speech → 無音待機。次に音声（VAD が送信を始めたチャンク）が来た時点で再接続する（無音 PCM は送らない: §2.6）。
- *                 実機では無音約 15 秒でエラー通知なしの close 1000 になるため、それもこの扱いにする（§4.1）
+ *                 実機では無音約 15 秒でエラー通知なしの close 1000 になるため、それもこの扱いにする（§4.1）。
+ *                 ただし session_started の後の切断だけ。開始前の切断は失敗として数えてバックオフする（W-2）
  * - 接続していない間の音声は最大 BUFFER_MAX_SECONDS 秒ためておき、接続後に順番どおり送る（語頭を欠かさない）。
+ * - 停止処理（beginStop → stop）の中では新しい接続を始めない。再接続中なら上限時間つきで接続を待って送り切り、
+ *   送れなかった音声は秒数を知らせる（W-4）。
  */
 import type { ConnectionStatus, PartialUtterance, UtteranceSegment } from '../types/contracts';
 import { diag } from './diag';
@@ -20,6 +23,8 @@ const BACKOFF_MIN_MS = 1000;
 const BACKOFF_MAX_MS = 30000;
 /** 連続でこの回数失敗したら諦める */
 const MAX_CONSECUTIVE_FAILURES = 8;
+/** 停止時に再接続中だった場合、接続を待つ上限（送信待ちの音声を送るため。W-4） */
+const STOP_CONNECT_WAIT_MS = 5000;
 
 export interface ScribeConnectionCallbacks {
   onPartial: (partial: PartialUtterance) => void;
@@ -31,6 +36,8 @@ export interface ScribeConnectionCallbacks {
   onFatal: (message: string) => void;
   /** 一時的な警告（null で解除） */
   onNotice: (message: string | null) => void;
+  /** 停止時に送れずに捨てた音声の知らせ（記録の終了後も残す警告） */
+  onDiscarded: (message: string) => void;
 }
 
 type State = 'idle' | 'connecting' | 'live' | 'standby' | 'waiting_retry' | 'stopped';
@@ -46,6 +53,10 @@ export class ScribeConnection {
   private everConnected = false;
   /** start() の最初の接続を待っている間か（その間の致命的エラーは reject で返す） */
   private starting = false;
+  /** 停止処理が始まったか（以降は新しい接続を始めない。W-4） */
+  private stopRequested = false;
+  /** 進行中の connect()（停止時に接続を待つため） */
+  private connecting: Promise<string | null> | null = null;
 
   constructor(
     private readonly opts: {
@@ -78,24 +89,61 @@ export class ScribeConnection {
       return;
     }
     this.enqueue(pcm);
-    if (this.state === 'standby') {
+    // 停止処理の中（音声処理の端数チャンクなど）では新しい接続を始めない（W-4）
+    if (this.state === 'standby' && !this.stopRequested) {
       diag('reconnect_on_speech');
       void this.connect();
     }
   }
 
-  /** 最後のコミットを待ってから切断する */
-  async stop(): Promise<void> {
-    if (this.state === 'stopped') return;
-    // 接続済みなら、ためていた音声を先に送り切る
-    if (this.state === 'live') this.flushBuffer();
-    this.state = 'stopped';
+  /**
+   * 停止処理の始まりを知らせる。以降は新しい接続（無音待機からの再接続・バックオフの再試行）を始めない。
+   * 音声処理の端数チャンクを流す前に呼ぶこと（W-4）。stop() も内部で呼ぶ。
+   */
+  beginStop(): void {
+    if (this.stopRequested) return;
+    this.stopRequested = true;
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = null;
+  }
+
+  /**
+   * 最後のコミットを待ってから切断する。
+   * 再接続中なら上限時間つきで接続を待ち、送信待ちの音声を送ってから終える。送れなかった音声は onDiscarded で知らせる（W-4）。
+   */
+  async stop(): Promise<void> {
+    if (this.state === 'stopped') return;
+    this.beginStop();
+    const connecting = this.connecting;
+    if (this.state === 'connecting' && connecting) {
+      diag('stop_wait_connect', { bufferedSamples: this.bufferedSamples });
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      await Promise.race([
+        connecting,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, STOP_CONNECT_WAIT_MS);
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
+      // 待っている間に別の stop() が済ませていれば終わり（状態は await 中に変わりうるため読み直す）
+      if (this.isStopped()) return;
+    }
+    // 接続済みなら、ためていた音声を先に送り切る
+    if (this.state === 'live') this.flushBuffer();
+    const discardedSamples = this.bufferedSamples;
+    this.state = 'stopped';
     const adapter = this.adapter;
     this.adapter = null;
     this.buffer = [];
     this.bufferedSamples = 0;
+    if (discardedSamples > 0) {
+      diag('stop_discarded', { samples: discardedSamples });
+      this.opts.callbacks.onDiscarded(
+        // 0.1 秒未満でも「0.0 秒」と出さないよう切り上げる
+        `記録の停止時に文字起こしサーバーへ接続できていなかったため、最後の音声 ${(Math.ceil((discardedSamples / SCRIBE_SAMPLE_RATE) * 10) / 10).toFixed(1)} 秒分を文字起こしできませんでした。`
+      );
+    }
+    // 接続待ちが上限時間を過ぎた場合、ここで接続を中止する（connect() は adapter の reject で終わる）
     if (adapter) await adapter.finish();
     this.opts.callbacks.onStatus('idle');
   }
@@ -104,13 +152,16 @@ export class ScribeConnection {
     this.buffer.push(pcm);
     this.bufferedSamples += pcm.length;
     const max = BUFFER_MAX_SECONDS * SCRIBE_SAMPLE_RATE;
+    let droppedNow = 0;
     while (this.bufferedSamples > max && this.buffer.length > 1) {
       const dropped = this.buffer.shift();
       const n = dropped?.length ?? 0;
       this.bufferedSamples -= n;
-      this.droppedSamples += n;
+      droppedNow += n;
     }
-    if (this.droppedSamples > 0) {
+    this.droppedSamples += droppedNow;
+    // 新しく破棄が起きたときだけ警告する（再接続で警告を消した後に、過去の累計でまた出さない。N-1）
+    if (droppedNow > 0) {
       this.opts.callbacks.onNotice(
         `文字起こしサーバーに接続できない間の音声が ${BUFFER_MAX_SECONDS} 秒を超えたため、古い音声 ${(this.droppedSamples / SCRIBE_SAMPLE_RATE).toFixed(1)} 秒分を破棄しました。`
       );
@@ -131,8 +182,18 @@ export class ScribeConnection {
   }
 
   /** 接続を試みる。再接続しても解決しないエラーならそのメッセージを返す（記録停止は呼び出し側の判断） */
-  private async connect(): Promise<string | null> {
-    if (this.state === 'connecting' || this.state === 'stopped') return null;
+  private connect(): Promise<string | null> {
+    // 停止処理の中では新しい接続を始めない（W-4）
+    if (this.state === 'connecting' || this.state === 'stopped' || this.stopRequested) return Promise.resolve(null);
+    const p = this.connectOnce();
+    this.connecting = p;
+    void p.finally(() => {
+      if (this.connecting === p) this.connecting = null;
+    });
+    return p;
+  }
+
+  private async connectOnce(): Promise<string | null> {
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = null;
     this.state = 'connecting';
@@ -166,10 +227,9 @@ export class ScribeConnection {
     } catch (e) {
       if (this.adapter === adapter) this.adapter = null;
       if (this.isStopped()) return null;
-      if (e instanceof ScribeSessionError) {
-        if (e.retry === 'none') return this.handleFailure(e.message, true);
-        if (e.retry === 'on_speech') return this.enterStandby(e.message);
-      }
+      // session_started 前の切断は、無音による切断（on_speech）とはみなさず、失敗として数えてバックオフに回す（W-2）。
+      // 無音待機に入れると、送信待ちの音声があるたびにすぐ接続し直し、上限なくトークンを発行しうるため
+      if (e instanceof ScribeSessionError && e.retry === 'none') return this.handleFailure(e.message, true);
       return this.handleFailure(e instanceof Error ? e.message : String(e), false);
     }
     if (this.isStopped()) {
@@ -211,16 +271,22 @@ export class ScribeConnection {
     this.handleFailure(err.message, false);
   }
 
-  private enterStandby(reason: string): null {
+  /** session_started の後の無音による切断でだけ呼ぶ（W-2） */
+  private enterStandby(reason: string): void {
     this.state = 'standby';
     this.opts.callbacks.onStatus('idle', `${reason}。発話を検知すると再接続します。`);
-    // 待機に入る前にためていた音声があれば、すぐ接続し直す
+    // 待機に入る前にためていた音声があれば、すぐ接続し直す（停止処理の中では connect() が何もしない）
     if (this.buffer.length > 0) void this.connect();
-    return null;
   }
 
   private handleFailure(message: string, fatal: boolean): string | null {
     if (this.isStopped()) return null;
+    if (this.stopRequested) {
+      // 停止処理の中では再接続も記録停止の通知もしない（送れなかった音声は stop() が知らせる）
+      diag('failure_while_stopping', { fatal });
+      this.state = 'idle';
+      return null;
+    }
     this.failures++;
     if (fatal || this.failures >= MAX_CONSECUTIVE_FAILURES) {
       const msg = fatal ? message : `${message}（再接続に ${this.failures} 回続けて失敗しました）`;

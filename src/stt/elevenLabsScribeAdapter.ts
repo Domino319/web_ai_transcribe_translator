@@ -19,7 +19,7 @@
  */
 import type { PartialUtterance, SttCallbacks, SttProviderAdapter, UtteranceSegment } from '../types/contracts';
 import { newId } from '../utils/format';
-import { diag } from './diag';
+import { diag, diagWarn, isDiagEnabled } from './diag';
 import { normalizeLanguageCode } from './languageCode';
 
 /** §2.1 */
@@ -33,6 +33,8 @@ const KEEPALIVE_INTERVAL_MS = 5000;
 const ASSEMBLY_TIMEOUT_MS = 3000;
 /** 記録停止時、最後のコミット結果を待つ上限 */
 const FINISH_TIMEOUT_MS = 3000;
+/** 診断用に committed の文字数を覚えておく件数（W-5） */
+const DIAG_CHARS_HISTORY = 50;
 /** 話者が決まらなかった場合の ID */
 export const UNKNOWN_SPEAKER_ID = 'unknown';
 
@@ -182,23 +184,37 @@ export class ElevenLabsScribeAdapter implements SttProviderAdapter {
   private committedCount = 0;
   /** 受信した committed_transcript_with_timestamps の数 */
   private timestampsCount = 0;
+  /** connect() の Promise を session_started 前に終わらせる（自分から切断した場合。W-1） */
+  private abortConnect: (() => void) | null = null;
+  /** 診断用: 最近の committed の文字数（受信番号 → 文字数）。with_timestamps との照合ずれの検出に使う（W-5） */
+  private readonly diagCommittedChars = new Map<number, number>();
+  /** 診断用: committed より先に届いた with_timestamps の文字数（受信番号 → 文字数） */
+  private readonly diagEarlyTimestampChars = new Map<number, number>();
 
   /** 送信可能（session_started 受信済みで接続中）か */
   get isReady(): boolean {
     return this.started && this.ws?.readyState === WebSocket.OPEN;
   }
 
-  /** session_started を受信したら resolve。開始前に切断・エラーになったら ScribeSessionError で reject */
+  /**
+   * session_started を受信したら resolve。開始前に切断・エラーになったら ScribeSessionError で reject。
+   * 開始前に disconnect()／finish() を呼んだ場合も、code 'aborted'（retry: 'none'）で必ず reject する（W-1）。
+   */
   connect(params: Parameters<SttProviderAdapter['connect']>[0]): Promise<void> {
     this.callbacks = params.callbacks;
     params.callbacks.onStatusChange('connecting');
     diag('ws_connect', { keytermCount: params.keyterms.length });
 
     return new Promise<void>((resolve, reject) => {
+      this.abortConnect = () => {
+        this.abortConnect = null;
+        reject(new ScribeSessionError('aborted', '接続を中止しました', 'none'));
+      };
       let ws: WebSocket;
       try {
         ws = new WebSocket(buildScribeUrl(params.singleUseToken, params.keyterms));
       } catch {
+        this.abortConnect = null;
         reject(new ScribeSessionError('ws_create_failed', 'WebSocket を作成できませんでした', 'backoff'));
         return;
       }
@@ -218,6 +234,7 @@ export class ElevenLabsScribeAdapter implements SttProviderAdapter {
         const type = getString(msg, 'message_type');
         if (type === 'session_started') {
           this.started = true;
+          this.abortConnect = null;
           diag('session_started', { session_id: getString(msg, 'session_id'), config: redactConfig(msg.config) });
           this.callbacks?.onStatusChange('connected');
           resolve();
@@ -232,15 +249,21 @@ export class ElevenLabsScribeAdapter implements SttProviderAdapter {
         // 切断時点で組み立て途中の発話は、わかっている情報で確定させる
         this.emitReady(true);
         this.onDrained?.();
-        if (this.closedByUs) return;
+        if (this.closedByUs) {
+          // 開始前に自分から切断した場合も connect() を終わらせる（通常は disconnect() で reject 済み）
+          this.abortConnect?.();
+          return;
+        }
         // 実機では、無音が約 15 秒続くとエラー通知なしに close code 1000 で切断された（keepalive_interval_ms でも防げない。
-        // docs/api_spec_verified.md §4.1）。エラー通知のない 1000 は無音による切断とみなし、次の発話で再接続する
+        // docs/api_spec_verified.md §4.1 U3）。無音による切断とみなすのは、session_started の後のエラー通知のない 1000 だけ。
+        // 開始前の close は（1000 でも）失敗として扱い、バックオフで再接続する（W-2）
         const err =
           this.lastError ??
-          (e.code === 1000
+          (e.code === 1000 && this.started
             ? new ScribeSessionError('idle_close', '無音が続いたため切断されました', 'on_speech')
             : new ScribeSessionError('closed', `接続が切断されました（code ${e.code}）`, 'backoff'));
         if (!this.started) {
+          this.abortConnect = null;
           reject(err);
           return;
         }
@@ -302,6 +325,8 @@ export class ElevenLabsScribeAdapter implements SttProviderAdapter {
     const ws = this.ws;
     this.ws = null;
     if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) ws.close(1000);
+    // session_started 前なら connect() の Promise を終わらせる（close イベントを待たない。W-1）
+    this.abortConnect?.();
     const cb = this.callbacks;
     this.callbacks = null;
     cb?.onStatusChange('idle');
@@ -316,7 +341,15 @@ export class ElevenLabsScribeAdapter implements SttProviderAdapter {
         return;
       case 'committed_transcript': {
         const segmentIndex = getNumber(msg, 'segment_index');
-        diag('committed_transcript', { segment_index: segmentIndex, chars: (getString(msg, 'text') ?? '').length });
+        const chars = (getString(msg, 'text') ?? '').length;
+        // W-5: 空の committed も含めて受信番号と文字数を出す（with_timestamps との対応のずれを確かめるため）
+        diag('committed_transcript', { seq: this.committedCount, segment_index: segmentIndex, chars });
+        this.diagCheckChars(this.committedCount, chars, this.diagEarlyTimestampChars.get(this.committedCount));
+        this.diagEarlyTimestampChars.delete(this.committedCount);
+        if (isDiagEnabled()) {
+          this.diagCommittedChars.set(this.committedCount, chars);
+          this.diagCommittedChars.delete(this.committedCount - DIAG_CHARS_HISTORY);
+        }
         this.awaitingCommit = false;
         let speakerId: string | null | undefined = undefined;
         if (segmentIndex === null) speakerId = null; // 照合できないため話者は推定で確定
@@ -344,10 +377,14 @@ export class ElevenLabsScribeAdapter implements SttProviderAdapter {
       }
       case 'committed_transcript_with_timestamps': {
         const raw = getString(msg, 'language_code');
-        diag('committed_transcript_with_timestamps', { language_code: raw });
+        const seq = this.timestampsCount++;
+        const chars = (getString(msg, 'text') ?? '').length;
+        diag('committed_transcript_with_timestamps', { seq, chars, language_code: raw });
+        // W-5: 同じ受信番号の committed の文字数と比べる（committed が後なら、その到着時に比べる）
+        if (seq < this.committedCount) this.diagCheckChars(seq, this.diagCommittedChars.get(seq), chars);
+        else if (isDiagEnabled()) this.diagEarlyTimestampChars.set(seq, chars);
         // n 番目の with_timestamps は n 番目の committed に対応する。
         // committed より先に届いたら保持し、対応する発言がタイムアウトで確定済みなら捨てる（後続の発言に誤って割り当てない）
-        const seq = this.timestampsCount++;
         const target = this.pending.find((p) => p.seq === seq);
         if (target) target.language = raw;
         else if (seq >= this.committedCount) {
@@ -449,6 +486,12 @@ export class ElevenLabsScribeAdapter implements SttProviderAdapter {
     return best;
   }
 
+  /** W-5: 同じ受信番号の committed と with_timestamps の文字数が食い違えば警告ログを出す（どちらかが不明なら何もしない） */
+  private diagCheckChars(seq: number, committedChars: number | undefined, timestampChars: number | undefined): void {
+    if (committedChars === undefined || timestampChars === undefined || committedChars === timestampChars) return;
+    diagWarn('seq_chars_mismatch', { seq, committed_chars: committedChars, timestamps_chars: timestampChars });
+  }
+
   /** 先頭から、そろったもの（force または期限切れなら未着のままでも）を順に確定させる */
   private emitReady(force: boolean): void {
     if (this.assemblyTimer) clearTimeout(this.assemblyTimer);
@@ -460,7 +503,7 @@ export class ElevenLabsScribeAdapter implements SttProviderAdapter {
       if (!complete && !force && now < head.deadline) break;
       if (!complete) diag('assembly_timeout', { segment_index: head.segmentIndex, speaker: head.speakerId !== undefined, language: head.language !== undefined });
       this.pending.shift();
-      this.emitCommitted(head);
+      this.emitCommitted(head, force ? 'disconnect' : 'timeout');
     }
     if (this.pending.length > 0 && !this.closedByUs) {
       this.assemblyTimer = setTimeout(() => this.emitReady(false), Math.max(0, this.pending[0].deadline - now));
@@ -468,12 +511,35 @@ export class ElevenLabsScribeAdapter implements SttProviderAdapter {
     this.onDrained?.();
   }
 
-  private emitCommitted(p: PendingCommit): void {
+  /** @param missingReason 未着のまま確定させた場合の理由（期限切れ／切断） */
+  private emitCommitted(p: PendingCommit, missingReason: 'timeout' | 'disconnect'): void {
     const text = p.text.trim();
     if (!text) return; // 空の committed は表示・保存しない（§2.4: 空文字の場合あり）
     const speakerId = p.speakerId
       ? this.resolveSpeaker(p.speakerId)
       : (this.lastPartialSpeaker ?? this.lastSpeaker ?? UNKNOWN_SPEAKER_ID);
+    // W-6: 代わりの値で確定したときは、理由と、話者・言語のどちらに何を使ったかを出す
+    // （代わりの partial は、保留の間に次の発言の partial で上書きされている可能性がある）
+    const speakerMissing = !p.speakerId;
+    const languageMissing = p.language === null || p.language === undefined;
+    if (speakerMissing || languageMissing) {
+      const reasonOf = (missing: boolean, v: string | null | undefined): string | null =>
+        !missing ? null : v === undefined ? missingReason : 'null';
+      diag('assembly_fallback', {
+        seq: p.seq,
+        segment_index: p.segmentIndex,
+        speaker_reason: reasonOf(speakerMissing, p.speakerId),
+        speaker_source: p.speakerId
+          ? null
+          : this.lastPartialSpeaker
+            ? 'last_partial'
+            : this.lastSpeaker
+              ? 'last_committed'
+              : 'unknown',
+        language_reason: reasonOf(languageMissing, p.language),
+        language_source: !languageMissing ? null : this.lastPartialLanguage ? 'last_partial' : 'none',
+      });
+    }
     this.lastSpeaker = speakerId;
     const language = normalizeLanguageCode(p.language ?? this.lastPartialLanguage);
     this.lastPartialSpeaker = null;

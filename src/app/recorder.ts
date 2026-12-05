@@ -114,19 +114,27 @@ export class Recorder {
         },
         onFatal: (message) => void this.end(`文字起こしを続けられないため、記録を停止しました: ${message}`),
         onNotice: (message) => this.callbacks.onWarning('stt-buffer', message),
+        // 記録の終了後も残すため、終了時に消す 'stt-buffer' とは別の警告にする（W-4）
+        onDiscarded: (message) => this.callbacks.onWarning('stt-discarded', message),
       },
     });
     this.connection = connection;
     this.usageTimer = setInterval(() => this.reportUsage(), USAGE_REPORT_INTERVAL_MS);
 
     try {
-      this.pipeline = await AudioPipeline.create({
+      const pipeline = await AudioPipeline.create({
         meeting: this.sources.meeting.stream,
         mic: this.mic,
         config: this.audio,
         onPcm: (pcm) => connection.sendPcm(pcm),
         onMonitor: this.callbacks.onMonitor,
       });
+      // 音声処理の準備中に停止された場合は、作った音声処理をすぐ閉じる（W-1: 開始途中の停止）
+      if (this.stopping) {
+        await pipeline.close().catch(() => undefined);
+        return;
+      }
+      this.pipeline = pipeline;
       // 接続を待つ間の音声は ScribeConnection がためておく
       await connection.start();
     } catch (e) {
@@ -191,6 +199,8 @@ export class Recorder {
     this.stopping ??= (async () => {
       for (const t of this.sources.meeting.stream.getAudioTracks()) t.removeEventListener('ended', this.onMeetingEnded);
       for (const t of this.mic?.getAudioTracks() ?? []) t.removeEventListener('ended', this.onMicEnded);
+      // 端数チャンクを流す前に知らせ、停止処理の中で新しい接続（トークン発行）を始めないようにする（W-4）
+      this.connection?.beginStop();
       try {
         await this.pipeline?.close();
       } catch {

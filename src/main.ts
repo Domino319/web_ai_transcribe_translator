@@ -2,7 +2,7 @@
  * エントリーポイント（Phase 1 / Step 2）
  * - 記録: 会議音声＋マイク → AudioWorklet（PCM・VAD）→ ElevenLabs Scribe v3 Live → 表示・IndexedDB 保存
  * - ダミー再生: UI 確認用に Step 1 のダミー STT を残す
- * - 翻訳は Step 3 で実装する。それまで翻訳 ON の committed にはダミー翻訳を使う。
+ * - 翻訳は Step 3 で実装する。それまでダミー再生の committed にはダミー翻訳を使い、記録中は翻訳を実質 OFF にする（W-3）。
  */
 import './styles.css';
 import type {
@@ -159,35 +159,26 @@ function applyTabRole(): void {
   }
 }
 
+// ------------------------------------------------------------------ 【Step 3 で外す】記録中の翻訳の一時停止（W-3）
+/**
+ * 本物の翻訳は Step 3 で実装する。それまでは、記録（実音声）の発言にダミー翻訳を保存しないよう、
+ * 記録から来た発言と記録中の画面では翻訳を実質 OFF として扱う（翻訳 OFF 時と同じく「原文のみ」に固定）。
+ * 保存されている翻訳の設定（translationMode）は書き換えない。ダミー再生では今までどおりダミー翻訳を使う。
+ * 条件はこの関数だけにまとめてある。Step 3 ではこの関数と呼び出し箇所を外すこと。
+ */
+function isTranslationSuspendedForRecording(fromRecording: boolean): boolean {
+  return fromRecording;
+}
+
+/** 翻訳が実際に有効か（記録中の一時停止を含む） */
+function isTranslationActive(fromRecording: boolean): boolean {
+  return !isTranslationSuspendedForRecording(fromRecording) && isTranslationEffective(settings);
+}
+
 /** 翻訳 ON/OFF と 3 モード表示切替の連動（CLAUDE.md §4-4） */
 function applySettingsToUi(): void {
-  const effective = isTranslationEffective(settings);
-  const displayMode = effectiveDisplayMode(settings);
-
-  el.btnTranslation.textContent = `翻訳: ${effective ? 'ON' : 'OFF'}`;
-  el.btnTranslation.setAttribute('aria-pressed', String(effective));
-  el.btnTranslation.title = hasAnthropicKey(settings)
-    ? `翻訳モード: ${settings.translationMode === 'haiku_opus' ? 'Haiku → Opus 2 段階' : settings.translationMode === 'haiku_only' ? 'Haiku 単段' : 'OFF'}`
-    : 'Anthropic API キー未設定（クリックで設定を開く）';
-
-  for (const b of displayButtons) {
-    const mode = oneOf(b.dataset.display, DISPLAY_MODES, 'original_only');
-    b.disabled = !effective && mode !== 'original_only';
-    b.classList.toggle('active', mode === displayMode);
-  }
+  applyTranslationControls();
   for (const b of fontButtons) b.classList.toggle('active', b.dataset.font === settings.ui.fontSize);
-
-  if (settings.translationMode !== 'off' && !hasAnthropicKey(settings)) {
-    el.translationNote.textContent = 'Anthropic キー未設定のため翻訳は無効です（原文のみ表示）';
-  } else if (!effective) {
-    el.translationNote.textContent = '翻訳 OFF（文字起こしのみ）';
-  } else if (settings.ui.displayMode === 'original_only') {
-    el.translationNote.textContent = '表示は原文のみ（翻訳処理と保存は継続中）';
-  } else {
-    el.translationNote.textContent = '';
-  }
-
-  timeline.setDisplayMode(displayMode);
   timeline.setFontSize(settings.ui.fontSize);
 
   const audio = settings.audio;
@@ -204,6 +195,44 @@ function applySettingsToUi(): void {
   el.btnVad.disabled = readOnly;
   el.vadSensitivity.disabled = readOnly || !audio.vadEnabled;
   recorder?.updateAudioConfig(audio);
+}
+
+/**
+ * 翻訳ボタン・表示モードボタン・表示モードの反映。記録の開始・終了時にも呼ぶ。
+ * 翻訳が実質 OFF（翻訳 OFF・キー未設定・記録中の一時停止）なら「原文のみ」に固定し、他の 2 モードを無効にする。
+ */
+function applyTranslationControls(): void {
+  const suspended = isTranslationSuspendedForRecording(recorder !== null);
+  const effective = isTranslationActive(recorder !== null);
+  const displayMode = effective ? effectiveDisplayMode(settings) : 'original_only';
+
+  el.btnTranslation.textContent = `翻訳: ${effective ? 'ON' : 'OFF'}`;
+  el.btnTranslation.setAttribute('aria-pressed', String(effective));
+  el.btnTranslation.disabled = suspended;
+  el.btnTranslation.title = suspended
+    ? '翻訳は Step 3 で実装予定（記録中は文字起こしのみ）'
+    : hasAnthropicKey(settings)
+      ? `翻訳モード: ${settings.translationMode === 'haiku_opus' ? 'Haiku → Opus 2 段階' : settings.translationMode === 'haiku_only' ? 'Haiku 単段' : 'OFF'}`
+      : 'Anthropic API キー未設定（クリックで設定を開く）';
+
+  for (const b of displayButtons) {
+    const mode = oneOf(b.dataset.display, DISPLAY_MODES, 'original_only');
+    b.disabled = !effective && mode !== 'original_only';
+    b.classList.toggle('active', mode === displayMode);
+  }
+
+  if (suspended) {
+    el.translationNote.textContent = '翻訳は Step 3 で実装予定のため、記録中は文字起こしのみです（原文のみ表示）';
+  } else if (settings.translationMode !== 'off' && !hasAnthropicKey(settings)) {
+    el.translationNote.textContent = 'Anthropic キー未設定のため翻訳は無効です（原文のみ表示）';
+  } else if (!effective) {
+    el.translationNote.textContent = '翻訳 OFF（文字起こしのみ）';
+  } else if (settings.ui.displayMode === 'original_only') {
+    el.translationNote.textContent = '表示は原文のみ（翻訳処理と保存は継続中）';
+  } else {
+    el.translationNote.textContent = '';
+  }
+  timeline.setDisplayMode(displayMode);
 }
 
 /** 記録・ダミー再生のボタン状態（同時には動かさない） */
@@ -301,10 +330,16 @@ function addUsage(sessionId: string, delta: Partial<SessionUsageMetrics>): void 
  * committed 発話の処理: ① 翻訳要否を決めて即時表示・保存 → ② 必要なら翻訳（ダミー）を非同期で開始。
  * 翻訳の成否は ① に影響しない（CLAUDE.md §3-3）。partial ではここを通らない（§4-5）。
  */
-function handleCommitted(sessionId: string, segment: UtteranceSegment, dummyAudioSeconds?: number): void {
+function handleCommitted(
+  sessionId: string,
+  segment: UtteranceSegment,
+  source: 'recording' | 'dummy',
+  dummyAudioSeconds?: number
+): void {
   const snapshot: AppSettings = { ...settings };
   let status: TranslationStatus = 'off';
-  if (isTranslationEffective(snapshot)) {
+  // 記録から来た発言は、Step 3 まで翻訳しない（ダミー翻訳・使用量を足さない。W-3）
+  if (isTranslationActive(source === 'recording')) {
     status =
       snapshot.skipSameLanguage && segment.detectedLanguage === snapshot.targetLanguage ? 'skipped' : 'draft_pending';
   }
@@ -339,7 +374,7 @@ async function startDummy(): Promise<void> {
       callbacks: {
         onPartial: (p) => controller.setPartial(p),
         onCommitted: (seg) =>
-          handleCommitted(session.sessionId, seg, adapter.getPlayedInfo(seg.segmentId)?.audioSeconds ?? 0),
+          handleCommitted(session.sessionId, seg, 'dummy', adapter.getPlayedInfo(seg.segmentId)?.audioSeconds ?? 0),
         onStatusChange: setConnStatus,
         onError: (err) => banners.show('stt', 'error', `文字起こしエラー: ${err.message}`),
       },
@@ -402,7 +437,7 @@ async function startRecording(): Promise<void> {
   try {
     const sources = await chooseSources();
     if (!sources) return;
-    for (const key of ['rec-start', 'rec-capture', 'rec-ended']) banners.dismiss(key);
+    for (const key of ['rec-start', 'rec-capture', 'rec-ended', 'rec-stt-discarded']) banners.dismiss(key);
 
     let session: MeetingSession;
     try {
@@ -418,7 +453,7 @@ async function startRecording(): Promise<void> {
       { getApiKey: () => settings.apiKeys.elevenLabsApiKey, keyterms: [...settings.keyterms], audio: settings.audio },
       {
         onPartial: (p) => controller.setPartial(p),
-        onCommitted: (seg) => handleCommitted(sessionId, seg),
+        onCommitted: (seg) => handleCommitted(sessionId, seg, 'recording'),
         onStatus: setConnStatus,
         onMonitor: (m) => audioMonitor.update(m, recorder !== null),
         onAudioSeconds: (seconds) => addUsage(sessionId, { sttAudioSeconds: seconds }),
@@ -431,6 +466,7 @@ async function startRecording(): Promise<void> {
     );
     recorder = rec;
     updateRecordButtons();
+    applyTranslationControls();
     try {
       await rec.start();
     } catch (e) {
@@ -460,6 +496,8 @@ function finishRecording(rec: Recorder): void {
   for (const key of ['rec-mic', 'rec-stt-buffer']) banners.dismiss(key);
   audioMonitor.update({ tabLevel: 0, micLevel: 0, isSpeechActive: false, hasTabAudioTrack: false }, false);
   updateRecordButtons();
+  // 記録中の翻訳の一時停止を解き、元の表示に戻す（W-3）
+  applyTranslationControls();
 }
 
 /** 最後の発言の確定を待ってから記録を止める */
@@ -567,6 +605,7 @@ el.dummySpeed.addEventListener('change', () => {
 });
 
 el.btnTranslation.addEventListener('click', () => {
+  if (el.btnTranslation.disabled) return;
   if (!hasAnthropicKey(settings)) {
     if (!readOnly) settingsModal.open('anthropic');
     return;
@@ -583,7 +622,7 @@ for (const b of displayButtons) {
   b.addEventListener('click', () => {
     if (b.disabled) return;
     // 翻訳が実効 OFF の間は強制「原文のみ」表示中なので、保存済みの表示モードを上書きしない（ON 復帰時に元のモードへ戻す）
-    if (!isTranslationEffective(settings)) return;
+    if (!isTranslationActive(recorder !== null)) return;
     const mode = oneOf(b.dataset.display, DISPLAY_MODES, settings.ui.displayMode);
     setSettings({ ...settings, ui: { ...settings.ui, displayMode: mode } });
   });

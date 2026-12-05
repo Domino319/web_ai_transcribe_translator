@@ -14,3 +14,9 @@ export function diag(event: string, data?: Record<string, unknown>): void {
   if (!enabled) return;
   console.info(`[diag] ${new Date().toISOString().slice(11, 23)} ${event}`, data ?? '');
 }
+
+/** 実機確認で注目すべき食い違い（Console の警告として出す）。渡してよい内容は diag と同じ */
+export function diagWarn(event: string, data?: Record<string, unknown>): void {
+  if (!enabled) return;
+  console.warn(`[diag] ${new Date().toISOString().slice(11, 23)} ${event}`, data ?? '');
+}

@@ -395,6 +395,9 @@ content-type: application/json
 | — | マイクとの合成（自分の声の文字起こし） | 2026-12-05: 外付けマイクのない PC でもマイク ON で取得に成功した（何らかの入力デバイスがある）。自分の声が文字起こしされるかは未確認 | ⚠️ |
 | — | 停止時に送る `commit: true`（100ms の無音チャンク）が `turn_prediction` でも受け付けられるか | 未確認 | ⚠️ |
 | — | 1 セグメントに複数の話者が混在する頻度（§2.4 の 6） | 未確認（診断ログの `diarized_transcript.mixed` で数える） | ⚠️ |
+| §2.4 | `speakers_merged` を保存済みの発言にさかのぼって反映するか | **既知の制限として、さかのぼって反映しない（2026-12-05 人間の決定）。** 受信後に確定する発言だけに付け替えを適用し、保存済みの発言の `speakerId` は書き換えない（`contracts.ts` も変えない）。理由: 主な用途は文字起こしを残してあとで Claude で要約することで、文字起こしが欠けないこと・順序が正しいことを優先し、話者の厳密な区別は二の次とするため（Step 2 監査 W-7） | 決定済み（2026-12-05） |
+| §2.4 | 空の `committed_transcript` にも `committed_transcript_with_timestamps` が届くか（受信番号による言語の対応付けがずれないか） | 未確認。`?diag=1` で `committed_transcript` と `committed_transcript_with_timestamps` の `seq`・`chars` を出し、同じ `seq` の文字数が食い違うと `seq_chars_mismatch` の警告を出すようにした（Step 2 監査 W-5） | ⚠️ |
+| — | 話者・言語を partial／直前の値で代用する頻度 | 未確認。`?diag=1` で代用したときに `assembly_fallback`（理由 `null`／`timeout`／`disconnect`、話者・言語ごとの代用元）を出すようにした（Step 2 監査 W-6） | ⚠️ |
 
 ### ブラウザの画面共有 API（getDisplayMedia）— MDN で確認（2026-12-05）
 出典: [MediaDevices.getDisplayMedia()](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getDisplayMedia)、[MediaTrackConstraints](https://developer.mozilla.org/en-US/docs/Web/API/MediaTrackConstraints)、[Using the Screen Capture API](https://developer.mozilla.org/en-US/docs/Web/API/Screen_Capture_API/Using_Screen_Capture)
