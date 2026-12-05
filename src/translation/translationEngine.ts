@@ -369,8 +369,10 @@ export class TranslationEngine {
     if (!(e instanceof AnthropicError)) return message;
     const apiKey = settings.apiKeys.anthropicApiKey;
     if (e.kind === 'fatal') {
-      this.fatal = { apiKey, message, untilMs: Date.now() + FATAL_PAUSE_MS, note: `設定でキーを直すとすぐ、そのままでも ${durationLabel(FATAL_PAUSE_MS)}後に再開を試みます` };
-      return message;
+      // 確認先（キー・残高・支出上限）はエラー文に入っている。キーを変えるとすぐ再開する動きは残すが、案内はしない
+      const every = `${durationLabel(FATAL_PAUSE_MS)}ごとに確認`;
+      this.fatal = { apiKey, message, untilMs: Date.now() + FATAL_PAUSE_MS, note: `${every}しています` };
+      return `${message}。翻訳を止めています（${every}）`;
     }
     if (e.pause) {
       const retryAfter = e.pause.retryAfterMs;

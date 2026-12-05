@@ -129,14 +129,15 @@ function describeHttpError(status: number, errorType: string | null, serverMessa
     return 'この Anthropic の組織はブラウザからの利用が許可されていません（ゼロデータ保持の組織など）。キーは有効でも翻訳できません';
   }
   switch (status) {
+    // 確認先（どこを見れば直るか）を添える。翻訳を止めたことはエンジンが書き足す
     case 400:
-      return `リクエストが拒否されました（支出上限に達した場合もこのエラーです）${detail}`;
+      return `リクエストが拒否されました${detail}。支出上限に達した可能性があります。Anthropic のコンソールで確認できます`;
     case 401:
-      return `Anthropic API キーが無効です（設定を確認してください）${detail}`;
+      return `Anthropic API キーが無効です${detail}。API キーを確認してください`;
     case 402:
-      return `Anthropic の支払い情報に問題があります（残高不足など）${detail}`;
+      return `Anthropic の支払い情報に問題があります（残高不足など）${detail}。Anthropic のコンソールで残高を確認してください`;
     case 403:
-      return `Anthropic API の権限がありません${detail}`;
+      return `Anthropic API の権限がありません${detail}。API キーを確認してください`;
     case 404:
       return `Anthropic API の対象が見つかりません${detail}`;
     case 413:
