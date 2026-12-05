@@ -30,7 +30,9 @@ export type SessionEvent =
   | { type: 'mode'; mode: SessionViewMode }
   | { type: 'block'; block: SpeakerTurnBlock; newSegment: boolean }
   | { type: 'partial'; partial: PartialUtterance | null }
-  | { type: 'usage'; usage: SessionUsageMetrics };
+  | { type: 'usage'; usage: SessionUsageMetrics }
+  /** 終了済み会議の保存先が消えていたため、未保存の発話を破棄した */
+  | { type: 'discarded'; title: string; segmentCount: number };
 
 /** 使用量の IndexedDB 書き込みをまとめる間隔（W4: 翻訳完了ごとの書き込みを間引く） */
 const USAGE_FLUSH_INTERVAL_MS = 2000;
@@ -179,10 +181,15 @@ export class SessionController {
             save.storedId = null;
             continue;
           }
-          // 終了済みの会議が消えていた（サイトデータの消去等）場合は作り直さず、未保存分を破棄する
+          // 終了済みの会議が消えていた（サイトデータの消去等）場合は作り直さず、未保存分を破棄して知らせる。
+          // 保存状態も取り除き、後から届く翻訳結果を溜め込まないようにする
+          const segmentCount = save.writes.filter((w) => w.type === 'segment').length;
           save.deleted = true;
           save.writes = [];
           save.usage = null;
+          this.saves.delete(liveId);
+          this.pendingUsage.delete(liveId);
+          this.emit({ type: 'discarded', title: save.title, segmentCount });
           return;
         }
         // 消えた発話の翻訳・消えた会議の使用量は保存先がないため、書き込み済みとして扱う
@@ -264,12 +271,16 @@ export class SessionController {
     return shown.sessionId === sessionId || shown.sessionId === this.saves.get(sessionId)?.storedId ? shown : null;
   }
 
-  /** 履歴から復元したセッションを閲覧モードで表示する */
-  async openSession(sessionId: string): Promise<boolean> {
+  /**
+   * 履歴から復元したセッションを閲覧モードで表示する。
+   * @param settleInterrupted 完了していない翻訳を「中断」として扱うか。
+   *   閲覧専用のタブでは、主タブで記録中の会議の翻訳が進行中の場合があるため false にする
+   */
+  async openSession(sessionId: string, settleInterrupted = true): Promise<boolean> {
     await this.flush();
     // 読み込みと未保存分の反映の間に保存が進んで発話が抜けないよう、保存処理と直列に行う
     return this.serialized(async () => {
-      const session = await this.loadStored(sessionId);
+      const session = await this.loadStored(sessionId, settleInterrupted);
       if (!session) return false;
       this._session = session;
       this._mode = 'viewing';
@@ -280,19 +291,19 @@ export class SessionController {
   }
 
   /** 履歴からのエクスポート用に、未保存の内容も含めて会議を読み込む */
-  async loadSession(sessionId: string): Promise<MeetingSession | null> {
+  async loadSession(sessionId: string, settleInterrupted = true): Promise<MeetingSession | null> {
     await this.flush();
-    return this.serialized(() => this.loadStored(sessionId));
+    return this.serialized(() => this.loadStored(sessionId, settleInterrupted));
   }
 
   /** IndexedDB から読み込み、まだ保存できていない内容を反映する（保存処理と直列に呼ぶこと） */
-  private async loadStored(sessionId: string): Promise<MeetingSession | null> {
+  private async loadStored(sessionId: string, settleInterrupted: boolean): Promise<MeetingSession | null> {
     const session = await this.repo.getSession(sessionId);
     if (!session) return null;
     const found = this.findSaveByStoredId(sessionId);
     if (found) this.applyUnsaved(session, ...found);
     // 以前のページで中断された翻訳は完了しないため、「翻訳中…」のまま残さない
-    else settleInterruptedTranslations(session.blocks);
+    else if (settleInterrupted) settleInterruptedTranslations(session.blocks);
     return session;
   }
 

@@ -112,10 +112,10 @@ function setSettings(next: AppSettings): void {
   applySettingsToUi();
 }
 
-// 閲覧専用のタブは、主タブで保存された設定（API キー等）を取り込む。表示設定はこのタブの値を保つ
+// 閲覧専用のタブは、主タブで保存された設定（API キー等）を取り込む。翻訳 ON/OFF と表示設定はこのタブの値を保つ
 onSettingsSavedInOtherTab((saved) => {
   if (!readOnly) return;
-  settings = { ...saved, ui: settings.ui };
+  settings = { ...saved, translationMode: settings.translationMode, ui: settings.ui };
   applySettingsToUi();
 });
 
@@ -130,7 +130,7 @@ function applyTabRole(): void {
     banners.show(
       'tab',
       'warn',
-      'このアプリは別のタブで開かれています。このタブは閲覧専用です（履歴の閲覧・エクスポートのみ）。別のタブを閉じると、このタブで記録・設定ができるようになります。'
+      'このアプリは別のタブで開かれています。このタブは閲覧専用です（履歴の閲覧・エクスポートのみ）。別のタブで記録中の会議は、開いた時点の内容です（翻訳中の発言は更新されません）。別のタブを閉じると、このタブで記録・設定ができるようになります。'
     );
   } else {
     banners.dismiss('tab');
@@ -199,6 +199,13 @@ controller.subscribe((e) => {
       break;
     case 'partial':
       timeline.setPartial(e.partial);
+      return;
+    case 'discarded':
+      banners.show(
+        'discarded',
+        'warn',
+        `「${e.title}」の保存先が IndexedDB から消えていたため、未保存の発言 ${e.segmentCount} 件を保存できませんでした。この会議を表示中であれば、画面上部の JSON / MD からエクスポートできます。`
+      );
       return;
     case 'mode':
     case 'usage':
@@ -312,7 +319,8 @@ function exportSession(session: MeetingSession, format: 'json' | 'md'): void {
 const historyDrawer = initHistoryDrawer({
   repo,
   beforeList: () => controller.flush(),
-  loadSession: (sessionId) => controller.loadSession(sessionId),
+  // 閲覧専用のタブでは、主タブで記録中の会議の翻訳を「中断」と誤って扱わないよう、翻訳中のまま読み込む
+  loadSession: (sessionId) => controller.loadSession(sessionId, !readOnly),
   currentSessionId: () => controller.storedSessionId,
   isLive: () => controller.mode === 'live',
   canDelete: () => !readOnly,
@@ -321,7 +329,7 @@ const historyDrawer = initHistoryDrawer({
       if (!confirm('記録中のダミー再生を停止して、この会議を開きますか？')) return false;
       stopDummy();
     }
-    const ok = await controller.openSession(sessionId);
+    const ok = await controller.openSession(sessionId, !readOnly);
     if (!ok) banners.show('history', 'error', '会議データが見つかりませんでした。');
     return true;
   },
