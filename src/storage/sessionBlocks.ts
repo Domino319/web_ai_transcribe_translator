@@ -61,6 +61,18 @@ export function applyTranslationPatch(
   return found.block;
 }
 
+/** 翻訳の途中でページが閉じられ、完了しないまま保存された発話を確定状態へ直す（`blocks` を破壊的に更新） */
+export function settleInterruptedTranslations(blocks: SpeakerTurnBlock[]): void {
+  for (const segment of blocks.flatMap((b) => b.segments)) {
+    if (segment.translationStatus === 'draft_pending') {
+      segment.translationStatus = 'error';
+      segment.translationError = '翻訳が完了する前にページが閉じられました';
+    } else if (segment.translationStatus === 'refining') {
+      segment.translationStatus = 'draft_ready';
+    }
+  }
+}
+
 export function countSegments(blocks: SpeakerTurnBlock[]): number {
   let n = 0;
   for (const b of blocks) n += b.segments.length;

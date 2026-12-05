@@ -92,6 +92,20 @@ export class IndexedDbSessionRepository implements SessionRepository {
     return this.dbPromise;
   }
 
+  /** トランザクションを開始する。接続がブラウザ側で閉じられていた場合は 1 回だけ開き直す */
+  private async transaction(stores: string | string[], mode: IDBTransactionMode): Promise<IDBTransaction> {
+    const opened = this.db();
+    const db = await opened;
+    try {
+      return db.transaction(stores, mode);
+    } catch (e) {
+      if (!(e instanceof DOMException) || e.name !== 'InvalidStateError') throw e;
+      // 並行する呼び出しが既に開き直していれば、その接続を使う
+      if (this.dbPromise === opened) this.dbPromise = null;
+      return (await this.db()).transaction(stores, mode);
+    }
+  }
+
   /**
    * 1 セッションを読み込み → 変更 → 保存（summary も同時更新）を単一の readwrite トランザクションで行う。
    * IndexedDB は同一スコープの readwrite トランザクションを作成順に直列実行するため、連続呼び出しでも競合しない。
@@ -100,8 +114,7 @@ export class IndexedDbSessionRepository implements SessionRepository {
     sessionId: string,
     mutate: (session: MeetingSession) => R
   ): Promise<R> {
-    const db = await this.db();
-    const tx = db.transaction([STORE_SESSIONS, STORE_SUMMARIES], 'readwrite');
+    const tx = await this.transaction([STORE_SESSIONS, STORE_SUMMARIES], 'readwrite');
     const done = transactionDone(tx);
     const sessions = tx.objectStore(STORE_SESSIONS);
     const summaries = tx.objectStore(STORE_SUMMARIES);
@@ -147,8 +160,7 @@ export class IndexedDbSessionRepository implements SessionRepository {
       blocks: [],
       usage: createEmptyUsage(),
     };
-    const db = await this.db();
-    const tx = db.transaction([STORE_SESSIONS, STORE_SUMMARIES], 'readwrite');
+    const tx = await this.transaction([STORE_SESSIONS, STORE_SUMMARIES], 'readwrite');
     const done = transactionDone(tx);
     tx.objectStore(STORE_SESSIONS).put(session);
     tx.objectStore(STORE_SUMMARIES).put(toSummary(session));
@@ -185,8 +197,7 @@ export class IndexedDbSessionRepository implements SessionRepository {
   }
 
   async getSession(sessionId: string): Promise<MeetingSession | null> {
-    const db = await this.db();
-    const tx = db.transaction(STORE_SESSIONS, 'readonly');
+    const tx = await this.transaction(STORE_SESSIONS, 'readonly');
     const session = await requestToPromise<MeetingSession | undefined>(
       tx.objectStore(STORE_SESSIONS).get(sessionId) as IDBRequest<MeetingSession | undefined>
     );
@@ -194,8 +205,7 @@ export class IndexedDbSessionRepository implements SessionRepository {
   }
 
   async listSessions(): Promise<MeetingSessionSummary[]> {
-    const db = await this.db();
-    const tx = db.transaction(STORE_SUMMARIES, 'readonly');
+    const tx = await this.transaction(STORE_SUMMARIES, 'readonly');
     const all = await requestToPromise<MeetingSessionSummary[]>(
       tx.objectStore(STORE_SUMMARIES).getAll() as IDBRequest<MeetingSessionSummary[]>
     );
@@ -203,8 +213,7 @@ export class IndexedDbSessionRepository implements SessionRepository {
   }
 
   async deleteSession(sessionId: string): Promise<void> {
-    const db = await this.db();
-    const tx = db.transaction([STORE_SESSIONS, STORE_SUMMARIES], 'readwrite');
+    const tx = await this.transaction([STORE_SESSIONS, STORE_SUMMARIES], 'readwrite');
     const done = transactionDone(tx);
     tx.objectStore(STORE_SESSIONS).delete(sessionId);
     tx.objectStore(STORE_SUMMARIES).delete(sessionId);

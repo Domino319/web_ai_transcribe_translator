@@ -24,6 +24,7 @@ import {
   loadLastOnMode,
   loadSettings,
   oneOf,
+  onSettingsSavedInOtherTab,
   saveLastOnMode,
   saveSettings,
 } from './settings/settingsStore';
@@ -95,6 +96,12 @@ function setSettings(next: AppSettings): void {
   }
   applySettingsToUi();
 }
+
+// 別タブの変更を取り込む。翻訳モードと表示設定はタブごとに保ち、記録中の会議の翻訳が勝手に切り替わらないようにする
+onSettingsSavedInOtherTab((saved) => {
+  settings = { ...saved, translationMode: settings.translationMode, ui: settings.ui };
+  applySettingsToUi();
+});
 
 /** 翻訳 ON/OFF と 3 モード表示切替の連動（CLAUDE.md §4-4） */
 function applySettingsToUi(): void {
@@ -271,7 +278,7 @@ function exportSession(session: MeetingSession, format: 'json' | 'md'): void {
 const historyDrawer = initHistoryDrawer({
   repo,
   beforeList: () => controller.flush(),
-  currentSessionId: () => controller.session?.sessionId ?? null,
+  currentSessionId: () => controller.storedSessionId,
   isLive: () => controller.mode === 'live',
   onOpenSession: async (sessionId) => {
     if (controller.mode === 'live') {
@@ -282,9 +289,9 @@ const historyDrawer = initHistoryDrawer({
     if (!ok) banners.show('history', 'error', '会議データが見つかりませんでした。');
     return true;
   },
-  onDeleted: (sessionId) => {
+  onDelete: async (sessionId) => {
+    await controller.deleteSession(sessionId);
     liveUsage.delete(sessionId);
-    controller.handleDeleted(sessionId);
   },
   onExport: exportSession,
   onError: (message) => banners.show('history', 'error', `履歴操作に失敗しました: ${message}`),

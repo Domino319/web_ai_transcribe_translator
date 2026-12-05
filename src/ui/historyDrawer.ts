@@ -15,7 +15,7 @@ export function initHistoryDrawer(opts: {
   isLive: () => boolean;
   /** 開く処理を実行したら true。確認ダイアログでキャンセルされたら false（ドロワーを閉じない） */
   onOpenSession: (sessionId: string) => Promise<boolean>;
-  onDeleted: (sessionId: string) => void;
+  onDelete: (sessionId: string) => Promise<void>;
   onExport: (session: MeetingSession, format: 'json' | 'md') => void;
   onError: (message: string) => void;
 }): HistoryDrawer {
@@ -46,8 +46,7 @@ export function initHistoryDrawer(opts: {
       '削除',
       async () => {
         if (!confirm(`「${s.title}」を削除しますか？（元に戻せません）`)) return;
-        await opts.repo.deleteSession(s.sessionId);
-        opts.onDeleted(s.sessionId);
+        await opts.onDelete(s.sessionId);
         await refresh();
       },
       'btn-danger'

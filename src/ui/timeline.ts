@@ -3,7 +3,7 @@
  *
  * - 1 発言ブロック = 1 行。`dual` モード（>= 768px）では原文/翻訳セルを同一グリッド行に置き、高さを揃える。
  * - 自動追従: ユーザーが上方向へ少しでもスクロールした瞬間に停止し、新着件数バッジを表示する（§4-6）。
- * - 追従停止中の DOM 更新（仮訳→確定訳の差し替え等）は、表示中のブロックを基準にスクロール位置を補正する。
+ * - 追従停止中の DOM 更新（仮訳→確定訳の差し替え等）は、画面内の発話を基準にスクロール位置を補正する。
  * - partial が直前ブロックと同一話者なら、新しい行を作らずそのブロックの原文末尾に続けて表示する
  *   （確定時に同じ位置へ確定文が入るため、行の追加・削除によるガタつきが起きない）。
  */
@@ -19,6 +19,9 @@ import { formatClock, languageBadge, speakerColorIndex, speakerLabel } from '../
 import { h } from './dom';
 
 const AT_BOTTOM_PX = 2;
+
+/** display: none で隠れていないか */
+const isRendered = (el: HTMLElement): boolean => el.getClientRects().length > 0;
 
 export class Timeline {
   private readonly blockEls = new Map<string, HTMLElement>();
@@ -238,7 +241,7 @@ export class Timeline {
     const transText = h('div', { class: 'turn-text' });
     let prevStatus: TranslationStatus | null = null;
     for (const seg of block.segments) {
-      origText.append(h('span', { class: 'seg', text: seg.originalText }), ' ');
+      origText.append(h('span', { class: 'seg', text: seg.originalText, attrs: { 'data-seg-id': seg.segmentId } }), ' ');
       // 「訳なし」マーカーが同一ブロック内で連続する場合は 1 つにまとめる
       const repeatMarker = prevStatus === seg.translationStatus;
       transText.append(this.renderTranslation(seg, repeatMarker), ' ');
@@ -266,7 +269,7 @@ export class Timeline {
   private renderTranslation(seg: UtteranceSegment, repeatMarker: boolean): HTMLElement {
     const prev = this.lastStatus.get(seg.segmentId);
     const status = seg.translationStatus;
-    const span = h('span', { class: `seg tr st-${status}` });
+    const span = h('span', { class: `seg tr st-${status}`, attrs: { 'data-seg-id': seg.segmentId } });
 
     switch (status) {
       case 'off':
@@ -318,13 +321,17 @@ export class Timeline {
     if (!target) return;
     const id = target.dataset.blockId;
     if (!id) return;
-    this.mutate(() => {
-      if (this.expanded.has(id)) this.expanded.delete(id);
-      else this.expanded.add(id);
-      target.classList.toggle('expanded', this.expanded.has(id));
-      const hint = target.querySelector('.expand-hint');
-      if (hint) hint.textContent = this.expanded.has(id) ? '原文 ▾' : '原文 ▸';
-    }, target);
+    this.detectUserScrollUp();
+    if (this.expanded.has(id)) this.expanded.delete(id);
+    else this.expanded.add(id);
+    target.classList.toggle('expanded', this.expanded.has(id));
+    const hint = target.querySelector('.expand-hint');
+    if (hint) hint.textContent = this.expanded.has(id) ? '原文 ▾' : '原文 ▸';
+    // 最下部へは飛ばさず、クリックした発言が見える最小限だけスクロールする
+    target.scrollIntoView({ block: 'nearest' });
+    this.lastScrollTop = this.scroller.scrollTop;
+    // 展開で最下部から離れた場合は、次の発言で流されないよう追従を止める
+    if (this.distanceFromBottom() > AT_BOTTOM_PX) this.pauseFollow();
   }
 
   // ---------------------------------------------------------------- スクロール制御
@@ -413,9 +420,9 @@ export class Timeline {
 
   /**
    * DOM 更新をスクロール制御付きで行う。
-   * 追従中は最下部へ、停止中は基準ブロックの画面上の位置が変わらないよう scrollTop を補正する。
+   * 追従中は最下部へ、停止中は基準の発話の画面上の位置が変わらないよう scrollTop を補正する。
    */
-  private mutate(fn: () => void, preferredAnchor?: HTMLElement): void {
+  private mutate(fn: () => void): void {
     // 追従判定の前に、未処理の上スクロールを検知して停止側へ逃がす（強制的に最下部へ戻さない）
     this.detectUserScrollUp();
     if (this.following) {
@@ -423,23 +430,64 @@ export class Timeline {
       this.scrollToBottom();
       return;
     }
-    const anchor = preferredAnchor ?? this.findAnchor();
-    const before = anchor?.getBoundingClientRect().top ?? 0;
+    const measureShift = this.captureAnchor();
     fn();
-    if (anchor && anchor.isConnected) {
-      const delta = anchor.getBoundingClientRect().top - before;
-      if (Math.abs(delta) >= 0.5) this.scroller.scrollTop += delta;
-    }
+    const delta = measureShift();
+    if (Math.abs(delta) >= 0.5) this.scroller.scrollTop += delta;
     this.lastScrollTop = this.scroller.scrollTop;
   }
 
-  /** ビューポート上端付近に表示されている最初のブロック */
-  private findAnchor(): HTMLElement | null {
-    const top = this.scroller.getBoundingClientRect().top;
-    for (const child of Array.from(this.list.children)) {
-      if (child instanceof HTMLElement && child.getBoundingClientRect().bottom > top + 1) return child;
+  /**
+   * 画面内で始まる最初の発話の位置を記録し、DOM 更新後のずれ（px）を返す関数を返す。
+   * 長いブロックの途中を閲覧中でも補正できるよう、ブロックではなく発話を基準にする。
+   * ブロック再描画で要素は作り直されるため、segmentId で探し直す。
+   */
+  private captureAnchor(): () => number {
+    const view = this.scroller.getBoundingClientRect();
+    let firstVisible: HTMLElement | null = null;
+    for (const block of Array.from(this.list.children)) {
+      if (!(block instanceof HTMLElement)) continue;
+      const rect = block.getBoundingClientRect();
+      if (rect.bottom <= view.top + 1) continue;
+      if (rect.top >= view.bottom) break;
+      firstVisible ??= block;
+      const seg = this.findSegmentInView(block, view);
+      if (!seg) continue;
+      const before = seg.getBoundingClientRect().top;
+      const selector = `[data-seg-id="${CSS.escape(seg.dataset.segId ?? '')}"]`;
+      const inTrans = seg.closest('.cell-trans') !== null;
+      return () => {
+        // 表示モード切替で元の列が隠れた場合は、もう一方の列の同じ発話を使う
+        const shown = Array.from(block.querySelectorAll<HTMLElement>(selector)).filter(isRendered);
+        const after = shown.find((e) => (e.closest('.cell-trans') !== null) === inTrans) ?? shown[0];
+        return after ? after.getBoundingClientRect().top - before : 0;
+      };
     }
-    return null;
+    const fallback = firstVisible;
+    if (!fallback) return () => 0;
+    const before = fallback.getBoundingClientRect().top;
+    return () => (fallback.isConnected ? fallback.getBoundingClientRect().top - before : 0);
+  }
+
+  /** ブロック内で、先頭行が画面内にある最も上の発話。左右 2 カラム時は後から書き換わる翻訳列を優先する */
+  private findSegmentInView(block: HTMLElement, view: DOMRect): HTMLElement | null {
+    const pick = (cell: string): HTMLElement | null => {
+      let best: HTMLElement | null = null;
+      let bestTop = view.bottom;
+      for (const el of Array.from(block.querySelectorAll<HTMLElement>(`${cell} [data-seg-id]`))) {
+        if (!isRendered(el)) continue;
+        const top = el.getBoundingClientRect().top;
+        if (top >= view.top && top < bestTop) {
+          best = el;
+          bestTop = top;
+        }
+      }
+      return best;
+    };
+    const orig = block.querySelector('.cell-orig')?.getBoundingClientRect();
+    const trans = block.querySelector('.cell-trans')?.getBoundingClientRect();
+    const sideBySide = !!orig && !!trans && orig.width > 0 && trans.width > 0 && trans.left > orig.left;
+    return sideBySide ? (pick('.cell-trans') ?? pick('.cell-orig')) : pick('.cell');
   }
 
   private updateBadge(): void {

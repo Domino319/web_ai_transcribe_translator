@@ -208,6 +208,7 @@ html, body {
   --spk: var(--spk-0);
   border-bottom: 1px solid var(--border);
   border-left: 3px solid var(--spk);
+  scroll-margin-top: 26px; /* 固定の列見出しに隠れないようにする */
 }
 .cell { padding: 4px 10px 6px; min-width: 0; }
 .turn-meta {

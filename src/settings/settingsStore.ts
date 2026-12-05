@@ -124,6 +124,14 @@ export function saveSettings(settings: AppSettings): boolean {
   }
 }
 
+/** 別タブで設定が保存されたときに通知する（古い設定での上書きによる API キー消失を防ぐ） */
+export function onSettingsSavedInOtherTab(listener: (saved: AppSettings) => void): void {
+  window.addEventListener('storage', (e) => {
+    // key === null は localStorage.clear()
+    if (e.storageArea === localStorage && (e.key === SETTINGS_KEY || e.key === null)) listener(loadSettings());
+  });
+}
+
 export function loadLastOnMode(): TranslationOnMode {
   try {
     const v = localStorage.getItem(LAST_ON_MODE_KEY);
