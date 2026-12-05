@@ -6,7 +6,8 @@
  *     none      → 再接続しない（記録を止めて知らせる）
  *     immediate → すぐ再接続
  *     backoff   → 指数バックオフで再接続
- *     on_speech → 無音待機。次に音声（VAD が送信を始めたチャンク）が来た時点で再接続する（無音 PCM は送らない: §2.6）
+ *     on_speech → 無音待機。次に音声（VAD が送信を始めたチャンク）が来た時点で再接続する（無音 PCM は送らない: §2.6）。
+ *                 実機では無音約 15 秒でエラー通知なしの close 1000 になるため、それもこの扱いにする（§4.1）
  * - 接続していない間の音声は最大 BUFFER_MAX_SECONDS 秒ためておき、接続後に順番どおり送る（語頭を欠かさない）。
  */
 import type { ConnectionStatus, PartialUtterance, UtteranceSegment } from '../types/contracts';

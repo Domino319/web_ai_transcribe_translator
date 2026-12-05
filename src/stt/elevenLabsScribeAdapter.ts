@@ -6,8 +6,10 @@
  *
  * 【committed と話者・言語の組み立て】（§2.4「話者分離の扱い」「言語検出の扱い」）
  * - committed_transcript には話者 ID も言語もない。
- *   話者は後から届く diarized_transcript（segment_index で照合）、言語は committed_transcript_with_timestamps
- *   （committed の後に届く。segment_index がないため受信順で照合）で決まる。
+ *   話者は diarized_transcript（segment_index で照合）、言語は committed_transcript_with_timestamps
+ *   （segment_index がないため、n 番目の with_timestamps を n 番目の committed に対応させる）で決まる。
+ * - 仕様書（§2.4）では両者とも committed の後に届くが、実機では with_timestamps が committed より先に届くことがあった
+ *   （docs/api_spec_verified.md §4.1）。そのため、どちらも先着した場合は保持しておき、committed の到着時に対応付ける。
  * - そろうまで committed を保持し、そろった時点で onCommitted を 1 回だけ呼ぶ（保存済み発話の話者を後から書き換えない）。
  *   ASSEMBLY_TIMEOUT_MS 経過または切断時は、partial／直前の話者で確定させる（発話は失わない）。
  * - 確定順は committed の受信順を守る。
@@ -160,6 +162,8 @@ export class ElevenLabsScribeAdapter implements SttProviderAdapter {
   private closedByUs = false;
   private lastError: ScribeSessionError | null = null;
   private readonly pending: PendingCommit[] = [];
+  /** committed より先に届いた with_timestamps（受信番号 → 言語コード） */
+  private readonly earlyTimestamps = new Map<number, string | null>();
   /** committed より先に届いた diarized（segment_index → 話者） */
   private readonly earlyDiarized = new Map<number, string | null>();
   /** speakers_merged の付け替え（from → to） */
@@ -229,9 +233,13 @@ export class ElevenLabsScribeAdapter implements SttProviderAdapter {
         this.emitReady(true);
         this.onDrained?.();
         if (this.closedByUs) return;
+        // 実機では、無音が約 15 秒続くとエラー通知なしに close code 1000 で切断された（keepalive_interval_ms でも防げない。
+        // docs/api_spec_verified.md §4.1）。エラー通知のない 1000 は無音による切断とみなし、次の発話で再接続する
         const err =
           this.lastError ??
-          new ScribeSessionError('closed', `接続が切断されました（code ${e.code}）`, e.code === 1000 ? 'immediate' : 'backoff');
+          (e.code === 1000
+            ? new ScribeSessionError('idle_close', '無音が続いたため切断されました', 'on_speech')
+            : new ScribeSessionError('closed', `接続が切断されました（code ${e.code}）`, 'backoff'));
         if (!this.started) {
           reject(err);
           return;
@@ -316,12 +324,18 @@ export class ElevenLabsScribeAdapter implements SttProviderAdapter {
           speakerId = this.earlyDiarized.get(segmentIndex) ?? null;
           this.earlyDiarized.delete(segmentIndex);
         }
+        const seq = this.committedCount++;
+        let language: string | null | undefined = undefined;
+        if (this.earlyTimestamps.has(seq)) {
+          language = this.earlyTimestamps.get(seq) ?? null;
+          this.earlyTimestamps.delete(seq);
+        }
         this.pending.push({
-          seq: this.committedCount++,
+          seq,
           segmentIndex,
           text: getString(msg, 'text') ?? '',
           receivedAtMs: Date.now(),
-          language: undefined,
+          language,
           speakerId,
           deadline: Date.now() + ASSEMBLY_TIMEOUT_MS,
         });
@@ -331,12 +345,15 @@ export class ElevenLabsScribeAdapter implements SttProviderAdapter {
       case 'committed_transcript_with_timestamps': {
         const raw = getString(msg, 'language_code');
         diag('committed_transcript_with_timestamps', { language_code: raw });
-        // n 番目の with_timestamps は n 番目の committed に対応する（§2.4: committed の後に届く）。
-        // 対応する発言がタイムアウトで確定済みなら捨てる（後続の発言に誤って割り当てない）
+        // n 番目の with_timestamps は n 番目の committed に対応する。
+        // committed より先に届いたら保持し、対応する発言がタイムアウトで確定済みなら捨てる（後続の発言に誤って割り当てない）
         const seq = this.timestampsCount++;
         const target = this.pending.find((p) => p.seq === seq);
         if (target) target.language = raw;
-        else diag('timestamps_unmatched', { seq });
+        else if (seq >= this.committedCount) {
+          this.earlyTimestamps.set(seq, raw);
+          diag('timestamps_before_committed', { seq });
+        } else diag('timestamps_unmatched', { seq });
         this.emitReady(false);
         return;
       }
@@ -475,9 +492,10 @@ export class ElevenLabsScribeAdapter implements SttProviderAdapter {
 }
 
 /** session_started.config を診断ログ用に整える（keyterms は件数だけにする） */
-function redactConfig(config: unknown): unknown {
-  if (!isObject(config)) return config;
+function redactConfig(config: unknown): string {
+  if (!isObject(config)) return JSON.stringify(config);
   const out: JsonObject = { ...config };
   if (Array.isArray(out.keyterms)) out.keyterms = `[${out.keyterms.length} terms]`;
-  return out;
+  // Console で折りたたまれずに読めるよう文字列にする
+  return JSON.stringify(out);
 }

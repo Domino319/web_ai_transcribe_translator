@@ -385,11 +385,14 @@ content-type: application/json
 |---|---|---|---|
 | §1 | トークン発行の認証ヘッダー `xi-api-key` | 2026-12-05: 不正なキーを `xi-api-key` で送ると、上流が HTTP 401 を返すことを wrangler dev で確認した（ヘッダーは認識されている）。**有効なキーで 200 と `{token}` が返るかは未確認** | ⚠️ 一部確認 |
 | §2.4 | エラーイベントの形式と、その後の切断 | 2026-12-05: 無効なトークンで本番 URL（Phase 1 の全クエリ付き）へ接続し、接続直後に `{"message_type":"auth_error","error":"You must be authenticated to use this endpoint."}` を受信、続いて close code **1000** で切断されることを確認した（エラー時も close code は 1000）。音声とキーは送っていない | ✅ 実機確認済（2026-12-05） |
-| U1 | `turn_prediction` + `diarize` + `multilang_mode` + `include_language_detection` + `keepalive_interval_ms` の同時指定で `session_started` が返るか | 未確認 | ⚠️ |
-| U7 | `session_started.config.commit_strategy` の値 | 未確認 | ⚠️ |
-| U4 | チャンクサイズ（100ms = 3,200 バイトで開始。250ms も試す）で `chunk_size_exceeded` が出ないか | 未確認 | ⚠️ |
-| U2 | `language_code` は ISO 639-1 か 639-3 か | 未確認（実装は両方を受け付け、639-3 は 639-1 に正規化する） | ⚠️ |
-| U3 | クライアント側 VAD で送信を止めたときに `insufficient_audio_activity` で切断されるか。`keepalive_interval_ms=5000` で防げるか | 未確認（切断された場合は無音 PCM を送らず、次の発話で再接続する実装にしてある） | ⚠️ |
+| U1 | `turn_prediction` + `diarize` + `multilang_mode` + `include_language_detection` + `keepalive_interval_ms` の同時指定で `session_started` が返るか | 2026-12-05: 返る。エラーで切断されず、文字起こし・話者分離・言語検出が動いた（YouTube のタブ音声で確認） | ✅ 実機確認済（2026-12-05） |
+| U7 | `session_started.config.commit_strategy` の値 | 未確認（Console で config が折りたたまれて読めなかった。診断ログを JSON 文字列で出すよう修正済み）。なお config には `language_code: null`、`secondary_languages: []`、`timestamps_granularity: "word"` が含まれていた | ⚠️ |
+| U4 | チャンクサイズ（100ms = 3,200 バイトで開始。250ms も試す）で `chunk_size_exceeded` が出ないか | 2026-12-05: 100ms で 686 チャンク（約 69 秒）送って出なかった。250ms は未確認 | ✅ 100ms は実機確認済（2026-12-05） |
+| U2 | `language_code` は ISO 639-1 か 639-3 か | 2026-12-05: 日本語で `ja`（ISO 639-1）が返った。英語は確定した発言がなく未確認。実装は 639-3 が来ても 639-1 に正規化する | ✅ 実機確認済（日本語のみ, 2026-12-05） |
+| U3 | クライアント側 VAD で送信を止めたときに `insufficient_audio_activity` で切断されるか。`keepalive_interval_ms=5000` で防げるか | 2026-12-05: **最後の音声から約 15 秒で切断された。`keepalive_interval_ms=5000` を指定していても防げない。** 切断の直前に `insufficient_audio_activity` などのエラーイベントは届かず、close code は **1000**。→ エラー通知のない close 1000 を無音による切断とみなし、無音待機（次の発話で新しいトークンで再接続）にした。無音 PCM は送らない。再接続は約 0.3 秒（トークン発行＋`session_started`） | ✅ 実機確認済（2026-12-05） |
+| §2.4 | `committed_transcript_with_timestamps` が `committed_transcript` の後に届くか | 2026-12-05: **仕様書と異なる。** 1 回目は同じ時刻に with_timestamps が先、committed が後の順で届いた（2 回目は仕様どおり）。→ どちらが先に届いても、n 番目の with_timestamps を n 番目の committed に対応付けるようにした | ⚠️ 仕様と相違（実機確認済, 2026-12-05） |
+| — | 独り語り（動画）での `turn_prediction` のコミット間隔 | 2026-12-05: 約 35 秒に 1 回（198 文字・258 文字）。区切れ目の少ない独り語りのため | 参考 |
+| — | マイクとの合成（自分の声の文字起こし） | 2026-12-05: 外付けマイクのない PC でもマイク ON で取得に成功した（何らかの入力デバイスがある）。自分の声が文字起こしされるかは未確認 | ⚠️ |
 | — | 停止時に送る `commit: true`（100ms の無音チャンク）が `turn_prediction` でも受け付けられるか | 未確認 | ⚠️ |
 | — | 1 セグメントに複数の話者が混在する頻度（§2.4 の 6） | 未確認（診断ログの `diarized_transcript.mixed` で数える） | ⚠️ |
 
