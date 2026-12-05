@@ -1,7 +1,8 @@
 /**
- * エントリーポイント（Phase 1 / Step 1）
- * ダミー STT + ダミー翻訳で UI・永続化・エクスポートを一通り動作させる。
- * 実 API（ElevenLabs / Anthropic）への接続は Step 2 / Step 3 で差し替える。
+ * エントリーポイント（Phase 1 / Step 2）
+ * - 記録: 会議音声＋マイク → AudioWorklet（PCM・VAD）→ ElevenLabs Scribe v3 Live → 表示・IndexedDB 保存
+ * - ダミー再生: UI 確認用に Step 1 のダミー STT を残す
+ * - 翻訳は Step 3 で実装する。それまで翻訳 ON の committed にはダミー翻訳を使う。
  */
 import './styles.css';
 import type {
@@ -13,10 +14,14 @@ import type {
   UtteranceSegment,
 } from './types/contracts';
 import { SessionController } from './app/sessionController';
+import { acquireSources, Recorder, releaseSources, type AcquiredSources } from './app/recorder';
 import { claimPrimaryTab } from './app/tabLock';
+import { CaptureError } from './audio/displayCapture';
 import { DummySttAdapter } from './mock/dummySttAdapter';
 import { MockTranslationProvider, runMockTranslation } from './mock/mockTranslation';
 import {
+  AUDIO_LIMITS,
+  clamp,
   DISPLAY_MODES,
   effectiveDisplayMode,
   FONT_SIZES,
@@ -32,7 +37,9 @@ import {
 import { copySessionMarkdown, downloadSessionJson, downloadSessionMarkdown } from './storage/exporters';
 import { createEmptyUsage, IndexedDbSessionRepository } from './storage/indexedDbSessionRepository';
 import { countSegments } from './storage/sessionBlocks';
+import { AudioMonitorView } from './ui/audioMonitor';
 import { Banners } from './ui/banners';
+import { initCaptureGuide } from './ui/captureGuide';
 import { byId } from './ui/dom';
 import { initHistoryDrawer } from './ui/historyDrawer';
 import { initSettingsModal } from './ui/settingsModal';
@@ -43,6 +50,10 @@ import { formatDateTime, formatDuration } from './utils/format';
 
 const el = {
   connStatus: byId('conn-status', HTMLSpanElement),
+  btnRecord: byId('btn-record', HTMLButtonElement),
+  btnMic: byId('btn-mic', HTMLButtonElement),
+  btnVad: byId('btn-vad', HTMLButtonElement),
+  vadSensitivity: byId('vad-sensitivity', HTMLInputElement),
   btnDummy: byId('btn-dummy', HTMLButtonElement),
   dummySpeed: byId('dummy-speed', HTMLSelectElement),
   btnTranslation: byId('btn-translation', HTMLButtonElement),
@@ -91,6 +102,12 @@ const timeline = new Timeline(el.timeline, el.timelineList, el.newBadge, (follow
 });
 
 let stt: DummySttAdapter | null = null;
+/** 実音声の記録（記録中のみ） */
+let recorder: Recorder | null = null;
+/** 記録の開始・停止の処理中 */
+let recordBusy = false;
+const captureGuide = initCaptureGuide();
+const audioMonitor = new AudioMonitorView();
 /**
  * 会議ごとの累計使用量（sessionId → 使用量）。
  * 終了済み会議の翻訳が後から完了しても、他会議の使用量や IndexedDB を上書きしないよう会議単位で保持する。
@@ -99,7 +116,10 @@ const liveUsage = new Map<string, SessionUsageMetrics>();
 let speed = Number(el.dummySpeed.value) || 1;
 const mockTranslator = new MockTranslationProvider(() => speed);
 
-const EMPTY_MESSAGE = '「▶ ダミー会話再生」で会話のシミュレーションを開始できます。過去の会議は「履歴」から開けます。';
+const EMPTY_MESSAGE =
+  '「● 記録開始」で会議の音声を文字起こしします（「▶ ダミー会話再生」は画面確認用のシミュレーションです）。過去の会議は「履歴」から開けます。';
+const NO_AUDIO_MESSAGE =
+  '共有に音声が含まれていませんでした。もう一度選び直してください。ブラウザ版の会議は「タブ」を選んで「タブの音声も共有する」を、デスクトップアプリの会議は「画面全体」を選んで「システムの音声も共有する」をオンにしてください（「ウィンドウ」を選ぶと音声を共有できない場合があります）。';
 
 // ------------------------------------------------------------------ 設定の適用
 
@@ -121,11 +141,13 @@ onSettingsSavedInOtherTab((saved) => {
 
 /** 主タブ／閲覧専用タブに応じて、書き込みを伴う操作を有効・無効にする */
 function applyTabRole(): void {
-  el.btnDummy.disabled = readOnly;
+  updateRecordButtons();
   el.btnSettings.disabled = readOnly;
   const note = readOnly ? 'このアプリは別のタブで開かれているため、このタブは閲覧専用です' : '';
   el.btnDummy.title = note || 'ダミー会話（自動ストリーミング＋話者交代＋仮訳→精製）を再生';
+  el.btnRecord.title = note || '会議の音声とマイクを文字起こしして記録する';
   el.btnSettings.title = note;
+  applySettingsToUi();
   if (readOnly) {
     banners.show(
       'tab',
@@ -167,6 +189,29 @@ function applySettingsToUi(): void {
 
   timeline.setDisplayMode(displayMode);
   timeline.setFontSize(settings.ui.fontSize);
+
+  const audio = settings.audio;
+  el.btnMic.textContent = `マイク: ${audio.micEnabled ? 'ON' : 'OFF'}`;
+  el.btnMic.setAttribute('aria-pressed', String(audio.micEnabled));
+  el.btnVad.textContent = `無音カット: ${audio.vadEnabled ? 'ON' : 'OFF'}`;
+  el.btnVad.setAttribute('aria-pressed', String(audio.vadEnabled));
+  // スライダーは右ほど敏感（閾値が低い）にするため符号を反転して持つ
+  el.vadSensitivity.min = String(-AUDIO_LIMITS.thresholdDb.max);
+  el.vadSensitivity.max = String(-AUDIO_LIMITS.thresholdDb.min);
+  el.vadSensitivity.value = String(-audio.thresholdDb);
+  el.vadSensitivity.title = `無音カットの感度（発話と判定する音量: ${audio.thresholdDb} dBFS。右ほど小さな声にも反応）`;
+  el.btnMic.disabled = readOnly;
+  el.btnVad.disabled = readOnly;
+  el.vadSensitivity.disabled = readOnly || !audio.vadEnabled;
+  recorder?.updateAudioConfig(audio);
+}
+
+/** 記録・ダミー再生のボタン状態（同時には動かさない） */
+function updateRecordButtons(): void {
+  el.btnRecord.disabled = readOnly || recordBusy || stt !== null;
+  el.btnRecord.textContent = recorder ? '■ 記録停止' : '● 記録開始';
+  el.btnRecord.classList.toggle('recording', recorder !== null);
+  el.btnDummy.disabled = readOnly || recordBusy || recorder !== null;
 }
 
 // ------------------------------------------------------------------ セッション表示
@@ -222,13 +267,17 @@ controller.subscribe((e) => {
 const STATUS_LABEL: Record<ConnectionStatus, string> = {
   idle: '○ 待機中',
   connecting: '◌ 接続中…',
-  connected: '● 再生中（ダミー）',
+  connected: '● 文字起こし中',
   reconnecting: '◌ 再接続中…',
   error: '× エラー',
 };
 
 function setConnStatus(status: ConnectionStatus, detail?: string): void {
-  el.connStatus.textContent = STATUS_LABEL[status];
+  let label = STATUS_LABEL[status];
+  if (status === 'connected' && stt) label = '● 再生中（ダミー）';
+  // 記録中の idle は、無音が続いて切断され、次の発話を待っている状態
+  else if (status === 'idle' && recorder) label = '○ 無音待機中';
+  el.connStatus.textContent = label;
   el.connStatus.className = `conn-status st-${status}`;
   el.connStatus.title = detail ?? '接続ステータス';
 }
@@ -252,7 +301,7 @@ function addUsage(sessionId: string, delta: Partial<SessionUsageMetrics>): void 
  * committed 発話の処理: ① 翻訳要否を決めて即時表示・保存 → ② 必要なら翻訳（ダミー）を非同期で開始。
  * 翻訳の成否は ① に影響しない（CLAUDE.md §3-3）。partial ではここを通らない（§4-5）。
  */
-function handleCommitted(sessionId: string, segment: UtteranceSegment, adapter: DummySttAdapter): void {
+function handleCommitted(sessionId: string, segment: UtteranceSegment, dummyAudioSeconds?: number): void {
   const snapshot: AppSettings = { ...settings };
   let status: TranslationStatus = 'off';
   if (isTranslationEffective(snapshot)) {
@@ -261,7 +310,8 @@ function handleCommitted(sessionId: string, segment: UtteranceSegment, adapter: 
   }
   segment.translationStatus = status;
   controller.commitSegment(segment);
-  addUsage(sessionId, { sttAudioSeconds: adapter.getPlayedInfo(segment.segmentId)?.audioSeconds ?? 0 });
+  // 実音声の送信秒数は Recorder が送信量から別途加算する（ダミーは発話ごとの推定値）
+  if (dummyAudioSeconds) addUsage(sessionId, { sttAudioSeconds: dummyAudioSeconds });
 
   if (status !== 'draft_pending') return;
   void runMockTranslation(mockTranslator, segment, snapshot, {
@@ -273,7 +323,9 @@ function handleCommitted(sessionId: string, segment: UtteranceSegment, adapter: 
 }
 
 async function startDummy(): Promise<void> {
+  if (readOnly || recorder || recordBusy) return;
   el.btnDummy.disabled = true;
+  el.btnRecord.disabled = true;
   try {
     const title = `ダミー会議 ${formatDateTime(Date.now())}`;
     const session = await controller.startLiveSession(title, settings.targetLanguage);
@@ -286,13 +338,14 @@ async function startDummy(): Promise<void> {
       keyterms: settings.keyterms,
       callbacks: {
         onPartial: (p) => controller.setPartial(p),
-        onCommitted: (seg) => handleCommitted(session.sessionId, seg, adapter),
+        onCommitted: (seg) =>
+          handleCommitted(session.sessionId, seg, adapter.getPlayedInfo(seg.segmentId)?.audioSeconds ?? 0),
         onStatusChange: setConnStatus,
         onError: (err) => banners.show('stt', 'error', `文字起こしエラー: ${err.message}`),
       },
     });
   } finally {
-    el.btnDummy.disabled = false;
+    updateRecordButtons();
   }
 }
 
@@ -302,6 +355,127 @@ function stopDummy(): void {
   controller.endLiveSession();
   el.btnDummy.textContent = '▶ ダミー会話再生';
   setConnStatus('idle');
+  updateRecordButtons();
+}
+
+// ------------------------------------------------------------------ 記録（Step 2: 実音声 → Scribe v3 Live）
+
+/**
+ * 案内を表示して会議音声とマイクを取得する。音声トラックがなければ再選択ガイドを出して繰り返す。
+ * キャンセルされたら null。
+ */
+async function chooseSources(): Promise<AcquiredSources | null> {
+  let error: string | undefined;
+  for (;;) {
+    if (error || !captureGuide.skipped) {
+      if (!(await captureGuide.open(error))) return null;
+    }
+    try {
+      return await acquireSources(settings.audio);
+    } catch (e) {
+      if (!(e instanceof CaptureError)) throw e;
+      if (e.kind === 'cancelled') return null;
+      if (e.kind === 'no_audio') {
+        error = NO_AUDIO_MESSAGE;
+        continue;
+      }
+      banners.show('rec-capture', 'error', e.message);
+      return null;
+    }
+  }
+}
+
+function showRecWarning(key: string, message: string | null): void {
+  if (message) banners.show(`rec-${key}`, 'warn', message);
+  else banners.dismiss(`rec-${key}`);
+}
+
+async function startRecording(): Promise<void> {
+  if (readOnly || recorder || recordBusy || stt) return;
+  if (!settings.apiKeys.elevenLabsApiKey.trim()) {
+    banners.show('rec-start', 'error', '文字起こしには ElevenLabs API キーが必要です。設定で入力してください。');
+    settingsModal.open();
+    return;
+  }
+  recordBusy = true;
+  updateRecordButtons();
+  try {
+    const sources = await chooseSources();
+    if (!sources) return;
+    for (const key of ['rec-start', 'rec-capture', 'rec-ended']) banners.dismiss(key);
+
+    let session: MeetingSession;
+    try {
+      session = await controller.startLiveSession(`会議 ${formatDateTime(Date.now())}`, settings.targetLanguage);
+    } catch (e) {
+      releaseSources(sources);
+      throw e;
+    }
+    const sessionId = session.sessionId;
+    liveUsage.set(sessionId, createEmptyUsage());
+    const rec = new Recorder(
+      sources,
+      { getApiKey: () => settings.apiKeys.elevenLabsApiKey, keyterms: [...settings.keyterms], audio: settings.audio },
+      {
+        onPartial: (p) => controller.setPartial(p),
+        onCommitted: (seg) => handleCommitted(sessionId, seg),
+        onStatus: setConnStatus,
+        onMonitor: (m) => audioMonitor.update(m, recorder !== null),
+        onAudioSeconds: (seconds) => addUsage(sessionId, { sttAudioSeconds: seconds }),
+        onWarning: showRecWarning,
+        onEnded: (reason) => {
+          finishRecording(rec);
+          banners.show('rec-ended', 'warn', reason);
+        },
+      }
+    );
+    recorder = rec;
+    updateRecordButtons();
+    try {
+      await rec.start();
+    } catch (e) {
+      // 開始に失敗（キーの拒否など）。Recorder は停止済み。発言のない会議は履歴に残さない
+      const message = e instanceof Error ? e.message : String(e);
+      const storedId = controller.storedSessionId;
+      const empty = countSegments(controller.session?.blocks ?? []) === 0;
+      finishRecording(rec);
+      setConnStatus('error', message);
+      banners.show('rec-start', 'error', `文字起こしを開始できませんでした: ${message}`);
+      if (empty && storedId) await controller.deleteSession(storedId).catch(() => undefined);
+    }
+  } catch (e) {
+    banners.show('rec-start', 'error', `記録を開始できませんでした: ${e instanceof Error ? e.message : String(e)}`);
+  } finally {
+    recordBusy = false;
+    updateRecordButtons();
+  }
+}
+
+/** 記録の後始末（Recorder の停止が済んでから呼ぶ） */
+function finishRecording(rec: Recorder): void {
+  if (recorder !== rec) return;
+  recorder = null;
+  controller.endLiveSession();
+  setConnStatus('idle');
+  for (const key of ['rec-mic', 'rec-stt-buffer']) banners.dismiss(key);
+  audioMonitor.update({ tabLevel: 0, micLevel: 0, isSpeechActive: false, hasTabAudioTrack: false }, false);
+  updateRecordButtons();
+}
+
+/** 最後の発言の確定を待ってから記録を止める */
+async function stopRecording(): Promise<void> {
+  const rec = recorder;
+  if (!rec) return;
+  recordBusy = true;
+  updateRecordButtons();
+  el.btnRecord.textContent = '■ 停止中…';
+  try {
+    await rec.stop();
+  } finally {
+    finishRecording(rec);
+    recordBusy = false;
+    updateRecordButtons();
+  }
 }
 
 // ------------------------------------------------------------------ モーダル・履歴
@@ -337,8 +511,11 @@ const historyDrawer = initHistoryDrawer({
   canDelete: () => !readOnly,
   onOpenSession: async (sessionId) => {
     if (controller.mode === 'live') {
-      if (!confirm('記録中のダミー再生を停止して、この会議を開きますか？')) return false;
-      stopDummy();
+      if (!confirm(recorder ? '記録を停止して、この会議を開きますか？' : '記録中のダミー再生を停止して、この会議を開きますか？')) {
+        return false;
+      }
+      if (recorder) await stopRecording();
+      else stopDummy();
     }
     const settleInterrupted = !readOnly;
     const ok = await controller.openSession(sessionId, settleInterrupted);
@@ -361,6 +538,28 @@ el.btnDummy.addEventListener('click', () => {
   if (readOnly) return;
   if (stt) stopDummy();
   else void startDummy();
+});
+
+el.btnRecord.addEventListener('click', () => {
+  if (readOnly || recordBusy) return;
+  if (recorder) void stopRecording();
+  else void startRecording();
+});
+
+el.btnMic.addEventListener('click', () => {
+  if (readOnly) return;
+  setSettings({ ...settings, audio: { ...settings.audio, micEnabled: !settings.audio.micEnabled } });
+});
+
+el.btnVad.addEventListener('click', () => {
+  if (readOnly) return;
+  setSettings({ ...settings, audio: { ...settings.audio, vadEnabled: !settings.audio.vadEnabled } });
+});
+
+el.vadSensitivity.addEventListener('change', () => {
+  if (readOnly) return;
+  const thresholdDb = clamp(-Number(el.vadSensitivity.value), AUDIO_LIMITS.thresholdDb);
+  setSettings({ ...settings, audio: { ...settings.audio, thresholdDb } });
 });
 
 el.dummySpeed.addEventListener('change', () => {
@@ -444,7 +643,7 @@ applySettingsToUi();
 timeline.reset([], EMPTY_MESSAGE);
 updateSessionBar();
 setConnStatus('idle');
-el.btnDummy.disabled = true;
+updateRecordButtons();
 el.btnSettings.disabled = true;
 void claimPrimaryTab(() => {
   // 主タブが閉じられて、このタブが主タブになった。閲覧専用の間に保存された設定を読み込み直す

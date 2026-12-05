@@ -12,12 +12,24 @@
       <header class="app-header">
         <div class="hdr-group">
           <span id="conn-status" class="conn-status st-idle" title="接続ステータス">○ 待機中</span>
+          <button id="btn-record" type="button" class="btn btn-rec" title="会議の音声とマイクを文字起こしして記録する">● 記録開始</button>
           <button id="btn-dummy" type="button" class="btn btn-primary" title="ダミー会話（自動ストリーミング＋話者交代＋仮訳→精製）を再生">▶ ダミー会話再生</button>
           <select id="dummy-speed" class="select" title="ダミー再生速度">
             <option value="1">×1</option>
             <option value="2">×2</option>
             <option value="4">×4</option>
           </select>
+        </div>
+
+        <div class="hdr-group audio-group" role="group" aria-label="音声">
+          <button id="btn-mic" type="button" class="btn toggle" aria-pressed="true" title="自分のマイク音声を記録に含める">マイク: ON</button>
+          <span class="meters" title="音量（会議音声／マイク）">
+            <span class="meter-row"><span class="meter-label">会議</span><span class="meter"><span id="meter-tab" class="meter-bar"></span></span></span>
+            <span class="meter-row"><span class="meter-label">マイク</span><span class="meter"><span id="meter-mic" class="meter-bar"></span></span></span>
+          </span>
+          <span id="vad-lamp" class="vad-lamp" title="発話検知（送信中に点灯）"></span>
+          <button id="btn-vad" type="button" class="btn toggle" aria-pressed="true" title="無音の区間を送信しない（課金と誤認識を減らす）">無音カット: ON</button>
+          <input id="vad-sensitivity" type="range" class="vad-range" min="20" max="50" step="1" title="感度" aria-label="無音カットの感度" />
         </div>
 
         <div class="hdr-group">
@@ -83,7 +95,7 @@
               <input id="set-el-key" type="text" class="secret-input masked" autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" data-1p-ignore data-lpignore="true" data-form-type="other" />
               <button type="button" class="btn btn-small" data-reveal="set-el-key">表示</button>
             </span>
-            <span class="hint">Step 2 で文字起こし接続に使用します（Step 1 のダミー再生では未使用）。</span>
+            <span class="hint">文字起こしの接続に使用します。記録開始のたびに、このキーで単回利用トークンを発行します（サーバーには保存しません）。</span>
           </label>
           <label class="field">
             <span class="field-label">Anthropic API キー <span class="opt">任意</span></span>
@@ -141,9 +153,78 @@
           </label>
         </fieldset>
 
+        <fieldset class="field-set">
+          <legend>音声</legend>
+          <label class="field field-inline">
+            <input id="set-mic" type="checkbox" />
+            <span>自分のマイク音声を記録に含める</span>
+          </label>
+          <label class="field field-inline">
+            <input id="set-echo" type="checkbox" />
+            <span>マイクのエコーキャンセル（推奨。変更は次の記録から）</span>
+          </label>
+          <label class="field field-inline">
+            <input id="set-vad" type="checkbox" />
+            <span>無音カット（無音の区間を送信しない）</span>
+          </label>
+          <label class="field">
+            <span class="field-label">発話と判定する音量（dBFS, -50〜-20。小さいほど敏感）</span>
+            <input id="set-threshold" type="number" min="-50" max="-20" step="1" class="num-input" />
+          </label>
+          <label class="field">
+            <span class="field-label">プリロール（語頭欠け防止, 300〜500ms）</span>
+            <input id="set-preroll" type="number" min="300" max="500" step="50" class="num-input" />
+          </label>
+          <label class="field">
+            <span class="field-label">ハングオーバー（語尾欠け防止, 500〜1000ms）</span>
+            <input id="set-hangover" type="number" min="500" max="1000" step="50" class="num-input" />
+          </label>
+        </fieldset>
+
         <div class="dialog-actions">
           <button id="settings-cancel" type="button" class="btn">キャンセル</button>
           <button id="settings-save" type="button" class="btn btn-primary">保存</button>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- 記録開始前の案内（会議音声の選び方） -->
+    <dialog id="capture-dialog" class="dialog">
+      <div class="dialog-body">
+        <h2 class="dialog-title">会議の音声を選ぶ</h2>
+        <p id="capture-error" class="capture-error" role="alert" hidden></p>
+        <p class="note">次に開く画面で、会議の参加方法に合わせて選んでください。映像は使いません（取得後すぐに止めます）。</p>
+        <section class="capture-option">
+          <h3>a. ブラウザで参加している会議（Google Meet、Zoom / Teams のブラウザ版など）</h3>
+          <ol>
+            <li>「タブ」（Chrome タブ／ブラウザーのタブ）を選ぶ</li>
+            <li>会議を開いているタブを選ぶ</li>
+            <li>「<strong>タブの音声も共有する</strong>」をオンにする</li>
+            <li>「共有」を押す</li>
+          </ol>
+        </section>
+        <section class="capture-option">
+          <h3>b. デスクトップアプリの会議（Zoom / Teams などの専用アプリ）</h3>
+          <ol>
+            <li>「画面全体」を選ぶ</li>
+            <li>画面を選ぶ</li>
+            <li>「<strong>システムの音声も共有する</strong>」をオンにする</li>
+            <li>「共有」を押す</li>
+          </ol>
+          <ul class="capture-cautions">
+            <li><strong>Windows の Chrome / Edge でのみ使えます。macOS では使えません</strong>（システムの音声を共有できないため）。</li>
+            <li id="capture-mac-note" class="capture-mac-note" hidden>お使いの環境は macOS のようです。b は使えません。会議をブラウザ版で開いて a を選んでください。</li>
+            <li>会議以外の音（通知音・動画・音楽など）も文字起こしされます。会議中は他の音を鳴らさないでください。</li>
+            <li>スピーカーで聞くと、相手の声がマイクにも入り二重に文字起こしされることがあります。ヘッドセット（イヤホン）を推奨します。</li>
+          </ul>
+        </section>
+        <label class="field field-inline">
+          <input id="capture-skip" type="checkbox" />
+          <span>次回からこの案内を表示しない（音声が取れなかったときは表示します）</span>
+        </label>
+        <div class="dialog-actions">
+          <button id="capture-cancel" type="button" class="btn">キャンセル</button>
+          <button id="capture-proceed" type="button" class="btn btn-primary">共有する画面を選ぶ</button>
         </div>
       </div>
     </dialog>

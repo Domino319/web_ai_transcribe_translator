@@ -10,6 +10,17 @@ const LAST_ON_MODE_KEY = 'meeting-translator.lastTranslationOnMode.v1';
 
 export type TranslationOnMode = Exclude<TranslationMode, 'off'>;
 
+/** 音声設定の範囲（contracts.ts AudioVadConfig のコメント・CLAUDE.md §2 の推奨値） */
+export const AUDIO_LIMITS = {
+  thresholdDb: { min: -50, max: -20 },
+  preRollMs: { min: 300, max: 500 },
+  hangoverMs: { min: 500, max: 1000 },
+} as const;
+
+export function clamp(v: number, range: { min: number; max: number }): number {
+  return Math.min(range.max, Math.max(range.min, Math.round(v)));
+}
+
 /** Keyterms の UI 制限（docs/api_spec_verified.md §2.7: 安全側で最大 50 語・合計 1000 文字） */
 export const KEYTERMS_MAX_COUNT = 50;
 export const KEYTERMS_MAX_TOTAL_CHARS = 1000;
@@ -87,9 +98,9 @@ function normalize(raw: unknown): AppSettings {
       micEnabled: bool(audio.micEnabled, d.audio.micEnabled),
       echoCancellation: bool(audio.echoCancellation, d.audio.echoCancellation),
       vadEnabled: bool(audio.vadEnabled, d.audio.vadEnabled),
-      thresholdDb: num(audio.thresholdDb, d.audio.thresholdDb),
-      preRollMs: num(audio.preRollMs, d.audio.preRollMs),
-      hangoverMs: num(audio.hangoverMs, d.audio.hangoverMs),
+      thresholdDb: clamp(num(audio.thresholdDb, d.audio.thresholdDb), AUDIO_LIMITS.thresholdDb),
+      preRollMs: clamp(num(audio.preRollMs, d.audio.preRollMs), AUDIO_LIMITS.preRollMs),
+      hangoverMs: clamp(num(audio.hangoverMs, d.audio.hangoverMs), AUDIO_LIMITS.hangoverMs),
     },
     opusRefinement: {
       minCharsNonSpaced: num(opus.minCharsNonSpaced, d.opusRefinement.minCharsNonSpaced),

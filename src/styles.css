@@ -390,3 +390,27 @@ html, body {
 .history-title { font-weight: 600; overflow-wrap: anywhere; }
 .history-meta { color: var(--muted); font-size: 11px; }
 .history-actions { display: flex; gap: 4px; flex-wrap: wrap; }
+
+/* ---------------------------------------------------------------- 記録・音声モニター（Step 2） */
+
+.btn-rec { font-weight: 600; }
+.btn-rec.recording { background: var(--live); border-color: var(--live); color: #fff; }
+.audio-group { gap: 6px; }
+.meters { display: inline-flex; flex-direction: column; gap: 2px; }
+.meter-row { display: inline-flex; align-items: center; gap: 4px; font-size: 10px; color: var(--muted); line-height: 1; }
+.meter-label { width: 2.8em; text-align: right; }
+.meter { position: relative; width: 64px; height: 5px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
+.meter-bar { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--spk-2); transition: width 60ms linear; }
+.meter.no-track { background: var(--error-bg); }
+.vad-lamp { width: 10px; height: 10px; border-radius: 50%; background: var(--surface-2); border: 1px solid var(--border); }
+.vad-lamp.on { background: var(--live); border-color: var(--live); }
+.vad-range { width: 72px; }
+.num-input { width: 7em; font: inherit; padding: 3px 6px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--text); }
+
+.capture-error { margin: 0 0 10px; padding: 6px 8px; border: 1px solid var(--error-border); border-radius: 4px; background: var(--error-bg); color: var(--error-text); }
+.capture-error[hidden], .capture-mac-note[hidden] { display: none; }
+.capture-option { border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; margin-bottom: 8px; }
+.capture-option h3 { margin: 2px 0 4px; font-size: 13px; }
+.capture-option ol, .capture-option ul { margin: 0 0 4px; padding-left: 1.4em; font-size: 12px; }
+.capture-cautions { color: var(--muted); }
+.capture-mac-note { color: var(--error-text); }

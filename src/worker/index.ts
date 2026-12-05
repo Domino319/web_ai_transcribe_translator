@@ -1,16 +1,26 @@
 /**
- * Cloudflare Worker（Phase 1 / Step 1: 土台のみ）
+ * Cloudflare Worker（Phase 1）
  *
  * - 静的アセットは ASSETS バインディングから配信する。
- * - /api/* だけを Worker で処理する。Step 1 では疎通確認用の /api/health のみ。
- * - ElevenLabs 単回利用トークン発行（POST /api/elevenlabs/token）は Step 2 で実装する。
+ * - /api/* だけを Worker で処理する。
+ *   - GET  /api/health: 疎通確認
+ *   - POST /api/elevenlabs/token: ElevenLabs 単回利用トークン発行の中継（docs/api_spec_verified.md §1）
  *
- * @security リクエストヘッダー・ボディ・API キーを console.log 等で出力しないこと（CLAUDE.md §3-1）。
+ * @security リクエストヘッダー・ボディ・API キー・上流のレスポンス本文を console.log 等で出力しないこと。
+ *   エラーメッセージにも埋め込まない（CLAUDE.md §3-1）。キーはこのリクエストの処理中だけメモリ上で扱う。
  */
+import type { ApiErrorResponse, ElevenLabsTokenResponse } from '../types/contracts';
 
 interface Env {
   ASSETS: Fetcher;
 }
+
+/** docs/api_spec_verified.md §1 */
+const ELEVENLABS_TOKEN_URL = 'https://api.elevenlabs.io/v1/single-use-token/realtime_scribe';
+/** トークンの有効期限（発行から 15 分。docs/api_spec_verified.md §1） */
+const TOKEN_TTL_MS = 15 * 60 * 1000;
+/** ブラウザから API キーを受け取るヘッダー（contracts.ts ElevenLabsTokenResponse の注記） */
+const API_KEY_HEADER = 'X-ElevenLabs-Api-Key';
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -22,13 +32,59 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
+function apiError(status: number, code: ApiErrorResponse['code'], error: string): Response {
+  const body: ApiErrorResponse = { error, code };
+  return json(body, status);
+}
+
+async function issueElevenLabsToken(request: Request): Promise<Response> {
+  const apiKey = request.headers.get(API_KEY_HEADER)?.trim() ?? '';
+  if (!apiKey) return apiError(400, 'MISSING_API_KEY', 'ElevenLabs API キーが指定されていません。');
+
+  let upstream: Response;
+  try {
+    upstream = await fetch(ELEVENLABS_TOKEN_URL, {
+      method: 'POST',
+      headers: { 'xi-api-key': apiKey },
+    });
+  } catch {
+    return apiError(502, 'UPSTREAM_ERROR', 'ElevenLabs に接続できませんでした。');
+  }
+
+  if (upstream.status === 401 || upstream.status === 403) {
+    return apiError(401, 'UPSTREAM_AUTH_FAILED', `ElevenLabs が API キーを拒否しました（HTTP ${upstream.status}）。`);
+  }
+  if (!upstream.ok) {
+    return apiError(502, 'UPSTREAM_ERROR', `ElevenLabs のトークン発行に失敗しました（HTTP ${upstream.status}）。`);
+  }
+
+  let data: unknown;
+  try {
+    data = await upstream.json();
+  } catch {
+    return apiError(502, 'UPSTREAM_ERROR', 'ElevenLabs の応答を読み取れませんでした。');
+  }
+  if (typeof data !== 'object' || data === null || !('token' in data) || typeof data.token !== 'string' || !data.token) {
+    return apiError(502, 'UPSTREAM_ERROR', 'ElevenLabs の応答にトークンがありませんでした。');
+  }
+  const body: ElevenLabsTokenResponse = {
+    token: data.token,
+    expiresAtIso: new Date(Date.now() + TOKEN_TTL_MS).toISOString(),
+  };
+  return json(body);
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
 
     if (url.pathname.startsWith('/api/')) {
       if (url.pathname === '/api/health' && request.method === 'GET') {
-        return json({ ok: true, step: 1 });
+        return json({ ok: true, step: 2 });
+      }
+      if (url.pathname === '/api/elevenlabs/token') {
+        if (request.method !== 'POST') return json({ error: 'Method Not Allowed' }, 405);
+        return issueElevenLabsToken(request);
       }
       return json({ error: 'Not Found' }, 404);
     }

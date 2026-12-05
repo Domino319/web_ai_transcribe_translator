@@ -4,6 +4,8 @@
  */
 import type { AppSettings, TranslationMode } from '../types/contracts';
 import {
+  AUDIO_LIMITS,
+  clamp,
   KEYTERMS_MAX_COUNT,
   KEYTERMS_MAX_TOTAL_CHARS,
   parseKeyterms,
@@ -31,6 +33,12 @@ export function initSettingsModal(opts: {
   const keyterms = byId('set-keyterms', HTMLTextAreaElement);
   const keytermsCounter = byId('keyterms-counter', HTMLSpanElement);
   const context = byId('set-context', HTMLTextAreaElement);
+  const mic = byId('set-mic', HTMLInputElement);
+  const echo = byId('set-echo', HTMLInputElement);
+  const vad = byId('set-vad', HTMLInputElement);
+  const threshold = byId('set-threshold', HTMLInputElement);
+  const preRoll = byId('set-preroll', HTMLInputElement);
+  const hangover = byId('set-hangover', HTMLInputElement);
   const cancel = byId('settings-cancel', HTMLButtonElement);
   const save = byId('settings-save', HTMLButtonElement);
 
@@ -78,6 +86,15 @@ export function initSettingsModal(opts: {
       skipSameLanguage: skipSame.checked,
       keyterms: terms,
       meetingContext: context.value,
+      audio: {
+        micEnabled: mic.checked,
+        echoCancellation: echo.checked,
+        vadEnabled: vad.checked,
+        // 空欄・範囲外は現在値または範囲の端にそろえる
+        thresholdDb: clamp(Number(threshold.value || current.audio.thresholdDb), AUDIO_LIMITS.thresholdDb),
+        preRollMs: clamp(Number(preRoll.value || current.audio.preRollMs), AUDIO_LIMITS.preRollMs),
+        hangoverMs: clamp(Number(hangover.value || current.audio.hangoverMs), AUDIO_LIMITS.hangoverMs),
+      },
     };
     opts.onSave(next);
     dialog.close();
@@ -101,6 +118,12 @@ export function initSettingsModal(opts: {
       skipSame.checked = s.skipSameLanguage;
       keyterms.value = s.keyterms.join('\n');
       context.value = s.meetingContext;
+      mic.checked = s.audio.micEnabled;
+      echo.checked = s.audio.echoCancellation;
+      vad.checked = s.audio.vadEnabled;
+      threshold.value = String(s.audio.thresholdDb);
+      preRoll.value = String(s.audio.preRollMs);
+      hangover.value = String(s.audio.hangoverMs);
       updateCounter();
       resetReveal();
       dialog.showModal();

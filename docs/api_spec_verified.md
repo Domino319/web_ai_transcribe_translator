@@ -377,6 +377,40 @@ content-type: application/json
 
 ---
 
+## 4.1 Step 2 実機確認ログ（Builder 記入）
+
+確認方法は Step 2 の手動確認手順（`?diag=1` の診断ログ）による。未確認の項目は「未確認」と書く。
+
+| # | 項目 | 結果 | 状態 |
+|---|---|---|---|
+| §1 | トークン発行の認証ヘッダー `xi-api-key` | 2026-12-05: 不正なキーを `xi-api-key` で送ると、上流が HTTP 401 を返すことを wrangler dev で確認した（ヘッダーは認識されている）。**有効なキーで 200 と `{token}` が返るかは未確認** | ⚠️ 一部確認 |
+| U1 | `turn_prediction` + `diarize` + `multilang_mode` + `include_language_detection` + `keepalive_interval_ms` の同時指定で `session_started` が返るか | 未確認 | ⚠️ |
+| U7 | `session_started.config.commit_strategy` の値 | 未確認 | ⚠️ |
+| U4 | チャンクサイズ（100ms = 3,200 バイトで開始。250ms も試す）で `chunk_size_exceeded` が出ないか | 未確認 | ⚠️ |
+| U2 | `language_code` は ISO 639-1 か 639-3 か | 未確認（実装は両方を受け付け、639-3 は 639-1 に正規化する） | ⚠️ |
+| U3 | クライアント側 VAD で送信を止めたときに `insufficient_audio_activity` で切断されるか。`keepalive_interval_ms=5000` で防げるか | 未確認（切断された場合は無音 PCM を送らず、次の発話で再接続する実装にしてある） | ⚠️ |
+| — | 停止時に送る `commit: true`（100ms の無音チャンク）が `turn_prediction` でも受け付けられるか | 未確認 | ⚠️ |
+| — | 1 セグメントに複数の話者が混在する頻度（§2.4 の 6） | 未確認（診断ログの `diarized_transcript.mixed` で数える） | ⚠️ |
+
+### ブラウザの画面共有 API（getDisplayMedia）— MDN で確認（2026-12-05）
+出典: [MediaDevices.getDisplayMedia()](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getDisplayMedia)、[MediaTrackConstraints](https://developer.mozilla.org/en-US/docs/Web/API/MediaTrackConstraints)、[Using the Screen Capture API](https://developer.mozilla.org/en-US/docs/Web/API/Screen_Capture_API/Using_Screen_Capture)
+
+| オプション | 値 | 本プロジェクトでの指定 |
+|---|---|---|
+| `video` | 既定 `true`。`false` は `TypeError` | `true`（取得後すぐに映像トラックを止める） |
+| `audio` | 既定 `false` | 制約オブジェクト（下記） |
+| `systemAudio` | `"include"` / `"exclude"`。画面全体の共有時にシステム音声を出すヒント。ブラウザ・OS により無視されうる | `"include"` |
+| `monitorTypeSurfaces` | `"include"` / `"exclude"` | `"include"` |
+| `selfBrowserSurface` | `"include"` / `"exclude"` | `"exclude"`（このアプリのタブを選ばせない） |
+| `surfaceSwitching` | `"include"` / `"exclude"` | `"include"` |
+| 音声制約 `suppressLocalAudioPlayback` | 共有中のタブの音をスピーカーから止めるか | `false`（会議音声を聞き続ける） |
+| 音声制約 `restrictOwnAudio` | システム音声から、キャプチャしているタブ自身の音を除外する | `true` |
+
+- MDN: `audio: true` かつ `systemAudio: "include"` でも、音声トラックがないことがある → 取得後に必ず音声トラックの有無を検証する。
+- システム音声に対応する OS は MDN に記載がない。Windows の Chrome / Edge で使えることは実機で確認する（未確認）。
+
+---
+
 ## 5. 参照した一次情報（URL 一覧）
 
 **ElevenLabs**
