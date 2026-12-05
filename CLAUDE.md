@@ -18,7 +18,7 @@
 ## 2. 厳格なスコープ境界（Phase 1 Boundary）
 
 ### IN SCOPE（Phase 1 で実装するもの）
-- **音声入力:** 会議タブ音声（`getDisplayMedia`）＋自分のマイク音声（`getUserMedia`, `echoCancellation: true`）を **1 ストリームに合成**し、`AudioWorklet` で PCM（16kHz / 16bit / Mono）変換
+- **音声入力:** 会議音声（`getDisplayMedia`。ブラウザ版の会議は「タブ＋タブの音声」、Zoom / Teams 等のデスクトップアプリの会議は「画面全体＋システムの音声」（Windows の Chrome / Edge のみ。macOS は非対応）のどちらでも可）＋自分のマイク音声（`getUserMedia`, `echoCancellation: true`）を **1 ストリームに合成**し、`AudioWorklet` で PCM（16kHz / 16bit / Mono）変換
 - **無音カット:** クライアント側 VAD ＋ **300〜500ms プリロールバッファ**（語頭欠け防止）＋ **500〜1000ms ハングオーバー**（語尾欠け防止）、UI からの ON/OFF と感度調整
 - **文字起こし（必須コア）:** Cloudflare Workers 経由で ElevenLabs 単回利用トークンを取得し、ブラウザから Scribe v3 Live（WebSocket / `diarize=true` / 多言語自動検出）へ直接接続
 - **翻訳（任意アドオン）:** 翻訳 OFF / Claude Haiku 単段 / Claude Haiku → Opus 2 段階精製（短文フィルタ・ターン集約・Prompt Caching・同一言語スキップ）
@@ -95,7 +95,7 @@
   - **Step 1（土台 ＋ 高密度 UI モック ＋ IndexedDB 永続化）:**
     Vite + TypeScript + Cloudflare Workers（Wrangler）の最小構成を作成。ダミー発話ストリームを流すテストボタンを用意し、2 カラム並列・3 モード切替・連続発言結合・スクロールロック・IndexedDB 履歴保存・JSON/Markdown エクスポートを完全動作させる。
   - **Step 2（音声処理 ＋ ElevenLabs Scribe 接続）:**
-    `getDisplayMedia`（音声トラック有無の検証・再選択ガイド付き）＋ `getUserMedia` の 1 ストリーム合成、`AudioWorklet`（PCM 変換・VAD・プリロールバッファ・ハングオーバー）、音量メーター、Workers トークン発行、Scribe v3 Live 接続を実装。翻訳 OFF の状態で実音声の文字起こし・保存を確認する。
+    `getDisplayMedia`（タブ音声／システム音声の両対応、音声トラック有無の検証・再選択ガイド付き）＋ `getUserMedia` の 1 ストリーム合成、`AudioWorklet`（PCM 変換・VAD・プリロールバッファ・ハングオーバー）、音量メーター、Workers トークン発行、Scribe v3 Live 接続を実装。翻訳 OFF の状態で実音声の文字起こし・保存を確認する。
   - **Step 3（疎結合 2 段階翻訳エンジン）:**
     翻訳 OFF / Haiku 単段 / Haiku → Opus 2 段階（短文フィルタ・ターン集約・Prompt Caching・同一言語スキップ・障害時フォールバック・推定コスト算出）を実装。
   - **Step 4（デプロイ仕上げ）:**
