@@ -43,6 +43,21 @@ export function demoSettings(base: AppSettings, demoTarget: DemoTargetLanguage):
   };
 }
 
+/**
+ * 翻訳エンジンに渡す「設定を読む関数」を選ぶ（main.ts の createEngine が使う。DOM に依存しない）。
+ * - anthropic: 本物の設定をそのまま返す
+ * - mock（デモ）: いつも demoSettings（キーは空・翻訳先はデモの翻訳先）。画面の表示の設定（viewSettings）は渡さない。
+ *   デモを閉じたあとに残った処理が本物の設定（キー・翻訳先）を読まないように（Step 1 の再監査 N-b）
+ */
+export function translationSettingsReader(
+  kind: 'anthropic' | 'mock',
+  readSettings: () => AppSettings,
+  readDemoTarget: () => DemoTargetLanguage
+): () => AppSettings {
+  if (kind === 'anthropic') return readSettings;
+  return () => demoSettings(readSettings(), readDemoTarget());
+}
+
 function findLine(originalText: string): DummyLine | undefined {
   return DUMMY_SCRIPT.find((l) => l.text === originalText);
 }

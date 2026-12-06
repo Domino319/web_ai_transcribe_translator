@@ -1,7 +1,7 @@
 /** Phase 2 / Step 1: デモの会話を保存しないこと（CLAUDE.md §4-C-3）と、キーの形の案内の模擬テスト */
 import type { AppSettings, MeetingSession, SessionRepository, TranslationProviderAdapter, UtteranceSegment } from '../src/types/contracts';
 import { SessionController } from '../src/app/sessionController';
-import { demoSettings, demoTargetLanguage } from '../src/mock/mockTranslation';
+import { demoSettings, demoTargetLanguage, translationSettingsReader } from '../src/mock/mockTranslation';
 import { createDefaultSettings, effectiveDisplayMode, isTranslationEffective } from '../src/settings/settingsStore';
 import { TranslationEngine } from '../src/translation/translationEngine';
 import { looksLikeElevenLabsKey } from '../src/ui/keyPanel';
@@ -187,7 +187,8 @@ check('デモの翻訳先: ja・en はそのまま', demoTargetLanguage('ja', 'j
 check('デモの翻訳先: ほかの言語は画面の言語に寄せる', demoTargetLanguage('de', 'ja') === 'ja' && demoTargetLanguage('fr', 'en-US') === 'en' && demoTargetLanguage('zh', '') === 'ja');
 
 // ---------------------------------------------------------------- 再監査 N-b: デモを閉じたあとに残った翻訳の処理も、本物の設定を読まない
-// main.ts と同じ組み立て: 画面の表示は viewSettings（デモの間だけデモの設定）、デモの翻訳エンジンはいつも demoSettings
+// main.ts の createEngine と同じ関数（translationSettingsReader）で、翻訳エンジンに渡す「設定を読む関数」を作る。
+// 画面の表示は viewSettings（デモの間だけデモの設定）。デモの翻訳エンジンには viewSettings を渡さない
 const realSettings: AppSettings = { ...createDefaultSettings(), translationMode: 'haiku_opus', targetLanguage: 'de', apiKeys: { elevenLabsApiKey: 'sk_real_el', anthropicApiKey: 'sk-ant-real' } };
 check('demoSettings: 両方のキーは空・翻訳 ON・翻訳先はデモの翻訳先', (() => {
   const d = demoSettings(realSettings, 'ja');
@@ -210,11 +211,22 @@ const slowProvider: TranslationProviderAdapter = {
     return { refinedBySegmentId: Object.fromEntries(p.segments.map((x) => [x.segmentId, '精製'])), model: 'mock-opus', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0 };
   },
 };
-const demoEngine = new TranslationEngine(slowProvider, () => demoSettings(realSettings, 'ja'), hooks, { keyless: true });
+const mockReader = translationSettingsReader('mock', () => realSettings, () => 'ja');
+const anthropicReader = translationSettingsReader('anthropic', () => realSettings, () => 'ja');
+check('translationSettingsReader(anthropic): 本物の設定をそのまま返す', anthropicReader() === realSettings);
+check('translationSettingsReader(mock): デモの間もキーは空・翻訳先はデモの翻訳先', (() => {
+  const d = mockReader();
+  return d.apiKeys.elevenLabsApiKey === '' && d.apiKeys.anthropicApiKey === '' && d.targetLanguage === 'ja' && d.translationMode === 'haiku_opus';
+})());
+const demoEngine = new TranslationEngine(slowProvider, mockReader, hooks, { keyless: true });
 for (let i = 0; i < 4; i++) demoEngine.onCommitted(segment(`late${i}`, 'speaker_0', `This is a fairly long sentence number ${i} for the refine batch.`), true);
 await new Promise((r) => setTimeout(r, 20));
 demoOpen = false; // デモを閉じる（controller.close() で isEphemeral が false になる）
 check('デモを閉じると、画面の表示の設定は本物に戻る（viewSettings の動きは変えない）', viewSettings().apiKeys.anthropicApiKey === 'sk-ant-real');
+check('translationSettingsReader(mock): デモを閉じたあと（本物の設定を返す状態）でもキーは空・翻訳先はデモの翻訳先', (() => {
+  const d = mockReader();
+  return d.apiKeys.elevenLabsApiKey === '' && d.apiKeys.anthropicApiKey === '' && d.targetLanguage === 'ja';
+})(), JSON.stringify(mockReader().apiKeys));
 releaseDraft();
 await new Promise((r) => setTimeout(r, 100));
 demoEngine.flush(); // 停止したときと同じく、残った精製を送る

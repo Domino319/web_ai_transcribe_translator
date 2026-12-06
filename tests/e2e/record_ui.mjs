@@ -145,9 +145,11 @@ try {
   await stopRecording();
   const r429 = await readSettledSession(before429.length + after429.length, 1);
   check('429: 失敗の前後の発言がすべて IndexedDB に保存される', r429.segs.length === 6 && [...before429, ...after429].every(([t]) => r429.segs.some((g) => g.originalText === t)), `${r429.segs.length} 件`);
-  check('429: 失敗のあとに送った発言も保存される', after429.every(([t]) => r429.segs.some((g) => g.originalText === t)));
   const en429 = r429.segs.filter((g) => g.detectedLanguage === 'en');
   check('429: 失敗した発言は原文のみか仮訳のまま保存される（精製した訳なし・翻訳中のまま残らない）', en429.every(savedAsOriginalOrDraft), en429.map((g) => `${g.translationStatus}:${g.draftTranslation ?? '-'}`).join(' '));
+  // 429 のあとに送った英語の発言は、精製の 429 で翻訳が止まっている間に来るので、決まって原文のみになる
+  const enAfter429 = r429.segs.filter((g) => g.detectedLanguage === 'en' && after429.some(([t]) => t === g.originalText));
+  check('429: 429 のあとに送った英語の発言は原文のみで保存される（仮訳も精製した訳もなし）', enAfter429.length === 2 && enAfter429.every((g) => g.translationStatus === 'error' && g.draftTranslation === undefined && g.refinedTranslation === undefined), enAfter429.map((g) => `${g.translationStatus}:${g.draftTranslation ?? '-'}`).join(' '));
   check('429: 精製に失敗した発言は仮訳のまま残る', r429.segs.filter((g) => before429.slice(0, 2).some(([t]) => t === g.originalText)).every((g) => g.translationStatus === 'draft_ready' && g.draftTranslation === '仮の訳です'));
   check('429: 翻訳先と同じ言語の発言はスキップのまま', r429.segs.find((g) => g.detectedLanguage === 'ja')?.translationStatus === 'skipped');
 

@@ -21,7 +21,7 @@ import { acquireSources, Recorder, releaseSources, type AcquiredSources } from '
 import { claimPrimaryTab } from './app/tabLock';
 import { CaptureError } from './audio/displayCapture';
 import { DummySttAdapter } from './mock/dummySttAdapter';
-import { demoSettings, demoTargetLanguage, MockTranslationProvider, type DemoTargetLanguage } from './mock/mockTranslation';
+import { demoSettings, demoTargetLanguage, MockTranslationProvider, translationSettingsReader, type DemoTargetLanguage } from './mock/mockTranslation';
 import {
   AUDIO_LIMITS,
   clamp,
@@ -404,7 +404,7 @@ function createEngine(sessionId: string, kind: 'anthropic' | 'mock'): Translatio
     banners.show(key, 'warn', `⚠ ${label}: ${message} — 文字起こしと保存は継続しています（失敗した発言は原文のみ、または仮訳のまま保存されます）。`);
   // デモ（mock）はいつもデモ用の設定（キーは空）で翻訳し、使用量・費用を数えない。
   // viewSettings は渡さない: デモを閉じたあとに残った処理が本物の設定（キー・翻訳先）を読まないように（Step 1 の再監査 N-b）
-  const getSettings = kind === 'anthropic' ? (): AppSettings => settings : (): AppSettings => demoSettings(settings, demoTarget());
+  const getSettings = translationSettingsReader(kind, () => settings, demoTarget);
   return new TranslationEngine(
     kind === 'anthropic' ? anthropicTranslator : mockTranslator,
     getSettings,
