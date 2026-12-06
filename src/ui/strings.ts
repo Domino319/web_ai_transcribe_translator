@@ -60,7 +60,7 @@ export const S = {
           { text: '料金ページ', href: LINKS.elevenLabsPricing },
           '）。無料プランは非商用の利用に限られます（',
           { text: '利用規約', href: LINKS.elevenLabsTerms },
-          '）。取り方は次の画面で案内します。',
+          '）。API キーの取得方法は次の画面でご案内します。',
         ] satisfies RichText,
       },
       {
