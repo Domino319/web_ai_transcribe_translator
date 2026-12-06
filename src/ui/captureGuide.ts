@@ -8,7 +8,12 @@ import { byId, h } from './dom';
 import { S } from './strings';
 
 const T = S.capture;
-const SKIP_KEY = 'meeting-translator.skipCaptureGuide.v1';
+/**
+ * 案内を省く印。v1 は Phase 1 の「次回から表示しない」と同じ印で、一度も音声を取れていない人でも案内が出なくなるため、
+ * 名前を変えた（Step 2 監査 N-7）。古い印は読まずに消す
+ */
+export const SKIP_KEY = 'meeting-translator.skipCaptureGuide.v2';
+const OLD_SKIP_KEY = 'meeting-translator.skipCaptureGuide.v1';
 
 export interface CaptureGuideResult {
   /** 「共有の画面を開く」が押されたら true、キャンセル・閉じるなら false */
@@ -64,6 +69,11 @@ function option(o: { title: string; sub: string; steps: readonly string[] }, ext
 }
 
 export function initCaptureGuide(): CaptureGuide {
+  try {
+    localStorage.removeItem(OLD_SKIP_KEY);
+  } catch {
+    // 消せなくても読まないので構わない
+  }
   const dialog = byId('capture-dialog', HTMLDialogElement);
   const errorTitle = h('strong', { text: T.noAudioTitle });
   const errorText = h('span', { attrs: { id: 'capture-error-text' } });

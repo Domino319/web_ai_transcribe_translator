@@ -74,7 +74,7 @@ try {
     audio: { micEnabled: false, echoCancellation: true, vadEnabled: false, thresholdDb: -45, preRollMs: 400, hangoverMs: 800 },
   });
   await ev(`localStorage.setItem('${SETTINGS_KEY}', ${JSON.stringify(JSON.stringify(settings))});
-    localStorage.setItem('meeting-translator.skipCaptureGuide.v1', '1'); true`);
+    localStorage.setItem('meeting-translator.skipCaptureGuide.v2', '1'); true`);
   await navigate();
   await waitFor(`!document.getElementById('btn-settings').disabled`, 15_000, '主タブ');
   check('キー設定済みはいつもの画面（ようこそ画面を出さず、記録の前の画面）', await ev(`document.getElementById('welcome').hidden && !document.getElementById('ready').hidden`));

@@ -90,15 +90,25 @@ class MemoryRepo implements SessionRepository {
   readonly sessions = new Map<string, MeetingSession>();
   readonly calls: string[] = [];
   failUpdateTitle = false;
+  /** 発言の書き込みを失敗させる */
+  failAppend = false;
+  /** この会議の削除を失敗させる */
+  failDeleteFor: string | null = null;
+  /** 入れると、会議の作成・発言の書き込みはこれが終わるまで待つ（ほかのタブに止められた IndexedDB の模擬） */
+  createGate: Promise<void> | null = null;
+  appendGate: Promise<void> | null = null;
   private n = 0;
   async createSession(title: string, targetLanguage: string): Promise<MeetingSession> {
     this.calls.push('createSession');
+    if (this.createGate) await this.createGate;
     const now = Date.now();
     const s: MeetingSession = { sessionId: `ses_${++this.n}`, title, createdAtMs: now, updatedAtMs: now, targetLanguage, blocks: [], usage: emptyUsage() };
     this.sessions.set(s.sessionId, structuredClone(s));
     return s;
   }
   async appendCommittedSegment(sessionId: string, segment: UtteranceSegment): Promise<SpeakerTurnBlock> {
+    if (this.appendGate) await this.appendGate;
+    if (this.failAppend) throw new Error('模擬: 発言の書き込みに失敗');
     const s = this.need(sessionId);
     return structuredClone(appendSegmentToBlocks(s.blocks, sessionId, structuredClone(segment)));
   }
@@ -117,6 +127,7 @@ class MemoryRepo implements SessionRepository {
   }
   async deleteSession(sessionId: string): Promise<void> {
     this.calls.push(`delete:${sessionId}`);
+    if (this.failDeleteFor === sessionId) throw new Error('模擬: 削除に失敗');
     this.sessions.delete(sessionId);
   }
   async updateTitle(sessionId: string, title: string): Promise<void> {
@@ -222,6 +233,118 @@ class MemoryRepo implements SessionRepository {
   await c.flush();
   check('すべて消す: 消したあとに届いた翻訳で会議を作り直さない', repo.sessions.size === 0);
 }
+
+// ---------------------------------------------------------------- Step 2 の監査の指摘（W-1・N-1・N-2）
+const gate = (): { wait: Promise<void>; open: () => void } => {
+  let open = (): void => undefined;
+  const wait = new Promise<void>((r) => (open = r));
+  return { wait, open };
+};
+
+// W-1: 会議の作成が終わらない（ほかのタブの古い版のアプリが IndexedDB の更新を止めている）
+{
+  const repo = new MemoryRepo();
+  const blocked = gate();
+  repo.createGate = blocked.wait;
+  const c = new SessionController(repo, () => undefined);
+  const t0 = Date.now();
+  const live = await c.startLiveSession('止められた会議', 'ja');
+  const waited = Date.now() - t0;
+  check('W-1: 作成が終わらなくても、待つのは CREATE_WAIT_MS だけで記録を始める', c.mode === 'live' && waited >= 1900 && waited < 4000, `${waited}ms`);
+  c.commitSegment(seg('b1', 'speaker_0', 'ja', '止められている間の発言', Date.now()));
+  check('W-1: 発言はすぐ表示に出る', c.session?.blocks.length === 1);
+  check('W-1: 保存待ちとして残る（離脱の確認が出る）', c.hasPendingWrites());
+  check('W-1: 止められている間は保存しない', repo.sessions.size === 0);
+  await c.renameShown('止められた会議（改）');
+  repo.createGate = null;
+  blocked.open();
+  await tick(10);
+  await c.flush();
+  const stored = [...repo.sessions.values()];
+  check('W-1: 止められていた作成が終わったら、その会議に保存を続ける（二重に作らない）', stored.length === 1 && repo.calls.filter((x) => x === 'createSession').length === 1, repo.calls.join(' '));
+  check('W-1: 止められている間の発言とタイトルが保存される', stored[0]?.blocks[0]?.segments[0]?.originalText === '止められている間の発言' && stored[0]?.title === '止められた会議（改）', JSON.stringify(stored[0]?.title));
+  check('W-1: 画面側の ID と保存先の ID を対応づける', c.storedSessionId === stored[0]?.sessionId && live.sessionId !== stored[0]?.sessionId);
+  check('W-1: すべて保存できた', !c.hasPendingWrites());
+  c.endLiveSession();
+}
+// W-1: 作成が早く終われば、これまでどおりその会議の ID で記録する
+{
+  const repo = new MemoryRepo();
+  const c = new SessionController(repo, () => undefined);
+  const t0 = Date.now();
+  const live = await c.startLiveSession('ふつうの会議', 'ja');
+  check('W-1: ふつうは待たない・保存先の ID のまま', Date.now() - t0 < 500 && repo.sessions.has(live.sessionId));
+  c.endLiveSession();
+}
+
+// N-1: 「すべて消す」が保存の順番を待っているあいだに記録が始まったら、何も消さない
+{
+  const repo = new MemoryRepo();
+  const c = new SessionController(repo, () => undefined);
+  const a = await c.startLiveSession('A', 'ja');
+  const slow = gate();
+  repo.appendGate = slow.wait;
+  c.commitSegment(seg('n1', 'speaker_0', 'ja', 'はい', Date.now()));
+  c.endLiveSession();
+  // 保存（発言の書き込み）が止まっているあいだに「すべて消す」を呼ぶ → 順番を待つ
+  const del = c.deleteAllSessions();
+  let delError: unknown = null;
+  del.catch((e: unknown) => (delError = e));
+  const b = await c.startLiveSession('B', 'ja');
+  repo.appendGate = null;
+  slow.open();
+  await tick(20);
+  check('N-1: 待っているあいだに記録が始まったら、例外を投げる', delError instanceof Error && delError.message === S.settings.data.deleteAllLive, String(delError));
+  check('N-1: 何も消さない', repo.sessions.has(a.sessionId) && repo.sessions.has(b.sessionId) && !repo.calls.some((x) => x.startsWith('delete:')), repo.calls.join(' '));
+  check('N-1: 記録中の会議は表示されたまま', c.mode === 'live' && c.session?.sessionId === b.sessionId);
+  await c.flush();
+  check('N-1: 待っていた発言も保存される', repo.sessions.get(a.sessionId)?.blocks.length === 1);
+  c.endLiveSession();
+}
+
+// N-2: 「すべて消す」が途中で失敗したら、まだ消していない会議の保存待ちの書き込みを捨てない
+{
+  const repo = new MemoryRepo();
+  let storageError: Error | null = null;
+  const c = new SessionController(repo, (e) => (storageError = e));
+  repo.failAppend = true;
+  const a = await c.startLiveSession('A', 'ja');
+  c.commitSegment(seg('a1', 'speaker_0', 'ja', 'A の発言', Date.now()));
+  c.endLiveSession();
+  const b = await c.startLiveSession('B', 'ja');
+  c.commitSegment(seg('b1', 'speaker_0', 'ja', 'B の発言', Date.now()));
+  c.endLiveSession();
+  await c.flush();
+  check('N-2: 準備: どちらの発言も保存待ち', storageError !== null && c.hasPendingWrites() && repo.sessions.get(a.sessionId)?.blocks.length === 0);
+  repo.failAppend = false;
+  repo.failDeleteFor = b.sessionId;
+  let threw = false;
+  try {
+    await c.deleteAllSessions();
+  } catch {
+    threw = true;
+  }
+  check('N-2: 途中で失敗したら例外を投げる', threw);
+  // 消し終わった会議（A）に、遅れて翻訳が届いても書き込まない・作り直さない
+  c.patchTranslation(a.sessionId, 'a1', { draftTranslation: '遅れて届いた訳', translationStatus: 'draft_ready' });
+  await tick(10);
+  await c.flush();
+  check('N-2: 消し終わった会議は消えたまま（翻訳で作り直さない）', !repo.sessions.has(a.sessionId) && repo.sessions.size === 1, [...repo.sessions.keys()].join(','));
+  check('N-2: 消せなかった会議の保存待ちの発言は、捨てずに保存する', repo.sessions.get(b.sessionId)?.blocks[0]?.segments[0]?.originalText === 'B の発言');
+  check('N-2: 保存待ちは残らない', !c.hasPendingWrites());
+  check('N-2: 失敗したので表示は閉じない', c.session?.sessionId === b.sessionId);
+  // もう一度消すと、残った会議も消える
+  repo.failDeleteFor = null;
+  await c.deleteAllSessions();
+  check('N-2: もう一度消すと残りも消える', repo.sessions.size === 0 && c.mode === 'empty');
+}
+
+// N-4: 保存の成否を言い切らない
+check('N-4: 再接続・記録の停止の帯で「保存済み」「保存しています」と言い切らない', !/保存済み|保存しています/.test(S.banners.reconnectBody('x') + S.banners.recEndedBody('x')));
+// N-3: 消さずに残るものを書く
+check('N-3: 確認の文に、用語集・会議の説明は残ることを書く', S.settings.data.confirmDeleteAll.includes('用語集・会議の説明'));
+// N-5: タブの音声を取れないブラウザの人への一文
+check('N-5: 音声が届かないときの案内に「Chrome / Edge 以外」の一文', S.recording.noAudio.includes('Chrome / Edge 以外のブラウザでは、会議の音声を取れないことがあります'));
 
 if (failed) {
   console.log(`\n${failed} FAILED`);

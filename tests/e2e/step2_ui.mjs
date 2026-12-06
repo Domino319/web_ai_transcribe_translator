@@ -90,8 +90,12 @@ try {
   await navigate(new URL('/api/health', APP).toString());
   check('準備: 版 1 の IndexedDB に会議を 3 件入れる', (await ev(SEED_V1)) === 1);
   await ev(`localStorage.setItem('${SETTINGS_KEY}', ${JSON.stringify(JSON.stringify(baseSettings({ apiKeys: { elevenLabsApiKey: EL_KEY, anthropicApiKey: '' } })))}); true`);
+  // Phase 1 の「次回から表示しない」の印（v1）。Phase 2 では読まない（Step 2 監査 N-7）
+  await ev(`localStorage.setItem('meeting-translator.skipCaptureGuide.v1', '1'); true`);
   await navigate();
   await waitFor(`!document.getElementById('btn-settings').disabled`, 15_000, '主タブ');
+  check('N-7: Phase 1 の案内を省く印（v1）は消す', (await ev(`localStorage.getItem('meeting-translator.skipCaptureGuide.v1')`)) === null);
+  check('W-4: 音量のまとまりの名前とマイクのボタンの文言は strings.ts から入れる', (await ev(`document.getElementById('audio-group').getAttribute('aria-label')`)) === '音量' && (await ev(`document.getElementById('btn-mic').title`)) === '自分のマイク音声を記録に含める' && (await ev(`document.getElementById('btn-mic').textContent`)) === 'マイク: OFF');
 
   // ---- 1. ヘッダー（UX 案の画面 3）
   check('記録の前の画面が出る（開いてすぐ記録を始められる）', (await ev(visible('ready'))) && (await ev(visible('ready-record'))) && (await ev(visible('btn-record'))));
@@ -199,9 +203,11 @@ try {
   await ev(`navigator.mediaDevices.getDisplayMedia = async () => { const c = document.createElement('canvas'); c.width = 16; c.height = 16; c.getContext('2d').fillRect(0, 0, 1, 1); return c.captureStream(1); }; true`);
   await click('ready-record');
   await waitFor(`document.getElementById('capture-dialog').open`, 5_000, '案内');
+  check('N-7: Phase 1 の印があっても、一度も音声を取れていなければ案内を出す', true);
   await click('capture-proceed');
   await waitFor(`document.getElementById('capture-dialog').open && !document.getElementById('capture-error').hidden`, 10_000, '選び直しの案内');
   check('音声が届かない: 選び直しの案内（見出しと理由）', (await ev(text('#capture-error'))).includes('音声が届いていません') && (await ev(text('#capture-error'))).includes('タブの音声も共有する'));
+  check('N-5: Chrome / Edge 以外では会議の音声を取れないことがある、と書く', (await ev(text('#capture-error'))).includes('Chrome / Edge 以外のブラウザでは、会議の音声を取れないことがあります'));
   check('音声が届かない: ボタンは「もう一度選ぶ」', (await ev(text('#capture-proceed'))) === 'もう一度選ぶ');
   await click('capture-cancel');
   await waitFor(`!document.getElementById('btn-record').disabled`, 5_000, '記録のボタンが戻る');
@@ -227,8 +233,12 @@ try {
   // 翻訳 OFF のまま「翻訳の質」を変える → OFF は保ち、次に ON にしたときの方式を変える
   await ev(setInput('set-quality', 'haiku_only', 'change'));
   await ev(setInput('set-target', 'en', 'change'));
+  // 設定の保存は 1 回だけ（Step 2 監査 N-6）
+  await ev(`window.__settingsWrites = 0; window.__setItem = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (k === '${SETTINGS_KEY}') window.__settingsWrites++; return window.__setItem.call(this, k, v); }; true`);
   await click('settings-save');
   await sleep(200);
+  check('N-6: 設定の保存で localStorage に書くのは 1 回', (await ev(`window.__settingsWrites`)) === 1, String(await ev(`window.__settingsWrites`)));
+  await ev(`Storage.prototype.setItem = window.__setItem; true`);
   const saved = await ev(`JSON.parse(localStorage.getItem('${SETTINGS_KEY}'))`);
   check('設定: 保存すると閉じる・入力欄にキーを残さない', !(await ev(`document.getElementById('settings-dialog').open`)) && (await ev(`document.getElementById('set-el-key').value`)) === '');
   check('設定: 翻訳 OFF のまま・翻訳先を保存', saved.translationMode === 'off' && saved.targetLanguage === 'en', JSON.stringify([saved.translationMode, saved.targetLanguage]));
@@ -258,8 +268,9 @@ try {
 
   // ---- 7. キーと記録をすべて消す（確認のあと）
   await click('btn-settings');
-  await ev(`window.confirm = () => false; true`);
+  await ev(`window.confirm = (m) => { window.__confirmMessage = m; return false; }; true`);
   await click('set-delete-all');
+  check('N-3: 確認の文に、用語集・会議の説明は残ることを書く', (await ev(`window.__confirmMessage ?? ''`)).includes('用語集・会議の説明・翻訳や表示の設定は消さずに残します'));
   await sleep(300);
   check('すべて消す: 確認で「いいえ」なら消さない', (await ev(READ_SESSIONS)).length === 3 && (await ev(`document.getElementById('settings-dialog').open`)));
   await ev(`window.confirm = () => true; true`);

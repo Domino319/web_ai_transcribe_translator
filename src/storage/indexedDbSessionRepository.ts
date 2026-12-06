@@ -8,6 +8,10 @@
  *
  * 版 2（Phase 2 / Step 2）: summaries に履歴パネルの表示用の項目（時間・話者数・言語・翻訳の有無）を足した。
  * 版 1 から開いたときは、sessions から summaries をすべて作り直す。
+ *
+ * 版の更新は、古い版の接続（Phase 1 のビルドのタブ。onversionchange で閉じない）が開いている間は止まる。
+ * そのあいだは onBlocked で知らせ、そのタブが閉じて開けたら解除を知らせる（Step 2 監査 W-1）。
+ * 知らせる口は IndexedDB の実装に固有のため、SessionRepository の契約（contracts.ts）には入れない。
  */
 import type {
   MeetingSession,
@@ -57,13 +61,35 @@ function transactionDone(tx: IDBTransaction): Promise<void> {
   });
 }
 
+export interface IndexedDbSessionRepositoryOptions {
+  /**
+   * 開くのがほかの接続（古い版のタブ）に止められたら true、その後に開けた・失敗したら false で呼ぶ。
+   * 止められている間も開く処理は待ち続け、そのタブが閉じたら続けて成功する
+   */
+  onBlocked?: (blocked: boolean) => void;
+}
+
 export class IndexedDbSessionRepository implements SessionRepository {
   private dbPromise: Promise<IDBDatabase> | null = null;
+
+  constructor(private readonly options: IndexedDbSessionRepositoryOptions = {}) {}
 
   private db(): Promise<IDBDatabase> {
     if (!this.dbPromise) {
       this.dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
         const req = indexedDB.open(DB_NAME, DB_VERSION);
+        let blocked = false;
+        const unblock = (): void => {
+          if (!blocked) return;
+          blocked = false;
+          this.options.onBlocked?.(false);
+        };
+        // 古い版の接続が閉じるまで、更新（onupgradeneeded）も成功も起きない
+        req.onblocked = () => {
+          if (blocked) return;
+          blocked = true;
+          this.options.onBlocked?.(true);
+        };
         req.onupgradeneeded = (e) => {
           const db = req.result;
           const tx = req.transaction;
@@ -86,6 +112,7 @@ export class IndexedDbSessionRepository implements SessionRepository {
           }
         };
         req.onsuccess = () => {
+          unblock();
           const db = req.result;
           // 新しい版のページが開かれたら接続を閉じ、その更新を止めない（次の呼び出しで開き直す）
           db.onversionchange = () => {
@@ -94,7 +121,11 @@ export class IndexedDbSessionRepository implements SessionRepository {
           };
           resolve(db);
         };
-        req.onerror = () => reject(req.error ?? new Error('IndexedDB open failed'));
+        req.onerror = () => {
+          // 失敗は保存の失敗として別に知らせる（止められた知らせは残さない）
+          unblock();
+          reject(req.error ?? new Error('IndexedDB open failed'));
+        };
       });
       // 失敗時は次回呼び出しで再試行できるようにする
       this.dbPromise.catch(() => {

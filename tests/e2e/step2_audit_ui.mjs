@@ -1,0 +1,156 @@
+// Phase 2 / Step 2 の監査の指摘（W-1・W-3）を、本物の画面と IndexedDB で確かめる。費用なし（外部の API は record_mock.js の偽物）。
+// W-1: 版 1 の IndexedDB を開いたままの古いタブ（Phase 1 のビルドの代わり）があると、版 2 への更新が止まる。
+//      そのあいだは赤い帯で知らせ、記録は始められる。古いタブの接続を閉じたら帯が消え、版 2 に上がって保存を続ける
+// W-3: 終了済みの会議の保存先が消えていて、未保存の発言を捨てたときの帯は赤（黄色は翻訳だけの問題に限る）
+// 実行: npm run build → npx wrangler dev --port 8789 → node tests/e2e/step2_audit_ui.mjs
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { APP, READ_SESSIONS, SETTINGS_KEY, baseSettings, createChecker, openBrowser, sleep } from './browser.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const EL_KEY = 'sk_e2e_step2_audit_key';
+const TRANSCRIBING = '● 文字起こし中';
+
+const { check, fail, finish } = createChecker();
+const b = await openBrowser({ extraArgs: ['--autoplay-policy=no-user-gesture-required'] });
+const { cdp, ev, waitFor, navigate, openPage, requests, exceptions } = b;
+
+/** 見出しで帯を探す（たたまれた帯も含む）。[色, 本文] か null */
+const bannerByTitle = (title) =>
+  ev(`(() => { const t = [...document.querySelectorAll('#banners .banner')].find((x) => x.querySelector('.banner-title')?.textContent === ${JSON.stringify(title)});
+    return t ? [t.className.match(/banner-(error|warn|info)/)?.[1] ?? '', t.querySelector('.banner-text')?.textContent ?? ''] : null; })()`);
+
+async function startRecording() {
+  await ev(`document.getElementById('btn-record').click(); true`);
+  await waitFor(`document.getElementById('conn-status').textContent === '${TRANSCRIBING}'`, 20_000, '文字起こしの開始');
+}
+async function stopRecording() {
+  await ev(`document.getElementById('btn-record').click(); true`);
+  await waitFor(`document.getElementById('btn-record').textContent === '● 記録開始' && !document.getElementById('btn-record').disabled`, 30_000, '停止');
+}
+
+// 古いタブ（版 1）が持つ会議
+const OLD = {
+  sessionId: 'ses_v1_old',
+  title: '版 1 の会議',
+  createdAtMs: Date.now() - 86_400_000,
+  updatedAtMs: Date.now() - 86_400_000,
+  targetLanguage: 'ja',
+  blocks: [],
+  usage: { sttAudioSeconds: 0, haikuInputTokens: 0, haikuOutputTokens: 0, opusInputTokens: 0, opusCacheReadTokens: 0, opusOutputTokens: 0, estimatedCostUsd: 0 },
+};
+/** 版 1 の DB を作り、接続を開いたままにする（onversionchange を持たない Phase 1 のタブと同じ） */
+const HOLD_V1 = `new Promise((res, rej) => {
+  const r = indexedDB.open('meeting-translator', 1);
+  r.onupgradeneeded = () => { r.result.createObjectStore('sessions', { keyPath: 'sessionId' }); r.result.createObjectStore('summaries', { keyPath: 'sessionId' }); };
+  r.onerror = () => rej(r.error);
+  r.onsuccess = () => {
+    const db = r.result;
+    window.__v1 = db;
+    const tx = db.transaction(['sessions', 'summaries'], 'readwrite');
+    const s = ${JSON.stringify(OLD)};
+    tx.objectStore('sessions').put(s);
+    tx.objectStore('summaries').put({ sessionId: s.sessionId, title: s.title, createdAtMs: s.createdAtMs, updatedAtMs: s.updatedAtMs, segmentCount: 0, estimatedCostUsd: 0 });
+    tx.oncomplete = () => res(db.version);
+    tx.onerror = () => rej(tx.error);
+  };
+})`;
+
+// 保存（readwrite のトランザクション）だけを失敗させる切り替え。読み込みは通す
+const FAIL_RW_HOOK = `window.__origTx = IDBDatabase.prototype.transaction;
+window.__failRW = false;
+IDBDatabase.prototype.transaction = function (stores, mode, ...rest) {
+  if (window.__failRW && mode === 'readwrite') throw new DOMException('模擬の保存の失敗', 'UnknownError');
+  return window.__origTx.call(this, stores, mode, ...rest);
+};`;
+
+let oldTab = null;
+try {
+  await cdp('Page.addScriptToEvaluateOnNewDocument', { source: readFileSync(join(HERE, 'record_mock.js'), 'utf8') });
+  await cdp('Page.addScriptToEvaluateOnNewDocument', { source: FAIL_RW_HOOK });
+
+  // ================================================================ W-1
+  console.log('\n--- W-1: 古い版のタブが IndexedDB の更新を止めている');
+  // アプリを読み込まない同じオリジンのページを「古いタブ」にして、版 1 の接続を開いたままにする
+  oldTab = await openPage(new URL('/api/health', APP).toString());
+  check('準備: 古いタブが版 1 の接続を開いたまま', (await oldTab.ev(HOLD_V1)) === 1);
+
+  await navigate(new URL('/api/health', APP).toString());
+  const settings = baseSettings({
+    apiKeys: { elevenLabsApiKey: EL_KEY, anthropicApiKey: '' },
+    audio: { micEnabled: false, echoCancellation: true, vadEnabled: false, thresholdDb: -45, preRollMs: 400, hangoverMs: 800 },
+  });
+  await ev(`localStorage.setItem('${SETTINGS_KEY}', ${JSON.stringify(JSON.stringify(settings))});
+    localStorage.setItem('meeting-translator.skipCaptureGuide.v2', '1'); true`);
+  await navigate();
+  await waitFor(`!document.getElementById('btn-settings').disabled`, 15_000, '主タブ');
+
+  // 履歴を開くと IndexedDB を開く → 古いタブに止められる
+  await ev(`document.getElementById('btn-history').click(); true`);
+  await waitFor(`[...document.querySelectorAll('#banners .banner-title')].some((x) => x.textContent === '記録を保存できません')`, 10_000, '止められた帯');
+  const blockedBanner = await bannerByTitle('記録を保存できません');
+  check('W-1: 赤い帯で知らせる（記録が保存されない問題）', blockedBanner?.[0] === 'error', JSON.stringify(blockedBanner));
+  check('W-1: 帯の本文は「古い版のタブを閉じると保存を続ける」', (blockedBanner?.[1] ?? '').includes('ほかのタブで古い版のアプリが開いている') && blockedBanner[1].includes('そのタブを閉じると、保存を続けます'), blockedBanner?.[1]);
+  check('W-1: 止められている間、履歴は読み込み中', (await ev(`document.getElementById('history-dialog').textContent`)).includes('読み込み中'));
+  await ev(`document.getElementById('history-dialog').close(); true`);
+
+  // 止められていても記録は始められる（会議の作成は待ちきれなかったら、記録を先に始める）
+  const t0 = Date.now();
+  await startRecording();
+  check('W-1: 止められていても記録を始められる', true, `${Date.now() - t0}ms`);
+  check('W-1: 発言を送る', await ev(`window.__fake.say('止められている間の発言です。', 'jpn', 'speaker_0')`));
+  await waitFor(`document.getElementById('timeline-list').textContent.includes('止められている間の発言です。')`, 10_000, '発言の表示');
+  check('W-1: 発言は画面に出る', true);
+  check('W-1: 止められている間は保存しない（古いタブの DB は 1 件のまま）', (await oldTab.ev(`new Promise((res) => { const q = window.__v1.transaction('sessions').objectStore('sessions').count(); q.onsuccess = () => res(q.result); })`)) === 1);
+  check('W-1: 帯は出たまま', (await bannerByTitle('記録を保存できません')) !== null);
+
+  // 古いタブの接続を閉じる → 版 2 に上がり、帯が消え、保存を続ける
+  await oldTab.ev(`window.__v1.close(); true`);
+  await waitFor(`![...document.querySelectorAll('#banners .banner-title')].some((x) => x.textContent === '記録を保存できません')`, 10_000, '帯が消える');
+  check('W-1: 古いタブの接続を閉じたら帯が消える', true);
+  await stopRecording();
+  let sessions = [];
+  for (let i = 0; i < 40; i++) {
+    sessions = await ev(READ_SESSIONS);
+    if (sessions.length === 2 && sessions[0].blocks.length === 1) break;
+    await sleep(250);
+  }
+  const version = await ev(`new Promise((res) => { const r = indexedDB.open('meeting-translator'); r.onsuccess = () => { res(r.result.version); r.result.close(); }; r.onerror = () => res(null); })`);
+  check('W-1: 版 2 に上がる', version === 2, String(version));
+  check('W-1: 止められている間の発言が保存される（会議は 1 つだけ作る）', sessions.length === 2 && sessions[0].blocks[0]?.segments[0]?.originalText === '止められている間の発言です。' && sessions[1].sessionId === OLD.sessionId, JSON.stringify(sessions.map((s) => [s.sessionId, s.blocks.length])));
+  check('W-1: 保存の失敗の帯は出ていない', (await bannerByTitle('ブラウザ内の保存に失敗しました')) === null);
+  await oldTab.close();
+  oldTab = null;
+
+  // ================================================================ W-3
+  console.log('\n--- W-3: 保存先が消えていて発言を捨てたときの帯は赤');
+  await startRecording();
+  await ev(`window.__failRW = true; true`);
+  check('W-3: 準備: 保存できない状態で発言を送る', await ev(`window.__fake.say('保存できない発言です。', 'jpn', 'speaker_0')`));
+  await waitFor(`document.getElementById('timeline-list').textContent.includes('保存できない発言です。')`, 10_000, '発言の表示');
+  await stopRecording();
+  const target = (await ev(READ_SESSIONS))[0];
+  check('W-3: 準備: 記録した会議は発言なしで保存されている', target && target.blocks.length === 0 && target.sessionId !== OLD.sessionId);
+  // サイトデータの消去などで、終了済みの会議が消えた場面を作る
+  await ev(`new Promise((res, rej) => { const r = indexedDB.open('meeting-translator'); r.onsuccess = () => { const db = r.result; const tx = window.__origTx.call(db, ['sessions', 'summaries'], 'readwrite');
+    tx.objectStore('sessions').delete(${JSON.stringify(target.sessionId)}); tx.objectStore('summaries').delete(${JSON.stringify(target.sessionId)});
+    tx.oncomplete = () => { db.close(); res(true); }; tx.onerror = () => rej(tx.error); }; r.onerror = () => rej(r.error); })`);
+  await ev(`window.__failRW = false; true`);
+  // 再試行（5 秒から倍に延びる）を待つ
+  await waitFor(`[...document.querySelectorAll('#banners .banner-title')].some((x) => x.textContent === '保存できなかった発言があります')`, 60_000, '発言を捨てた帯');
+  const discarded = await bannerByTitle('保存できなかった発言があります');
+  check('W-3: 発言を捨てた帯は赤', discarded?.[0] === 'error', JSON.stringify(discarded));
+  check('W-3: 本文に件数と取り出し方', (discarded?.[1] ?? '').includes('未保存の発言 1 件') && discarded[1].includes('「書き出し」から取り出せます'), discarded?.[1]);
+  check('W-3: 消えた会議を作り直さない', (await ev(READ_SESSIONS)).every((s) => s.sessionId !== target.sessionId));
+
+  // ---- 全体
+  check('外部へ通信しない（自分のオリジンだけ）', requests.filter((u) => !u.startsWith(APP) && !u.startsWith('data:') && !u.startsWith('blob:')).length === 0, requests.filter((u) => !u.startsWith(APP)).join(' '));
+  check('ページの例外なし', exceptions.length === 0, exceptions.join(' | '));
+} catch (e) {
+  fail(e instanceof Error ? e.message : String(e));
+} finally {
+  if (oldTab) await oldTab.close();
+  await b.close();
+  finish();
+}

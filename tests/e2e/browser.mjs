@@ -94,7 +94,47 @@ export async function openBrowser({ extraArgs = [] } = {}) {
       } catch {}
     }
   };
-  return { cdp, ev, waitFor, navigate, close, requests, exceptions };
+  /**
+   * もう 1 つページ（タブ）を開き、そのページで式を評価する関数を返す（ほかのタブがある場面の確認用）。
+   * 読み込みが終わるまで待つ。close() でそのタブを閉じる
+   */
+  const openPage = async (url) => {
+    const t = await (await fetch(`http://127.0.0.1:${port}/json/new?${encodeURI(url)}`, { method: 'PUT' })).json();
+    const ws2 = new WebSocket(t.webSocketDebuggerUrl);
+    await new Promise((r) => (ws2.onopen = r));
+    let id2 = 0;
+    const pending2 = new Map();
+    ws2.onmessage = (e) => {
+      const m = JSON.parse(e.data);
+      if (m.id && pending2.has(m.id)) {
+        pending2.get(m.id)(m);
+        pending2.delete(m.id);
+      }
+    };
+    const ev2 = async (expression) => {
+      const i = ++id2;
+      const r = await new Promise((resolve) => {
+        pending2.set(i, resolve);
+        ws2.send(JSON.stringify({ id: i, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true } }));
+      });
+      if (r.result?.exceptionDetails) throw new Error(`評価に失敗（2 つ目のタブ）: ${expression.slice(0, 80)}
+${JSON.stringify(r.result.exceptionDetails).slice(0, 300)}`);
+      return r.result?.result?.value;
+    };
+    // 開いた直後は about:blank のことがあるため、目的の URL の読み込みが終わるまで待つ
+    const loaded = `location.href === ${JSON.stringify(new URL(url).toString())} && document.readyState === 'complete'`;
+    for (let i = 0; i < 100 && !(await ev2(loaded).catch(() => false)); i++) await sleep(150);
+    return {
+      ev: ev2,
+      close: async () => {
+        try {
+          ws2.close();
+        } catch {}
+        await fetch(`http://127.0.0.1:${port}/json/close/${t.id}`).catch(() => undefined);
+      },
+    };
+  };
+  return { cdp, ev, waitFor, navigate, close, openPage, requests, exceptions };
 }
 
 /** PASS / FAIL を数える */

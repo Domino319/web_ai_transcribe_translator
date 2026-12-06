@@ -179,6 +179,24 @@ export const S = {
     fontLabels: { sm: '小', md: '中', lg: '大' },
     history: '履歴',
     settings: '設定',
+    /** 記録中に出る音量の表示のまとまり（読み上げ用の名前） */
+    audioGroup: '音量',
+    mic: (on: boolean): string => `マイク: ${on ? 'ON' : 'OFF'}`,
+    micTitle: '自分のマイク音声を記録に含める',
+  },
+
+  /** 記録 */
+  recording: {
+    /** 新しい会議のタイトル（日時は formatDateTime の形） */
+    sessionTitle: (dateTime: string): string => `${dateTime} の会議`,
+    /**
+     * 会議の音声のトラックがなかったときの選び直しの案内（音声の選び方の案内の中に出す）。
+     * 最後の一文は、タブ・システムの音声を共有できないブラウザ（デスクトップの Firefox・Safari など）の人向け（Step 2 監査 N-5）
+     */
+    noAudio:
+      '共有に音声が含まれていませんでした。ブラウザ版の会議は「タブ」を選んで「タブの音声も共有する」を、デスクトップアプリの会議は「画面全体」を選んで「システムの音声も共有する」をオンにしてください（「ウィンドウ」を選ぶと音声を共有できない場合があります）。Chrome / Edge 以外のブラウザでは、会議の音声を取れないことがあります。',
+    sttStartFailed: (message: string): string => `文字起こしを開始できませんでした: ${message}`,
+    startFailed: (message: string): string => `記録を開始できませんでした: ${message}`,
   },
 
   /** 会議の情報の行（UX 案の画面 4） */
@@ -236,8 +254,11 @@ export const S = {
     refineLabel: '精製（Opus）',
     openSettings: '設定を開く',
     reconnectTitle: '文字起こしが切れました',
-    reconnectBody: (detail: string): string => `接続が切れたため、つなぎ直しています。ここまでの記録は保存済みです。${detail ? `（${detail}）` : ''}`,
+    // 保存の成否は言い切らない（保存が失敗中・待ち中でも出るため。Step 2 監査 N-4）
+    reconnectBody: (detail: string): string =>
+      `接続が切れたため、つなぎ直しています。ここまでの記録は、このブラウザへの保存を続けています。${detail ? `（${detail}）` : ''}`,
     recEndedTitle: '記録が止まりました',
+    recEndedBody: (reason: string): string => `${reason} ここまでの記録は、このブラウザへの保存を続けています。`,
     recordAgain: 'もう一度記録する',
     recStartTitle: '記録を始められませんでした',
     checkKey: 'キーを確かめる',
@@ -245,14 +266,25 @@ export const S = {
     micTitle: 'マイクが使えません',
     sttWarnTitle: '音声の一部を送れませんでした',
     storageTitle: 'ブラウザ内の保存に失敗しました',
+    storageBody: (message: string): string =>
+      `ブラウザ内保存（IndexedDB）に失敗しました: ${message}。表示は継続し、未保存の内容は後で再試行します（このタブを閉じないでください）。`,
+    /** 古い版のアプリ（版 1 の IndexedDB を開いたまま）が別のタブにあり、保存先の更新が止まっている（Step 2 監査 W-1） */
+    storageBlockedTitle: '記録を保存できません',
+    storageBlockedBody:
+      'ほかのタブで古い版のアプリが開いているため、このブラウザへの保存を始められません。そのタブを閉じると、保存を続けます（それまでの発言は、このタブを閉じなければ失われません）。',
     readOnlyTitle: '閲覧専用のタブです',
+    readOnlyBody:
+      'このアプリは別のタブで開かれています。このタブは閲覧専用です（履歴の閲覧・エクスポートのみ）。別のタブで記録中の会議は、開いた時点の内容です（翻訳中の発言は更新されません）。別のタブを閉じると、このタブで記録・設定ができるようになります。',
     unsupportedTitle: 'このブラウザでは記録できません',
     unsupported:
       '会議の音声を取るには、パソコンの Chrome か Edge が必要です。スマートフォンでは、過去の記録を見ること・書き出すことだけできます。',
     unexpectedTitle: '予期しないエラー',
+    unexpectedBody: (message: string): string => `予期しないエラーが発生しました: ${message}`,
     historyTitle: '履歴の操作に失敗しました',
     settingsTitle: '設定',
     discardedTitle: '保存できなかった発言があります',
+    discardedBody: (title: string, count: number): string =>
+      `「${title}」の保存先が IndexedDB から消えていたため、未保存の発言 ${count} 件を保存できませんでした。この会議を表示中であれば、「書き出し」から取り出せます。`,
   },
 
   /** 履歴パネル（UX 案の画面 6） */
@@ -381,7 +413,9 @@ export const S = {
         `会議の記録は、このブラウザの中に保存されています${n === null ? '' : `（会議 ${n} 件）`}。ブラウザのデータを消すと、記録も消えます。大事な記録は書き出して保管してください。`,
       exportAll: 'すべて書き出す（JSON）',
       deleteAll: 'キーと記録をすべて消す',
-      confirmDeleteAll: 'このブラウザに保存した API キーと、すべての会議の記録を消します。元に戻せません。消しますか？',
+      // 消すのはキーと会議の記録だけ（Step 2 監査 N-3）。用語集・会議の説明などの設定は残ることを書く
+      confirmDeleteAll:
+        'このブラウザに保存した API キーと、すべての会議の記録を消します。元に戻せません。用語集・会議の説明・翻訳や表示の設定は消さずに残します。消しますか？',
       deleteAllLive: '記録中・デモの再生中は消せません',
       exportFailed: (message: string): string => `書き出せませんでした: ${message}`,
       deleteFailed: (message: string): string => `消せませんでした: ${message}`,

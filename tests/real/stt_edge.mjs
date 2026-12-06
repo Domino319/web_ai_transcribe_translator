@@ -218,7 +218,7 @@ const scenarios = {
 await cdp('Page.navigate', { url: APP });
 await waitFor(`document.readyState === 'complete'`, 15000, 'first load');
 await ev(`localStorage.setItem('meeting-translator.settings.v1', ${JSON.stringify(JSON.stringify(SETTINGS))});
-  localStorage.setItem('meeting-translator.skipCaptureGuide.v1', '1'); true`);
+  localStorage.setItem('meeting-translator.skipCaptureGuide.v2', '1'); true`);
 
 const plan = [
   ['emptyCommit', 500],

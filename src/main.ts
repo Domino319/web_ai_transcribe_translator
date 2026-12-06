@@ -119,6 +119,8 @@ function applyStaticText(): void {
   el.sessionTitle.title = S.sessionBar.renameTitle;
   el.sessionTitleInput.setAttribute('aria-label', S.sessionBar.renameLabel);
   el.btnCloseView.textContent = S.sessionBar.closeView;
+  el.audioGroup.setAttribute('aria-label', S.header.audioGroup);
+  el.btnMic.title = S.header.micTitle;
 }
 applyStaticText();
 
@@ -137,19 +139,20 @@ let settings: AppSettings = loadSettings();
  * 主タブかどうかが確定するまでは閲覧専用として扱う。
  */
 let readOnly = true;
-const repo = new IndexedDbSessionRepository();
 const banners = new Banners(el.banners);
+// ほかのタブの古い版のアプリが IndexedDB の更新を止めている間は、赤い帯で知らせる（記録が保存されない問題: §4-C-4。Step 2 監査 W-1）
+const repo = new IndexedDbSessionRepository({
+  onBlocked: (blocked) => {
+    if (blocked) banners.show('storage-blocked', 'error', S.banners.storageBlockedBody, { title: S.banners.storageBlockedTitle });
+    else banners.dismiss('storage-blocked');
+  },
+});
 const controller = new SessionController(repo, (e) => {
   if (!e) {
     banners.dismiss('storage');
     return;
   }
-  banners.show(
-    'storage',
-    'error',
-    `ブラウザ内保存（IndexedDB）に失敗しました: ${e.message}。表示は継続し、未保存の内容は後で再試行します（このタブを閉じないでください）。`,
-    { title: S.banners.storageTitle }
-  );
+  banners.show('storage', 'error', S.banners.storageBody(e.message), { title: S.banners.storageTitle });
 });
 const timeline = new Timeline(el.timeline, el.timelineList, el.newBadge, (following) => {
   el.btnFollow.textContent = following ? '⏸ 追従停止' : '▶ 追従再開';
@@ -201,17 +204,20 @@ function viewSettings(): AppSettings {
   if (!controller.isEphemeral) return settings;
   return { ...demoSettings(settings, demoTarget()), ui: { ...settings.ui, displayMode: demoDisplayMode } };
 }
-const NO_AUDIO_MESSAGE =
-  '共有に音声が含まれていませんでした。ブラウザ版の会議は「タブ」を選んで「タブの音声も共有する」を、デスクトップアプリの会議は「画面全体」を選んで「システムの音声も共有する」をオンにしてください（「ウィンドウ」を選ぶと音声を共有できない場合があります）。';
 
 // ------------------------------------------------------------------ 設定の適用
 
 function setSettings(next: AppSettings): void {
-  settings = next;
   // 設定を保存するのは主タブだけ。閲覧専用のタブでは、このタブの表示にだけ反映する
   if (!readOnly && !saveSettings(next)) {
     banners.show('settings', 'error', S.settings.saveFailed, { title: S.banners.settingsTitle });
   }
+  applySettings(next);
+}
+
+/** 保存せずに、設定を画面に反映する（保存は呼び出し側で済ませたとき） */
+function applySettings(next: AppSettings): void {
+  settings = next;
   applySettingsToUi();
   updateView();
 }
@@ -235,12 +241,7 @@ function applyTabRole(): void {
   applySettingsToUi();
   updateView();
   if (readOnly) {
-    banners.show(
-      'tab',
-      'info',
-      'このアプリは別のタブで開かれています。このタブは閲覧専用です（履歴の閲覧・エクスポートのみ）。別のタブで記録中の会議は、開いた時点の内容です（翻訳中の発言は更新されません）。別のタブを閉じると、このタブで記録・設定ができるようになります。',
-      { title: S.banners.readOnlyTitle }
-    );
+    banners.show('tab', 'info', S.banners.readOnlyBody, { title: S.banners.readOnlyTitle });
   } else {
     banners.dismiss('tab');
   }
@@ -253,7 +254,7 @@ function applySettingsToUi(): void {
   timeline.setFontSize(settings.ui.fontSize);
 
   const audio = settings.audio;
-  el.btnMic.textContent = `マイク: ${audio.micEnabled ? 'ON' : 'OFF'}`;
+  el.btnMic.textContent = S.header.mic(audio.micEnabled);
   el.btnMic.setAttribute('aria-pressed', String(audio.micEnabled));
   el.btnMic.disabled = readOnly;
   recorder?.updateAudioConfig(audio);
@@ -444,13 +445,11 @@ controller.subscribe((e) => {
       timeline.setPartial(e.partial);
       return;
     case 'discarded':
-      // 複数の会議を破棄した場合に先の通知を上書きしないよう、会議ごとに別の帯にする
-      banners.show(
-        `discarded:${e.sessionId}`,
-        'warn',
-        `「${e.title}」の保存先が IndexedDB から消えていたため、未保存の発言 ${e.segmentCount} 件を保存できませんでした。この会議を表示中であれば、「書き出し」から取り出せます。`,
-        { title: S.banners.discardedTitle }
-      );
+      // 複数の会議を破棄した場合に先の通知を上書きしないよう、会議ごとに別の帯にする。
+      // 記録が保存されない問題なので赤（黄色は翻訳だけの問題に限る: §4-C-4。Step 2 監査 W-3）
+      banners.show(`discarded:${e.sessionId}`, 'error', S.banners.discardedBody(e.title, e.segmentCount), {
+        title: S.banners.discardedTitle,
+      });
       return;
     case 'mode':
     case 'usage':
@@ -619,7 +618,7 @@ async function chooseSources(showGuide: boolean): Promise<AcquiredSources | null
       if (!(e instanceof CaptureError)) throw e;
       if (e.kind === 'cancelled') return null;
       if (e.kind === 'no_audio') {
-        error = NO_AUDIO_MESSAGE;
+        error = S.recording.noAudio;
         continue;
       }
       banners.show('rec-capture', 'error', e.message, { title: S.banners.captureTitle });
@@ -668,7 +667,7 @@ async function startRecording(showGuide = false): Promise<void> {
 
     let session: MeetingSession;
     try {
-      session = await controller.startLiveSession(`${formatDateTime(Date.now())} の会議`, settings.targetLanguage);
+      session = await controller.startLiveSession(S.recording.sessionTitle(formatDateTime(Date.now())), settings.targetLanguage);
     } catch (e) {
       releaseSources(sources);
       throw e;
@@ -694,7 +693,7 @@ async function startRecording(showGuide = false): Promise<void> {
           showRecWarning(key, message && (key === 'stt-buffer' || key === 'stt-discarded') ? `「${session.title}」: ${message}` : message),
         onEnded: (reason) => {
           finishRecording(rec);
-          banners.show('rec-ended', 'error', `${reason} ここまでの記録は保存しています。`, {
+          banners.show('rec-ended', 'error', S.banners.recEndedBody(reason), {
             title: S.banners.recEndedTitle,
             action: { label: S.banners.recordAgain, onClick: () => void startRecording() },
           });
@@ -713,7 +712,7 @@ async function startRecording(showGuide = false): Promise<void> {
       const empty = countSegments(controller.session?.blocks ?? []) === 0;
       finishRecording(rec);
       setConnStatus('error', message);
-      banners.show('rec-start', 'error', `文字起こしを開始できませんでした: ${message}`, {
+      banners.show('rec-start', 'error', S.recording.sttStartFailed(message), {
         title: S.banners.recStartTitle,
         action: { label: S.banners.checkKey, onClick: () => settingsModal.open({ section: 'keys' }) },
       });
@@ -724,7 +723,7 @@ async function startRecording(showGuide = false): Promise<void> {
       }
     }
   } catch (e) {
-    banners.show('rec-start', 'error', `記録を開始できませんでした: ${e instanceof Error ? e.message : String(e)}`, { title: S.banners.recStartTitle });
+    banners.show('rec-start', 'error', S.recording.startFailed(e instanceof Error ? e.message : String(e)), { title: S.banners.recStartTitle });
   } finally {
     recordBusy = false;
     updateRecordButtons();
@@ -791,8 +790,9 @@ const settingsModal = initSettingsModal({
   onSave: (next, quality) => {
     if (readOnly) return false;
     saveLastOnMode(quality);
+    // 保存は 1 回だけ（Step 2 監査 N-6）。失敗したら false を返し、設定画面に失敗を出す
     if (!saveSettings(next)) return false;
-    setSettings(next);
+    applySettings(next);
     return true;
   },
   countSessions: () => repo.listSessions().then((l) => l.length, () => null),
@@ -999,7 +999,7 @@ window.addEventListener('beforeunload', (e) => {
 // 文字起こし・保存は止めない。内容はログに出さない（API キー・発言を含みうるため: CLAUDE.md §3-1）
 window.addEventListener('unhandledrejection', (e) => {
   const reason: unknown = e.reason;
-  banners.show('unexpected', 'error', `予期しないエラーが発生しました: ${reason instanceof Error ? reason.message : String(reason)}`, {
+  banners.show('unexpected', 'error', S.banners.unexpectedBody(reason instanceof Error ? reason.message : String(reason)), {
     title: S.banners.unexpectedTitle,
   });
 });

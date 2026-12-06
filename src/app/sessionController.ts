@@ -21,6 +21,7 @@ import {
   settleInterruptedTranslations,
   type SegmentTranslationPatch,
 } from '../storage/sessionBlocks';
+import { S } from '../ui/strings';
 import { newId } from '../utils/format';
 
 export type SessionViewMode = 'empty' | 'live' | 'viewing';
@@ -41,6 +42,11 @@ const USAGE_FLUSH_INTERVAL_MS = 2000;
 /** 保存に失敗したときの自動再試行の間隔（失敗が続くたびに倍にし、上限で止める） */
 const SAVE_RETRY_MIN_MS = 5000;
 const SAVE_RETRY_MAX_MS = 60000;
+/**
+ * 記録の開始で、会議の作成（IndexedDB）を待つ長さ。これを過ぎたら記録を先に始め、作成は保存の順番の中で待つ。
+ * 古い版のタブが IndexedDB の更新を止めていると、作成はそのタブが閉じるまで終わらないため（Step 2 監査 W-1）
+ */
+export const CREATE_WAIT_MS = 2000;
 
 type PendingWrite =
   | { type: 'segment'; segment: UtteranceSegment }
@@ -59,6 +65,8 @@ interface SessionSave {
   usage: SessionUsageMetrics | null;
   /** 履歴から削除された（以降は書き込まない） */
   deleted: boolean;
+  /** 記録の開始で待ちきれなかった、作成中の会議（終わったら storedId にする。作り直さない） */
+  creating: Promise<MeetingSession> | null;
 }
 
 export class SessionController {
@@ -169,6 +177,14 @@ export class SessionController {
   private async saveSession(liveId: string, save: SessionSave): Promise<void> {
     while (!save.deleted) {
       if (save.storedId === null) {
+        const creating = save.creating;
+        if (creating) {
+          // 記録の開始で始めた作成の終わりを待つ（二重に作らない）。失敗したら次の機会に作り直す
+          save.creating = null;
+          // 待っているあいだに変えたタイトルは、書き込みの列（title）に入っているので、作成のあとで書き込まれる
+          save.storedId = (await creating).sessionId;
+          continue;
+        }
         save.storedId = (await this.repo.createSession(save.title, save.targetLanguage)).sessionId;
         continue;
       }
@@ -266,26 +282,48 @@ export class SessionController {
   async startLiveSession(title: string, targetLanguage: string): Promise<MeetingSession> {
     // 以前の会議の未保存データを再試行する（会議の開始は待たせない）
     void this.flush();
-    let session: MeetingSession;
-    let storedId: string | null = null;
+    let created: MeetingSession | null = null;
+    let creating: Promise<MeetingSession> | null = null;
+    const pending = this.repo.createSession(title, targetLanguage);
+    let timer: ReturnType<typeof setTimeout> | null = null;
     try {
-      session = await this.repo.createSession(title, targetLanguage);
-      storedId = session.sessionId;
+      created = await Promise.race([
+        pending,
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), CREATE_WAIT_MS);
+        }),
+      ]);
+      if (!created) {
+        // 作成が終わらない（ほかのタブに止められているなど）。記録は先に始め、作成は保存の順番の中で待つ
+        creating = pending;
+        pending.catch(() => undefined);
+      }
     } catch (e) {
       // IndexedDB が使えない環境でも文字起こし表示は継続させる（作成は次の保存時に再試行する）
       this.reportStorageError(e);
-      const now = Date.now();
-      session = {
-        sessionId: newId('ses'),
-        title,
-        createdAtMs: now,
-        updatedAtMs: now,
-        targetLanguage,
-        blocks: [],
-        usage: createEmptyUsage(),
-      };
+    } finally {
+      if (timer) clearTimeout(timer);
     }
-    this.saves.set(session.sessionId, { title, targetLanguage, storedId, writes: [], usage: null, deleted: false });
+    const now = Date.now();
+    const session: MeetingSession = created ?? {
+      sessionId: newId('ses'),
+      title,
+      createdAtMs: now,
+      updatedAtMs: now,
+      targetLanguage,
+      blocks: [],
+      usage: createEmptyUsage(),
+    };
+    this.saves.set(session.sessionId, {
+      title,
+      targetLanguage,
+      storedId: created ? created.sessionId : null,
+      writes: [],
+      usage: null,
+      deleted: false,
+      creating,
+    });
+    if (creating) void this.save();
     // リポジトリが返したオブジェクトと共有しないよう複製して保持する
     this._session = structuredClone(session);
     this._mode = 'live';
@@ -498,19 +536,49 @@ export class SessionController {
     return true;
   }
 
+  /** 保存する会議を記録中か（デモは保存しないので含めない） */
+  private get recordingLive(): boolean {
+    return this._mode === 'live' && !this.isEphemeral;
+  }
+
   /**
    * 保存したすべての会議を消す（設定の「キーと記録をすべて消す」）。記録中は消さない（例外を投げる）。
    * 消したあとは表示を閉じる。まだ保存できていない書き込みも捨てる。
+   * 途中で失敗したら、消し終わった会議の分だけ書き込みを捨て、残った会議は保存を続けてから例外を投げる（Step 2 監査 N-2）。
    */
   async deleteAllSessions(): Promise<void> {
-    if (this._mode === 'live' && !this.isEphemeral) throw new Error('記録中は消せません');
+    // 例外の文は設定画面に出る（「消せませんでした: …」）
+    if (this.recordingLive) throw new Error(S.settings.data.deleteAllLive);
     return this.serialized(async () => {
+      // 保存の順番を待っているあいだに記録が始まったら、何も消さない（Step 2 監査 N-1）
+      if (this.recordingLive) throw new Error(S.settings.data.deleteAllLive);
       // 実行中の翻訳が削除後に届いても書き込まないよう、削除の前に印を付ける
       for (const save of this.saves.values()) save.deleted = true;
-      const all = await this.repo.listSessions();
-      for (const s of all) await this.repo.deleteSession(s.sessionId);
-      this.saves.clear();
-      this.pendingUsage.clear();
+      const deletedIds = new Set<string>();
+      try {
+        const all = await this.repo.listSessions();
+        for (const s of all) {
+          await this.repo.deleteSession(s.sessionId);
+          deletedIds.add(s.sessionId);
+        }
+      } catch (e) {
+        for (const [liveId, save] of [...this.saves]) {
+          if (save.storedId !== null && deletedIds.has(save.storedId)) {
+            this.saves.delete(liveId);
+            this.pendingUsage.delete(liveId);
+          } else {
+            // まだ消していない会議は、印を戻して保存待ちの書き込みを続ける
+            save.deleted = false;
+          }
+        }
+        if (this.hasUnsavedSession()) void this.save();
+        throw e;
+      }
+      for (const [liveId, save] of [...this.saves]) {
+        if (!save.deleted) continue;
+        this.saves.delete(liveId);
+        this.pendingUsage.delete(liveId);
+      }
       if (this._mode !== 'live') this.close();
     });
   }
