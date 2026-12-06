@@ -58,9 +58,9 @@ export const S = {
         body: [
           `ElevenLabs の API キーを使います。キーの発行は無料で、無料プランでも毎月 約 2.5 時間分のリアルタイム文字起こしが使えます（${AS_OF}。`,
           { text: '料金ページ', href: LINKS.elevenLabsPricing },
-          '）。無料プランは非商用の利用に限られます（',
+          '）。API キーの取得方法は次の画面でご案内します。無料プランは非商用の利用に限られます（',
           { text: '利用規約', href: LINKS.elevenLabsTerms },
-          '）。API キーの取得方法は次の画面でご案内します。',
+          '）。',
         ] satisfies RichText,
       },
       {
