@@ -88,8 +88,21 @@
 - API キーごとに、使える API の範囲（Scope restriction）、クレジットの上限、IP の許可リスト、有効期限（15 分〜30 日、既定は無期限）を設定できる。
 - **権限の名前と、単回利用トークン（`/v1/single-use-token/realtime_scribe`）に必要な権限は、公式ページに書かれていない。**
 - **Free プランでキーを作るのにカードの登録が要るかも、書かれていない。**
-- → Phase 2 で、実際に権限を絞ったキーを作って試す（Speech to Text だけを許可したキーで、トークンの発行が通るか）。結果を api_spec_verified.md に追記し、UX 案の「必要な権限: [確認して記入]」を埋める。
-- 利用者への案内の案: 「このアプリ用に、文字起こしだけを許可したキーを作ると安全です」（確かめたあとで入れる）。
+- **実測（2026-12-06）: 文字起こしだけを許可したキーで、このアプリは動く。**
+  - キーの作成画面（日本語表示）: 「キーを制限」を ON にし、エンドポイントの一覧で **「スピーチtoテキスト」だけを「アクセス」**、ほかはすべて「アクセスなし」にした。名前は `vertalingo-stt-only`。期限は無期限、IP アドレスでの制限は OFF（利用者のブラウザから接続するため、ON にしない）、「漏洩時に自動無効化」は ON（既定）。
+  - `POST /v1/single-use-token/realtime_scribe` → HTTP 200、トークンが返った。
+  - 実音声のテスト（tests/real/stt_edge.mjs の stopMid の 3 シナリオ。キーだけ差し替え）→ ALL PASS。接続・文字起こし・保存まで通った。
+  - 権限のない API は断られる: `GET /v1/user` → 401、`{"detail":{"type":"authentication_error","code":"unauthorized","message":"The API key you used is missing the permission user_read to execute this operation.","status":"missing_permissions"}}`。`GET /v1/voices` → 401。→ 権限の内部名は `user_read` のような形。
+  - キーのクレジットは、キーごとではなく**アカウントの残高（と従量課金の設定）から引かれる**。キーごとに設定できるのは権限と使用量の上限だけ。
+  - 注意: トークン発行の POST は、本文が空でも `Content-Length` が要る（curl で `-d ''` を付けないと 411）。Workers の `fetch` は自動で付けるので、アプリは問題ない。
+- **利用者への案内（UX 案に反映済み）:** 「このアプリ用には、権限を『スピーチtoテキスト』だけにしたキーを作ると安全です」。
+- **クレジットカード:** アカウントの作成でも、API キーの作成でも、クレジットカードの入力は求められない（2026-12-06、ユーザーが確認。公式ページには記載なし）。UX 案の画面 2 に「アカウントの作成と API キーの発行は無料で、クレジットカードの登録も要りません」と書いた。公開の前に、登録の流れが変わっていないか見直す。
+- **キーと「キーの ID」の取り違え（2026-12-06 に実際に起きた）:** キーの一覧に出る ID（64 文字の 16 進数）をキーとして使うと、HTTP 400・`{"detail":{"type":"authentication_error","code":"invalid_api_key","status":"api_key_id_used_as_api_key","message":"API key ID used as API key - only valid API keys can be used. API keys start with 'sk_' and are shown when the key is created or rotated."}}` が返る。本物のキーは `sk_` で始まり、作成時かローテーション時にだけ表示される。→ Phase 2 のキーの設定パネルで、貼られた値が `sk_` で始まらなければ、その場で「キーの ID ではなく、作成時に表示された sk_ で始まるキーを貼ってください」と案内する。Worker でも `api_key_id_used_as_api_key` を見分けて、分かりやすいエラーにする。
+- **実測（2026-12-06）: カードを登録していない Free プランのキーで、このアプリは動く。** ユーザーが新しく作った Free アカウント（カードの登録なし）のキー（`sk_` で始まる 51 文字・権限を絞ったもの）で、トークン発行 → HTTP 200。実音声のテスト（stopMid の 3 シナリオ）→ ALL PASS。使ったのは無料分のクレジットだけ。
+  - このキーには `user_read` の権限がないため、API でプラン名（tier）は読めなかった（`/v1/user/subscription` → 401 `missing_permissions`）。
+  - **ElevenLabs の画面（https://elevenlabs.io/app/subscription）で Free を確認した:** 「現在はFreeプランをご利用中です。」、使用済み 28 / 10,000 クレジット（テストの後）。画面には ElevenCreative / ElevenAgents / ElevenAPI のタブがあり、この表示は ElevenCreative のタブ。
+  - 参考（推測）: FAQ の「10,000 クレジットで約 2.5 時間」なら 1 分 約 67 クレジット。28 クレジットは約 25 秒分で、無音を送らない（VAD）テストの実際の発話時間と矛盾しない。正確な換算は未確認。
+  - 試験用の Free アカウントは、試し終わったら削除する（ユーザーの作業）。
 
 ---
 
@@ -100,7 +113,13 @@
 - Workers の Rate Limiting バインディングは 2025-09 に正式提供（GA）。
 - 設定（wrangler.jsonc）: `"ratelimits": [{ "name": "TOKEN_LIMITER", "namespace_id": "1001", "simple": { "limit": 10, "period": 60 } }]`。`period` は 10 か 60 秒だけ。Wrangler 4.36.0 以上が必要（今は 4.169.1）。
 - 使い方: `const { success } = await env.TOKEN_LIMITER.limit({ key })`。キーごと・Cloudflare の拠点ごとの**おおよその**制限。厳密にしたいなら Durable Objects。
-- **Free プランで使えるか・課金されるかは、どのページにも書かれていない。** → Phase 2 で wrangler.jsonc に入れてデプロイし、実際に動くか確かめる。
+- **Free プランで使えるか・課金されるかは、どのページにも書かれていない。** → 実際に試した（下）。
+- **実測（2026-12-06）: Free プランで動いた。** 試験用の Worker（`rl-probe-tmp`、`limit: 5, period: 60`、key は固定）をデプロイし、続けて 53 回送った。デプロイはエラーなく通った。
+  - 最初の約 31 回はすべて 200。そのあと 429 と 200 が混ざった（約 1/3 が 429）。
+  - **効き方はかなり緩い。** 設定の「1 分 5 回」より何倍も通る。公式の「おおよそ（approximate）」「拠点ごと」のとおりで、連打をきっちり止める道具ではなく、大量の連打を減らす道具と考える。
+  - 試験用の Worker は試したあとに削除した（削除後は 404）。
+  - 料金の請求が出るかは、ダッシュボードの請求画面を後日確認する（利用者の作業）。
+  - → Phase 2 では「1 分 10 回」程度に設定し、IP ごとに使う。厳密さが必要になったら Durable Objects か WAF のルールを検討する。
 - 制限の単位（`key`）の案: 接続元の IP（`CF-Connecting-IP`）。会議 1 回でトークンの発行は 1〜20 回なので、例えば「1 分 10 回」なら普通の利用に影響しない。
 - 限界: 多数の IP からの攻撃は防げない。無料枠（1 日 10 万リクエスト、アカウント全体で共有）を守る最後の手段は、Cloudflare の WAF のレート制限ルール（Free プランでも 1 ルール使えるとされるが、未確認）。Phase 2 で確認する。
 - このアプリのキーは利用者のもので、トークン発行は利用者自身のキーで行う。他人に連打されても利用者のお金は減らない。守る対象は、Workers の無料枠（ほかの利用者が使えなくなること）。

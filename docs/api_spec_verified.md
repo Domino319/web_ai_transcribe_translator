@@ -473,3 +473,84 @@ content-type: application/json
 - https://platform.claude.com/docs/en/build-with-claude/thinking
 - https://platform.claude.com/docs/en/api/messages/create
 - https://platform.claude.com/docs/en/api/errors
+
+---
+
+## 6. Phase 2 の調査（2026-12-06・Role 1: Researcher）
+
+Phase 2 で検討する翻訳方式（ブラウザ内蔵翻訳・OpenAI・Gemini）の一次情報。**まだ実装しない。** 実装する Step の前に、モデル ID と料金は読み直すこと（入れ替わりが速い）。
+
+### 6.0 ブラウザから直接呼べるか（CORS）— 実測（2026-12-06）
+キーを付けずに、ブラウザの事前確認（OPTIONS・Origin: https://vertalingo.com）を curl で再現した。3 社とも許可した。**公式ページには CORS の記載がない**ので、これは実測の結果であり、将来変わりうる。
+
+| 宛先 | 許可されたヘッダー | Allow-Origin |
+|---|---|---|
+| `POST https://api.openai.com/v1/responses` | `authorization, content-type` | `*` |
+| `POST https://generativelanguage.googleapis.com/v1beta/interactions` | `x-goog-api-key, content-type` | 要求元をそのまま返す |
+| `POST https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent` | 同上 | 同上 |
+| `POST https://api.anthropic.com/v1/messages`（比較用） | `x-api-key, anthropic-version, anthropic-dangerous-direct-browser-access, content-type` | `*` |
+
+本番の POST（キー付き）が通るかは、Phase 2 の実装時に利用者のキーで確かめる。
+
+### 6.1 Chrome のブラウザ内蔵翻訳（Translator API / Language Detector API）
+出典: https://developer.chrome.com/docs/ai/translator-api 、 https://developer.chrome.com/docs/ai/language-detection 、 https://developer.chrome.com/docs/ai/get-started （いずれもページ上の更新日は 2025-05-20。本文には Chrome 160 の記述もあり、日付と本文がずれている可能性がある）
+
+- **対応:** Chrome 138 以降、Edge 148 以降（ページの表示）。**パソコンのみ**（「These APIs don't work on mobile devices.」）。Firefox・Safari は非対応。Web Worker では使えない。別オリジンの iframe では `allow="translator"` が必要。
+- **使い方:**
+  - 有無の確認: `if ('Translator' in self)` / `if ('LanguageDetector' in self)`
+  - `await Translator.availability({ sourceLanguage: 'es', targetLanguage: 'fr' })` → `"unavailable" | "downloadable" | "downloading" | "available"`（4 つの値は get-started ページの一般的な説明）
+  - `await Translator.create({ sourceLanguage, targetLanguage, monitor(m) { m.addEventListener('downloadprogress', e => …) } })`。ダウンロードに失敗すると `downloadprogress` が止まり、`ready` の Promise が reject される。
+  - `await translator.translate(text)`、長い文は `translator.translateStreaming(text)`（`for await`）
+  - 言語の判定: `await LanguageDetector.create(...)` → `await detector.detect(text)` → `[{ detectedLanguage, confidence }]`（信頼度の高い順）。**短い句や単語は避ける**よう書かれている。
+  - `destroy()` は両ページとも記載なし。
+- **ユーザー操作が必要:** モデルが `downloadable` / `downloading` のとき、`create()` はユーザーの操作（クリック・キー入力など、`navigator.userActivation.isActive`）の中で呼ぶ必要がある。→ 「翻訳 ON」のボタンを押したときに作る。
+- **言語:** ページの表に 39 の言語コード（ar, bg, bn, cs, da, de, el, en, es, fi, fr, he, hi, hr, hu, id, it, ja, kn, ko, lt, mr, nl, no, pl, pt, ro, ru, sk, sl, sv, ta, te, th, tr, uk, vi, zh, zh-Hant）。「Chrome の実装に固有で、変わりうる」。対応する組み合わせを取得する関数はまだない。言語の組み合わせごとのダウンロード状況は、プライバシーのため、そのサイトで一度作るまで常に `downloadable` と返る。
+- **制限:** 「Translations are processed sequentially.」（順番に処理）。長い文は後ろを待たせるので、分けて送る。入力の長さの上限は書かれていない。
+- **プライバシー:** 言語の判定は「client-side」と明記。翻訳は、メッセージが端末を出る前に訳す例があるが、「端末の外に送らない」とは明記されていない。
+- **アプリへの影響（案）:**
+  - 用語集・会議の説明（コンテキスト）を渡す仕組みがない。翻訳の質は LLM より下がる前提で、「無料・キー不要」の選択肢として位置づける。
+  - Scribe の言語検出（`language_code`）を `sourceLanguage` に使える。言語ごとに Translator を作り、使い回す。
+  - 対応しない環境（スマートフォン・Safari など）では選べないようにする（CLAUDE.md の下書きどおり）。
+
+### 6.2 OpenAI（翻訳用）
+出典: https://github.com/openai/openai-node （README）、 https://developers.openai.com/api/docs/models 、 https://developers.openai.com/api/docs/pricing 、 https://developers.openai.com/api/docs/guides/migrate-to-responses 、 https://developers.openai.com/api/reference/resources/responses/methods/create 、 https://developers.openai.com/api/docs/guides/prompt-caching 、 https://developers.openai.com/api/docs/guides/error-codes （platform.openai.com/docs は developers.openai.com に転送される。ページに更新日の表示なし）
+
+- **ブラウザから使うこと:** 公式 SDK はブラウザでは既定で無効（「disabled by default to avoid exposing your secret API credentials」）。`dangerouslyAllowBrowser: true` で有効になる。利用者が自分のキーを入れる使い方（BYOK）についての公式の記述は見つからなかった。→ SDK は使わず `fetch` で呼べば足りる（CORS は 6.0 で確認済み）。
+- **モデルと料金（100 万トークンあたり、標準・短いコンテキスト）:**
+
+| 用途 | モデル ID | 入力 | 出力 | キャッシュ済み入力 |
+|---|---|---|---|---|
+| 速い・安い（仮訳向き） | `gpt-6-luna` | $0.10 | $0.50 | $0.01 |
+| 中間 | `gpt-6.1-terra` | $1.00 | $5.00 | $0.05 |
+| バランス | `gpt-6.2-sol` | $2.00 | $10.00 | $0.10 |
+| 最高品質（仕上げ向き） | `gpt-6.2-astra` | $8.00 | $40.00 | $0.40 |
+
+- **呼び方:** `POST https://api.openai.com/v1/responses`、`Authorization: Bearer <key>`、本文 `{ "model": "...", "instructions": "<システムの指示>", "input": "<本文>" }`。出力は `output` 配列の中の `type: "output_text"` の `text`（SDK では `output_text`）。Chat Completions も引き続き使えるが、新規は Responses を推奨。必須の項目の一覧は確認できなかった。
+- **Prompt Caching:** 既定で有効（「enabled by default for supported OpenAI models」）。最小は 1,024 トークン（GPT-5.6 以降）。GPT-5.6 以降は `prompt_cache_key` 不要。保持は `prompt_cache_options.ttl`（`"30m"` 既定 / `"12h"`）。割引は最大 95%。ヒット数は `usage.input_tokens_details.cached_tokens`。
+- **エラー（429）:** `credit_balance_exhausted`（前払い残高なし）、レート制限、`slow_down`、各種の支出上限（`organization_spend_limit_exceeded` など）。`error.type` が `insufficient_quota` になることもある。「請求・上限のエラーは、再試行しても直らない」。`Retry-After` があれば従う。503 は `server_is_overloaded`。
+
+### 6.3 Gemini（翻訳用）
+出典: https://aistudio.google.com/api-reference 、 https://aistudio.google.com/docs/models 、 https://aistudio.google.com/docs/pricing 、 https://aistudio.google.com/docs/caching 、 https://aistudio.google.com/docs/troubleshooting 、 https://aistudio.google.com/docs/api-key 、 https://aistudio.google.com/docs/api-errors （ai.google.dev は aistudio.google.com に転送される。ページに更新日の表示なし）
+
+- ⚠️ **公式はブラウザにキーを置くことを勧めていない:** 「Never expose keys client-side in production … run a backend proxy server to make the actual API calls.」。これは開発者がキーをアプリに埋め込む場合の注意だが、利用者のキーを利用者のブラウザで使う（BYOK）場合についての記述はない。採用するなら、この点を利用者に説明する。中継（Workers）を通すと Zero-Knowledge の不変条件に反するので、通さない。
+- ⚠️ **キーの種類:** 「Starting May 28, 2026, all new API keys created in Google AI Studio are automatically created as auth keys.」「The Gemini API rejects requests from unrestricted standard keys.」→ ブラウザから auth key で呼べるか、制限（Web サイトの指定など）が必要かは、**実際のキーで試すまで分からない。**
+- **呼び方:** 新規は Interactions API（`POST /v1beta/interactions`、本文は `model`・`input`・`system_instruction`）を推奨。従来の `/v1beta/models/{model}:generateContent`（ストリームは `:streamGenerateContent`）も引き続き使える。キーは `x-goog-api-key` ヘッダー。generateContent の本文の形は、読んだページには書かれていなかった。
+- **モデルと料金（100 万トークンあたり、標準）:**
+
+| 用途 | モデル ID | 入力 | 出力 | 無料枠 |
+|---|---|---|---|---|
+| 速い・安い | `gemini-3.5-flash-lite`（Stable） | $0.30 | $2.50 | あり |
+| Flash | `gemini-3.8-flash`（Stable） | $0.75（2027-01-01 から $1.50） | $3.75（同 $7.50） | あり |
+| 中間 | `gemini-4-hydrogen` | $1.50 | $7.50 | あり |
+| 最高品質 | `gemini-4-carbon` | $4.00 | $20.00 | なし |
+
+- ⚠️ **無料枠のデータは製品の改善に使われる:** 無料枠は「Content used to improve our products」、有料は「not used」。→ 会議の内容を送るので、無料枠で使う利用者にはこの点を表示する必要がある。
+- **キャッシュ:** Gemini 2.5 以降は暗黙のキャッシュが既定で有効。最小 4,096 トークン（Gemini 3・4）。保証はない。割引は Gemini 4 で 95%、Gemini 3 で最大 90%。
+- **エラー（Interactions API）:** `{ "error": { "code": "...", "message": "..." } }`。`rate_limit_exceeded`（429）、`quota_exceeded`（429・1 日の上限）、`authentication`（401・キーが無い／無効／期限切れ）、`permission_denied`（403）。429・503 は指数的に待って再試行、400・402・403 は再試行しない。
+
+### 6.4 Phase 2 の設計への示唆（Researcher の所見）
+1. **3 社とも、ブラウザからの直接呼び出しは技術的には可能**（CORS 実測）。Zero-Knowledge（中継しない）のまま実装できる。
+2. **翻訳の契約（contracts.ts）は、方式ごとの違いを吸収する形にする:** 用語集・コンテキストを渡せない方式（ブラウザ内蔵）、キャッシュの最小トークン数の違い（Anthropic・OpenAI 1,024／Gemini 4,096）、エラーの分類（再試行するもの／しないもの）。
+3. **2 段階翻訳（仮訳 → 仕上げ）は、方式ごとに組み合わせを決める:** OpenAI なら `gpt-6-luna` → `gpt-6.2-astra`、Gemini なら `gemini-3.5-flash-lite` → `gemini-4-carbon` など。料金表示の単価も方式ごとに持つ。
+4. **Gemini は 2 つの注意を利用者に示す:** ブラウザでキーを使うことへの公式の注意と、無料枠ではデータが改善に使われること。
+5. **実際のキーで確かめること:** OpenAI・Gemini のキー付きの POST が通るか。Gemini の auth key がブラウザから使えるか。
