@@ -5,6 +5,9 @@
  * - `sessions`  : MeetingSession 全体（keyPath: sessionId）
  * - `summaries` : MeetingSessionSummary（一覧表示用の軽量レコード、keyPath: sessionId）
  * 両ストアは常に同一トランザクションで更新し、整合性を保つ。
+ *
+ * 版 2（Phase 2 / Step 2）: summaries に履歴パネルの表示用の項目（時間・話者数・言語・翻訳の有無）を足した。
+ * 版 1 から開いたときは、sessions から summaries をすべて作り直す。
  */
 import type {
   MeetingSession,
@@ -18,12 +21,12 @@ import { newId } from '../utils/format';
 import {
   appendSegmentToBlocks,
   applyTranslationPatch,
-  countSegments,
+  summarizeSession as toSummary,
   type SegmentTranslationPatch,
 } from './sessionBlocks';
 
 const DB_NAME = 'meeting-translator';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_SESSIONS = 'sessions';
 const STORE_SUMMARIES = 'summaries';
 
@@ -36,17 +39,6 @@ export function createEmptyUsage(): SessionUsageMetrics {
     opusCacheReadTokens: 0,
     opusOutputTokens: 0,
     estimatedCostUsd: 0,
-  };
-}
-
-function toSummary(session: MeetingSession): MeetingSessionSummary {
-  return {
-    sessionId: session.sessionId,
-    title: session.title,
-    createdAtMs: session.createdAtMs,
-    updatedAtMs: session.updatedAtMs,
-    segmentCount: countSegments(session.blocks),
-    estimatedCostUsd: session.usage.estimatedCostUsd,
   };
 }
 
@@ -72,16 +64,36 @@ export class IndexedDbSessionRepository implements SessionRepository {
     if (!this.dbPromise) {
       this.dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
         const req = indexedDB.open(DB_NAME, DB_VERSION);
-        req.onupgradeneeded = () => {
+        req.onupgradeneeded = (e) => {
           const db = req.result;
+          const tx = req.transaction;
           if (!db.objectStoreNames.contains(STORE_SESSIONS)) {
             db.createObjectStore(STORE_SESSIONS, { keyPath: 'sessionId' });
           }
           if (!db.objectStoreNames.contains(STORE_SUMMARIES)) {
             db.createObjectStore(STORE_SUMMARIES, { keyPath: 'sessionId' });
           }
+          // 版 1 の summaries には履歴パネルの項目がないため、会議の記録から作り直す（同じ更新のトランザクションの中で行う）
+          if (e.oldVersion >= 1 && e.oldVersion < 2 && tx) {
+            const summaries = tx.objectStore(STORE_SUMMARIES);
+            const cursorReq = tx.objectStore(STORE_SESSIONS).openCursor();
+            cursorReq.onsuccess = () => {
+              const cursor = cursorReq.result;
+              if (!cursor) return;
+              summaries.put(toSummary(cursor.value as MeetingSession));
+              cursor.continue();
+            };
+          }
         };
-        req.onsuccess = () => resolve(req.result);
+        req.onsuccess = () => {
+          const db = req.result;
+          // 新しい版のページが開かれたら接続を閉じ、その更新を止めない（次の呼び出しで開き直す）
+          db.onversionchange = () => {
+            db.close();
+            this.dbPromise = null;
+          };
+          resolve(db);
+        };
         req.onerror = () => reject(req.error ?? new Error('IndexedDB open failed'));
       });
       // 失敗時は次回呼び出しで再試行できるようにする
@@ -210,6 +222,12 @@ export class IndexedDbSessionRepository implements SessionRepository {
       tx.objectStore(STORE_SUMMARIES).getAll() as IDBRequest<MeetingSessionSummary[]>
     );
     return all.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  }
+
+  async updateTitle(sessionId: string, title: string): Promise<void> {
+    await this.mutateSession(sessionId, (session) => {
+      session.title = title;
+    });
   }
 
   async deleteSession(sessionId: string): Promise<void> {

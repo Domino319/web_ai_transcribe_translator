@@ -1,0 +1,231 @@
+/**
+ * Phase 2 / Step 2: いつもの画面の作り直しの模擬テスト（DOM を使わない部分）
+ * - 履歴パネルの一覧の項目（summarizeSession）と、日付・時間・言語の表示（historyFormat）
+ * - タイトルの変更（SessionController.renameShown）: 記録中・記録後・履歴から開いた会議・デモ・失敗
+ * - キーと記録をすべて消す（SessionController.deleteAllSessions）と、すべて書き出す（toAllSessionsExportJson）
+ */
+import type { MeetingSession, MeetingSessionSummary, SessionRepository, SessionUsageMetrics, SpeakerTurnBlock, UtteranceSegment } from '../src/types/contracts';
+import { SessionController } from '../src/app/sessionController';
+import { toAllSessionsExportJson } from '../src/storage/exporters';
+import { appendSegmentToBlocks, applyTranslationPatch, summarizeSession } from '../src/storage/sessionBlocks';
+import { historyGroup, historyMeta, historyTime, historyWhen, languageName, normalizeForSearch } from '../src/ui/historyFormat';
+import { S } from '../src/ui/strings';
+
+let failed = 0;
+function check(name: string, ok: boolean, detail = ''): void {
+  if (!ok) failed++;
+  console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? `  (${detail})` : ''}`);
+}
+const tick = (ms = 0): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+const emptyUsage = (): SessionUsageMetrics => ({
+  sttAudioSeconds: 0,
+  haikuInputTokens: 0,
+  haikuOutputTokens: 0,
+  opusInputTokens: 0,
+  opusCacheReadTokens: 0,
+  opusOutputTokens: 0,
+  estimatedCostUsd: 0,
+});
+
+const seg = (id: string, speakerId: string, lang: string, text: string, atMs: number, extra: Partial<UtteranceSegment> = {}): UtteranceSegment => ({
+  segmentId: id,
+  timestampMs: atMs,
+  speakerId,
+  detectedLanguage: lang,
+  originalText: text,
+  translationStatus: 'off',
+  ...extra,
+});
+
+function sessionWith(id: string, createdAtMs: number, segments: UtteranceSegment[]): MeetingSession {
+  const blocks: SpeakerTurnBlock[] = [];
+  for (const s of segments) appendSegmentToBlocks(blocks, id, s);
+  return { sessionId: id, title: `会議 ${id}`, createdAtMs, updatedAtMs: createdAtMs, targetLanguage: 'ja', blocks, usage: { ...emptyUsage(), estimatedCostUsd: 0.12 } };
+}
+
+// ---------------------------------------------------------------- 一覧の項目（contracts.ts の MeetingSessionSummary に足した項目）
+const T0 = new Date(2026, 11, 7, 14, 2, 0).getTime();
+const meeting = sessionWith('ses_a', T0, [
+  seg('1', 'speaker_0', 'en', 'Hello', T0 + 5_000, { draftTranslation: 'こんにちは', translationStatus: 'draft_ready' }),
+  seg('2', 'speaker_1', 'ja', 'はい', T0 + 60_000),
+  seg('3', 'speaker_0', 'en', 'Next topic', T0 + 120_000),
+  seg('4', 'speaker_2', 'de', 'Ja', T0 + 48 * 60_000),
+  seg('5', 'speaker_2', 'unknown', '…', T0 + 30_000),
+]);
+const sum = summarizeSession(meeting);
+check('一覧: 記録の長さは開始から最後の発言まで', sum.durationMs === 48 * 60_000, String(sum.durationMs));
+check('一覧: 話者の数', sum.speakerCount === 3, String(sum.speakerCount));
+check('一覧: 言語は多い順・unknown を含めない', JSON.stringify(sum.languages) === JSON.stringify(['en', 'ja', 'de']), JSON.stringify(sum.languages));
+check('一覧: 訳文のある発言があれば翻訳あり', sum.hasTranslation);
+check('一覧: 件数・費用・タイトルはこれまでどおり', sum.segmentCount === 5 && sum.estimatedCostUsd === 0.12 && sum.title === '会議 ses_a');
+const plain = summarizeSession(sessionWith('ses_b', T0, [seg('1', 'speaker_0', 'ja', 'はい', T0 + 1000, { draftTranslation: '  ' })]));
+check('一覧: 訳文が空白だけなら翻訳なし', !plain.hasTranslation);
+const none = summarizeSession(sessionWith('ses_c', T0, []));
+check('一覧: 発言がなければ長さ 0・話者 0・言語なし', none.durationMs === 0 && none.speakerCount === 0 && none.languages.length === 0 && !none.hasTranslation);
+
+// ---------------------------------------------------------------- 日付のまとまり・時刻・言語の名前
+const NOW = new Date(2026, 11, 7, 18, 0, 0).getTime();
+check('まとまり: 今日', historyGroup(new Date(2026, 11, 7, 0, 5).getTime(), NOW) === S.history.groups.today);
+check('まとまり: 昨日〜6 日前は「この 7 日」', historyGroup(new Date(2026, 11, 6, 23, 0).getTime(), NOW) === S.history.groups.week && historyGroup(new Date(2026, 11, 1, 0, 0).getTime(), NOW) === S.history.groups.week);
+check('まとまり: 7 日前より前は年月', historyGroup(new Date(2026, 10, 30, 12, 0).getTime(), NOW) === '2026 年 11 月', historyGroup(new Date(2026, 10, 30, 12, 0).getTime(), NOW));
+check('時刻: 今日は時刻だけ', historyTime(T0, NOW) === '14:02', historyTime(T0, NOW));
+check('時刻: 今年は月日つき', historyTime(new Date(2026, 11, 4, 9, 5).getTime(), NOW) === '12/04 09:05');
+check('時刻: 去年より前は年つき', historyTime(new Date(2025, 0, 2, 9, 5).getTime(), NOW) === '2025/1/02 09:05', historyTime(new Date(2025, 0, 2, 9, 5).getTime(), NOW));
+check('言語の名前はその言語で', languageName('en') === 'English' && languageName('de') === 'Deutsch' && languageName('ja') === '日本語', `${languageName('en')} ${languageName('de')} ${languageName('ja')}`);
+check('言語の名前: 分からないコードはそのまま', languageName('zz-invalid-') === 'zz-invalid-');
+check('一覧の 1 行目: 時刻 · 分', historyWhen(sum, NOW) === '14:02 · 48 分', historyWhen(sum, NOW));
+check('一覧の 1 行目: 1 分未満', historyWhen({ ...sum, durationMs: 20_000 }, NOW) === '14:02 · 1 分未満');
+check('一覧の 2 行目: 話者・言語・翻訳の有無', historyMeta(sum) === '話者 3 人 · English / 日本語 / Deutsch · 翻訳あり', historyMeta(sum));
+check('一覧の 2 行目: 翻訳なし', historyMeta(plain) === '話者 1 人 · 日本語 · 文字起こしのみ', historyMeta(plain));
+check('一覧の 2 行目: 発言なし', historyMeta(none) === S.history.noSegments);
+check('探す: 全角・半角と大文字・小文字を区別しない', normalizeForSearch('ＡＰＩ Key').includes(normalizeForSearch('api key')));
+
+// ---------------------------------------------------------------- すべて書き出す
+const all = toAllSessionsExportJson([sessionWith('old', T0 - 1000, []), sessionWith('new', T0, [])]);
+check('すべて書き出す: 形式と新しい順', all.schemaVersion === '1.0' && all.sessions.map((s) => s.sessionId).join(',') === 'new,old' && typeof all.exportedAtIso === 'string');
+
+// ---------------------------------------------------------------- メモリ上のリポジトリ（IndexedDB と同じ契約）
+class MemoryRepo implements SessionRepository {
+  readonly sessions = new Map<string, MeetingSession>();
+  readonly calls: string[] = [];
+  failUpdateTitle = false;
+  private n = 0;
+  async createSession(title: string, targetLanguage: string): Promise<MeetingSession> {
+    this.calls.push('createSession');
+    const now = Date.now();
+    const s: MeetingSession = { sessionId: `ses_${++this.n}`, title, createdAtMs: now, updatedAtMs: now, targetLanguage, blocks: [], usage: emptyUsage() };
+    this.sessions.set(s.sessionId, structuredClone(s));
+    return s;
+  }
+  async appendCommittedSegment(sessionId: string, segment: UtteranceSegment): Promise<SpeakerTurnBlock> {
+    const s = this.need(sessionId);
+    return structuredClone(appendSegmentToBlocks(s.blocks, sessionId, structuredClone(segment)));
+  }
+  async updateSegmentTranslation(sessionId: string, segmentId: string, patch: Parameters<SessionRepository['updateSegmentTranslation']>[2]): Promise<void> {
+    applyTranslationPatch(this.need(sessionId).blocks, segmentId, patch);
+  }
+  async updateUsage(sessionId: string, usage: SessionUsageMetrics): Promise<void> {
+    this.need(sessionId).usage = { ...usage };
+  }
+  async getSession(sessionId: string): Promise<MeetingSession | null> {
+    const s = this.sessions.get(sessionId);
+    return s ? structuredClone(s) : null;
+  }
+  async listSessions(): Promise<MeetingSessionSummary[]> {
+    return [...this.sessions.values()].map(summarizeSession);
+  }
+  async deleteSession(sessionId: string): Promise<void> {
+    this.calls.push(`delete:${sessionId}`);
+    this.sessions.delete(sessionId);
+  }
+  async updateTitle(sessionId: string, title: string): Promise<void> {
+    this.calls.push(`title:${sessionId}:${title}`);
+    if (this.failUpdateTitle) throw new Error('模擬: 書き込みに失敗');
+    this.need(sessionId).title = title;
+  }
+  private need(sessionId: string): MeetingSession {
+    const s = this.sessions.get(sessionId);
+    if (!s) throw new Error(`Session not found: ${sessionId}`);
+    return s;
+  }
+}
+
+// ---------------------------------------------------------------- タイトルの変更
+{
+  const repo = new MemoryRepo();
+  const c = new SessionController(repo, () => undefined);
+  const titles: string[] = [];
+  c.subscribe((e) => {
+    if (e.type === 'title') titles.push(e.title);
+  });
+
+  // 記録中の会議
+  const live = await c.startLiveSession('2026-12-07 14:02 の会議', 'ja');
+  c.commitSegment(seg('1', 'speaker_0', 'en', 'Hello', Date.now()));
+  check('記録中: 変えられる', (await c.renameShown('  リリース計画の定例  ')) === true);
+  check('記録中: 前後の空白を除いて、すぐ表示に出す', c.session?.title === 'リリース計画の定例' && titles.at(-1) === 'リリース計画の定例');
+  await c.flush();
+  check('記録中: IndexedDB にも保存する（ほかの書き込みと同じ順番で）', repo.sessions.get(live.sessionId)?.title === 'リリース計画の定例', repo.calls.join(' '));
+  check('記録中: 発言も保存されたまま', repo.sessions.get(live.sessionId)?.blocks.length === 1);
+  check('空のタイトル・同じタイトルは変えない', (await c.renameShown('   ')) === false && (await c.renameShown('リリース計画の定例')) === false);
+
+  // 記録を止めたあと（閲覧）
+  c.endLiveSession();
+  check('記録後: 変えられる', (await c.renameShown('定例（12/7）')) === true && c.session?.title === '定例（12/7）');
+  await c.flush();
+  check('記録後: IndexedDB に保存する', repo.sessions.get(live.sessionId)?.title === '定例（12/7）');
+
+  // 保存に失敗しても、このページで記録した会議は表示を変え、あとで保存し直す
+  repo.failUpdateTitle = true;
+  let storageError: Error | null = null;
+  const c2repo = repo;
+  const c2 = new SessionController(c2repo, (e) => (storageError = e));
+  const live2 = await c2.startLiveSession('会議 2', 'ja');
+  check('保存に失敗しても、記録中の会議のタイトルは変わる', (await c2.renameShown('会議 2（改）')) === true && c2.session?.title === '会議 2（改）');
+  await c2.flush();
+  check('保存の失敗は知らせる', storageError !== null);
+  repo.failUpdateTitle = false;
+  await c2.flush();
+  check('あとで保存し直す', repo.sessions.get(live2.sessionId)?.title === '会議 2（改）');
+
+  // 履歴から開いた会議（このページで記録していない）
+  const other = sessionWith('ses_other', Date.now() - 86_400_000, [seg('9', 'speaker_0', 'ja', 'こんにちは', Date.now() - 86_000_000)]);
+  repo.sessions.set(other.sessionId, structuredClone(other));
+  const c3 = new SessionController(repo, () => undefined);
+  await c3.openSession(other.sessionId);
+  check('履歴から開いた会議: 変えると IndexedDB に書いてから表示を変える', (await c3.renameShown('昨日の会議')) === true && repo.sessions.get(other.sessionId)?.title === '昨日の会議' && c3.session?.title === '昨日の会議');
+  repo.failUpdateTitle = true;
+  let threw = false;
+  try {
+    await c3.renameShown('失敗する名前');
+  } catch {
+    threw = true;
+  }
+  repo.failUpdateTitle = false;
+  check('履歴から開いた会議: 書き込みに失敗したら例外・表示は変えない', threw && c3.session?.title === '昨日の会議');
+  check('履歴から開いた会議: 発言・日時は変えない', repo.sessions.get(other.sessionId)?.blocks.length === 1 && repo.sessions.get(other.sessionId)?.createdAtMs === other.createdAtMs);
+
+  // デモ（保存しない会議）
+  const before = repo.calls.length;
+  const c4 = new SessionController(repo, () => undefined);
+  c4.startEphemeralSession(S.demo.sessionTitle, 'ja');
+  check('デモ: タイトルは変えない・保存しない', (await c4.renameShown('別の名前')) === false && c4.session?.title === S.demo.sessionTitle && repo.calls.length === before);
+}
+
+// ---------------------------------------------------------------- キーと記録をすべて消す（記録のほう）
+{
+  const repo = new MemoryRepo();
+  const c = new SessionController(repo, () => undefined);
+  const a = await c.startLiveSession('A', 'ja');
+  c.commitSegment(seg('1', 'speaker_0', 'en', 'Hello', Date.now()));
+  let threwLive = false;
+  try {
+    await c.deleteAllSessions();
+  } catch {
+    threwLive = true;
+  }
+  check('すべて消す: 記録中は消さない', threwLive && repo.sessions.size === 1);
+  c.endLiveSession();
+  await c.flush();
+  await c.startLiveSession('B', 'ja');
+  c.endLiveSession();
+  // 翻訳が消したあとに届いても書き込まない
+  c.patchTranslation(a.sessionId, '1', { draftTranslation: '遅れて届いた訳', translationStatus: 'draft_ready' });
+  await c.deleteAllSessions();
+  await tick(10);
+  await c.flush();
+  check('すべて消す: 保存した会議がなくなる', repo.sessions.size === 0, String(repo.sessions.size));
+  check('すべて消す: 表示を閉じる', c.mode === 'empty' && c.session === null);
+  check('すべて消す: 未保存の書き込みも捨てる（作り直さない）', !c.hasPendingWrites() && repo.sessions.size === 0);
+  c.patchTranslation(a.sessionId, '1', { refinedTranslation: 'さらに遅れて届いた訳', translationStatus: 'refined' });
+  await c.flush();
+  check('すべて消す: 消したあとに届いた翻訳で会議を作り直さない', repo.sessions.size === 0);
+}
+
+if (failed) {
+  console.log(`\n${failed} FAILED`);
+  process.exitCode = 1;
+} else {
+  console.log('\nALL PASS');
+}

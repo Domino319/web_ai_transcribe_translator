@@ -59,6 +59,9 @@ const repo: SessionRepository = {
   deleteSession: async () => {
     calls.push('deleteSession');
   },
+  updateTitle: async () => {
+    calls.push('updateTitle');
+  },
 };
 
 const segment = (id: string, speakerId: string, text: string): UtteranceSegment => ({

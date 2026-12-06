@@ -120,7 +120,6 @@ html, body {
 .hdr-right { margin-left: auto; }
 .hdr-label { color: var(--muted); margin-right: 2px; }
 .seg-group .seg-btn { border-radius: 0; margin-left: -1px; }
-.seg-group .seg-btn:nth-child(2) { border-radius: 4px 0 0 4px; margin-left: 0; }
 .seg-group .seg-btn:last-child { border-radius: 0 4px 4px 0; }
 
 .conn-status { font-weight: 600; min-width: 7.5em; color: var(--muted); }
@@ -404,16 +403,9 @@ html, body {
 .meter.no-track { background: var(--error-bg); }
 .vad-lamp { width: 10px; height: 10px; border-radius: 50%; background: var(--surface-2); border: 1px solid var(--border); }
 .vad-lamp.on { background: var(--live); border-color: var(--live); }
-.vad-range { width: 72px; }
 .num-input { width: 7em; font: inherit; padding: 3px 6px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--text); }
 
 .capture-error { margin: 0 0 10px; padding: 6px 8px; border: 1px solid var(--error-border); border-radius: 4px; background: var(--error-bg); color: var(--error-text); }
-.capture-error[hidden], .capture-mac-note[hidden] { display: none; }
-.capture-option { border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; margin-bottom: 8px; }
-.capture-option h3 { margin: 2px 0 4px; font-size: 13px; }
-.capture-option ol, .capture-option ul { margin: 0 0 4px; padding-left: 1.4em; font-size: 12px; }
-.capture-cautions { color: var(--muted); }
-.capture-mac-note { color: var(--error-text); }
 
 /* ---------------------------------------------------------------- Phase 2 / Step 1: ようこそ画面・キーの設定パネル・デモ */
 
@@ -507,3 +499,208 @@ a { color: var(--accent); }
 .key-status-error { color: var(--error-text); }
 .key-status-info { color: var(--muted); }
 .key-panel .hint { font-size: 12px; margin: 0; line-height: 1.6; }
+
+/* ---------------------------------------------------------------- Phase 2 / Step 2: いつもの画面（UX 案の画面 3〜8・11） */
+
+/* ヘッダー */
+.rec-elapsed { font-variant-numeric: tabular-nums; color: var(--live); font-weight: 600; }
+.btn-link {
+  font: inherit;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.btn-link:disabled { opacity: 0.4; cursor: not-allowed; }
+.btn-big { font-size: 15px; padding: 8px 18px; }
+.menu-wrap { position: relative; }
+.menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 20;
+  min-width: 13em;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+}
+.menu-item {
+  font: inherit;
+  text-align: left;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  color: var(--text);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.menu-item:hover:not(:disabled) { background: var(--surface-2); }
+.menu-item:disabled { opacity: 0.4; cursor: not-allowed; }
+.menu-label { color: var(--muted); font-size: 12px; padding: 2px 4px; }
+.menu-seg { display: flex; padding: 2px 4px 4px; }
+.menu-seg .seg-btn:first-child { border-radius: 4px 0 0 4px; margin-left: 0; }
+.menu-seg .seg-btn:nth-child(2) { border-radius: 0; margin-left: -1px; }
+.seg-group .seg-btn:first-child { border-radius: 4px 0 0 4px; margin-left: 0; }
+
+/* 記録できない端末（スマートフォンなど）: 記録の操作を出さない（UX 案の画面 11） */
+.cannot-record .btn-rec,
+.cannot-record .hdr-rec-only { display: none; }
+
+/* 困ったときの帯（黄: 翻訳、赤: 文字起こし・音声、灰: お知らせ） */
+.banner { flex-wrap: wrap; }
+.banner.banner-info { background: var(--surface-2); border-color: var(--border); }
+.banner-collapsed { display: none; }
+.banner-body { flex: 1; min-width: 12em; }
+.banner-title { margin-right: 8px; }
+.banner.banner-error .banner-title { color: var(--error-text); }
+.banner-action { font-weight: 600; }
+
+/* 会議の情報の行 */
+.session-badge { font-size: 11px; font-weight: 700; color: var(--muted); }
+.session-badge.live { color: var(--live); }
+.session-badge:empty { display: none; }
+button.session-title {
+  font: inherit;
+  font-weight: 600;
+  color: var(--text);
+  padding: 1px 4px;
+  margin: 0 -4px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: none;
+  cursor: text;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+button.session-title:hover:not(:disabled) { border-color: var(--border); background: var(--surface); }
+button.session-title:disabled { cursor: default; opacity: 1; }
+.session-title-input {
+  font: inherit;
+  font-weight: 600;
+  min-width: 16em;
+  padding: 1px 4px;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+/* 記録の前（UX 案の画面 3） */
+.ready { flex: 1; overflow-y: auto; padding: 32px 16px; }
+.ready-inner { max-width: 640px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+.ready-title { margin: 0; font-size: 22px; }
+.ready-lead { margin: 0 0 10px; font-size: 14px; line-height: 1.7; }
+.ready-cta { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; }
+.ready-cannot h2 { margin: 0 0 6px; font-size: 15px; }
+.ready-tips { padding: 12px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.ready-tips h2 { margin: 0 0 6px; font-size: 13px; }
+.ready-tips ul { margin: 0; padding-left: 1.3em; line-height: 1.7; }
+.ready-more { display: flex; gap: 8px; flex-wrap: wrap; }
+.ready-note { margin: 0; color: var(--muted); line-height: 1.6; }
+
+/* 設定（UX 案の画面 5） */
+.settings-dialog { width: min(860px, calc(100vw - 24px)); }
+.settings-panel { display: flex; flex-direction: column; max-height: calc(100dvh - 34px); }
+.set-layout { display: grid; grid-template-columns: 1fr; gap: 12px; min-height: 0; flex: 1; }
+.set-nav { display: none; }
+.set-content { overflow-y: auto; min-height: 0; max-height: calc(100dvh - 200px); padding-right: 4px; }
+.set-section { padding: 10px 0 12px; border-bottom: 1px solid var(--border); scroll-margin-top: 4px; }
+.set-section:last-child { border-bottom: none; }
+.set-section h3 { margin: 0 0 8px; font-size: 14px; }
+.set-key { margin-bottom: 10px; }
+.set-key-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; margin-bottom: 4px; }
+.key-state { font-size: 12px; }
+.key-state-ok { color: var(--spk-2); }
+.key-state-error { color: var(--error-text); }
+.key-state-info, .key-state-muted { color: var(--muted); }
+.set-key .key-status { margin: 4px 0 0; min-height: 0; }
+.set-key .key-status:empty { display: none; }
+.set-grid { display: grid; grid-template-columns: 1fr; gap: 0 16px; }
+.set-details summary { cursor: pointer; margin: 4px 0; }
+.set-data-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+#settings-save-status:empty { display: none; }
+@media (min-width: 768px) {
+  .set-layout { grid-template-columns: 10em 1fr; }
+  .set-nav { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding-top: 12px; }
+  .set-nav-link { text-decoration: none; color: var(--text); }
+  .set-nav-link:hover { color: var(--accent); }
+  .set-grid { grid-template-columns: 1fr 1fr; }
+}
+
+/* 会議の音声を選ぶ（UX 案の画面 7） */
+.capture-dialog { width: min(780px, calc(100vw - 24px)); }
+.capture-panel .note { font-size: 13px; color: var(--text); }
+.cap-options { display: grid; grid-template-columns: 1fr; gap: 10px; margin-bottom: 8px; }
+@media (min-width: 768px) { .cap-options { grid-template-columns: 1fr 1fr; } }
+.cap-option { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+.cap-option h3 { margin: 0; font-size: 14px; }
+.cap-sub { margin: 2px 0 6px; color: var(--muted); font-size: 12px; }
+.cap-option ol { margin: 0 0 8px; padding-left: 1.4em; line-height: 1.7; }
+.cap-note { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.capture-mac-note { margin: 0 0 8px; color: var(--error-text); }
+.cap-figure {
+  margin: 0;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+  font-size: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.cap-fig-tabs { display: flex; gap: 10px; border-bottom: 1px solid var(--border); padding-bottom: 4px; color: var(--muted); }
+.cap-fig-tabs .on { color: var(--accent); font-weight: 700; border-bottom: 2px solid var(--accent); }
+.cap-fig-item { padding: 4px 6px; border: 1px solid var(--accent); border-radius: 4px; background: var(--surface); }
+.cap-fig-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border: 2px dashed var(--live);
+  border-radius: 6px;
+  font-weight: 700;
+}
+.cap-fig-switch { width: 22px; height: 12px; border-radius: 6px; background: var(--accent); position: relative; }
+.cap-fig-switch::after { content: ""; position: absolute; right: 1px; top: 1px; width: 10px; height: 10px; border-radius: 50%; background: #fff; }
+.cap-fig-share { display: flex; justify-content: flex-end; }
+.cap-fig-share span { padding: 2px 10px; border-radius: 10px; background: var(--accent); color: var(--accent-text); }
+.cap-figure figcaption { color: var(--muted); }
+
+/* 履歴（UX 案の画面 6） */
+.history-panel { display: flex; flex-direction: column; gap: 8px; height: 100%; }
+.history-panel .drawer-head { gap: 8px; }
+.history-panel .dialog-title { margin: 0; }
+.history-count { color: var(--muted); margin-right: auto; }
+.history-search {
+  font: inherit;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+}
+.history-panel .note { margin: 0; }
+.history-list { flex: 1; overflow-y: auto; min-height: 0; }
+.history-group { margin: 10px 0 2px; font-size: 12px; color: var(--muted); }
+.history-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.history-when { color: var(--muted); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.history-footer { margin: 0; }
+.drawer .dialog-body { height: 100%; }
+
+/* 狭い画面（< 768px）: ヘッダーを詰める（UX 案の画面 11） */
+@media (max-width: 767.98px) {
+  .app-header { gap: 6px 8px; padding: 6px 8px; }
+  .hdr-right { margin-left: 0; }
+  .ready { padding: 20px 12px; }
+  .session-title-input { min-width: 0; width: 100%; }
+}

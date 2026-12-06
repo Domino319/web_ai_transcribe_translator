@@ -31,6 +31,8 @@ export type SessionEvent =
   | { type: 'block'; block: SpeakerTurnBlock; newSegment: boolean }
   | { type: 'partial'; partial: PartialUtterance | null }
   | { type: 'usage'; usage: SessionUsageMetrics }
+  /** 表示中の会議のタイトルが変わった */
+  | { type: 'title'; title: string }
   /** 終了済み会議の保存先が消えていたため、未保存の発話を破棄した */
   | { type: 'discarded'; sessionId: string; title: string; segmentCount: number };
 
@@ -42,7 +44,8 @@ const SAVE_RETRY_MAX_MS = 60000;
 
 type PendingWrite =
   | { type: 'segment'; segment: UtteranceSegment }
-  | { type: 'translation'; segmentId: string; patch: SegmentTranslationPatch };
+  | { type: 'translation'; segmentId: string; patch: SegmentTranslationPatch }
+  | { type: 'title'; title: string };
 
 /** このページで開始した会議の保存状態 */
 interface SessionSave {
@@ -174,6 +177,7 @@ export class SessionController {
       if (!write && !usage) return;
       try {
         if (write?.type === 'segment') await this.repo.appendCommittedSegment(save.storedId, write.segment);
+        else if (write?.type === 'title') await this.repo.updateTitle(save.storedId, write.title);
         else if (write) await this.repo.updateSegmentTranslation(save.storedId, write.segmentId, write.patch);
         else if (usage) await this.repo.updateUsage(save.storedId, usage);
       } catch (e) {
@@ -198,7 +202,7 @@ export class SessionController {
           this.emit({ type: 'discarded', sessionId: liveId, title: save.title, segmentCount });
           return;
         }
-        // 消えた発話の翻訳・消えた会議の使用量は保存先がないため、書き込み済みとして扱う
+        // 消えた発話の翻訳・消えた会議の使用量とタイトルは保存先がないため、書き込み済みとして扱う
       }
       if (write) save.writes.shift();
       else if (save.usage === usage) save.usage = null;
@@ -344,6 +348,8 @@ export class SessionController {
         // 画面側の発話は翻訳で書き換わるため、保存待ちの内容と共有しない
         appendSegmentToBlocks(session.blocks, session.sessionId, structuredClone(write.segment));
         session.updatedAtMs = Math.max(session.updatedAtMs, write.segment.timestampMs);
+      } else if (write.type === 'title') {
+        session.title = write.title;
       } else {
         applyTranslationPatch(session.blocks, write.segmentId, write.patch);
       }
@@ -461,6 +467,52 @@ export class SessionController {
     // 書き込みはデバウンスし、USAGE_FLUSH_INTERVAL_MS ごと（＋会議終了時）にまとめて保存する
     this.pendingUsage.set(sessionId, { ...usage });
     this.usageTimer ??= setTimeout(() => void this.flush(), USAGE_FLUSH_INTERVAL_MS);
+  }
+
+  /**
+   * 表示中の会議のタイトルを変える（記録中・記録後・履歴から開いた会議。デモは保存しないため変えない）。
+   * このページで記録した会議は、ほかの書き込みと同じ順番で保存する（保存に失敗しても表示は変え、あとで再試行する）。
+   * それ以外の会議は IndexedDB に書き込んでから表示を変える（失敗したら例外を投げ、表示は変えない）。
+   * @returns 変えたら true（空・同じタイトル・デモなら false）
+   */
+  async renameShown(title: string): Promise<boolean> {
+    const session = this._session;
+    const next = title.trim();
+    if (!session || this.isEphemeral || next === '' || next === session.title) return false;
+    const own = this.saves.has(session.sessionId)
+      ? ([session.sessionId, this.saves.get(session.sessionId)] as const)
+      : this.findSaveByStoredId(session.sessionId);
+    if (own && own[1] && !own[1].deleted) {
+      own[1].title = next;
+      session.title = next;
+      this.emit({ type: 'title', title: next });
+      this.enqueueWrite(own[0], { type: 'title', title: next });
+      return true;
+    }
+    await this.serialized(() => this.repo.updateTitle(session.sessionId, next));
+    // 書き込みの間に別の会議を開いた場合は、その会議の表示を変えない
+    if (this._session === session) {
+      session.title = next;
+      this.emit({ type: 'title', title: next });
+    }
+    return true;
+  }
+
+  /**
+   * 保存したすべての会議を消す（設定の「キーと記録をすべて消す」）。記録中は消さない（例外を投げる）。
+   * 消したあとは表示を閉じる。まだ保存できていない書き込みも捨てる。
+   */
+  async deleteAllSessions(): Promise<void> {
+    if (this._mode === 'live' && !this.isEphemeral) throw new Error('記録中は消せません');
+    return this.serialized(async () => {
+      // 実行中の翻訳が削除後に届いても書き込まないよう、削除の前に印を付ける
+      for (const save of this.saves.values()) save.deleted = true;
+      const all = await this.repo.listSessions();
+      for (const s of all) await this.repo.deleteSession(s.sessionId);
+      this.saves.clear();
+      this.pendingUsage.clear();
+      if (this._mode !== 'live') this.close();
+    });
   }
 
   /** 履歴からセッションを削除する。表示中なら閉じる */

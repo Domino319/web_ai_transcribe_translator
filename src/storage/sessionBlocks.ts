@@ -2,7 +2,13 @@
  * SpeakerTurnBlock の結合・更新ロジック（純粋関数）
  * IndexedDB リポジトリと画面側のインメモリ状態の両方から使い、結合ルールを 1 か所に集約する。
  */
-import type { SessionRepository, SpeakerTurnBlock, UtteranceSegment } from '../types/contracts';
+import type {
+  MeetingSession,
+  MeetingSessionSummary,
+  SessionRepository,
+  SpeakerTurnBlock,
+  UtteranceSegment,
+} from '../types/contracts';
 
 /** 翻訳結果パッチ（contracts.ts の SessionRepository.updateSegmentTranslation から導出） */
 export type SegmentTranslationPatch = Parameters<SessionRepository['updateSegmentTranslation']>[2];
@@ -77,4 +83,35 @@ export function countSegments(blocks: SpeakerTurnBlock[]): number {
   let n = 0;
   for (const b of blocks) n += b.segments.length;
   return n;
+}
+
+/** 訳文（仮訳・精製した訳）があるか */
+function hasTranslationText(segment: UtteranceSegment): boolean {
+  return [segment.refinedTranslation, segment.draftTranslation].some((t) => t !== undefined && t.trim() !== '');
+}
+
+/** 一覧表示用のサマリーを作る（IndexedDB の summaries と、版 2 への更新時の作り直しで使う） */
+export function summarizeSession(session: MeetingSession): MeetingSessionSummary {
+  const segments = session.blocks.flatMap((b) => b.segments);
+  const speakers = new Set(segments.map((s) => s.speakerId));
+  const langCount = new Map<string, number>();
+  for (const s of segments) {
+    const lang = s.detectedLanguage.trim().toLowerCase();
+    if (lang === '' || lang === 'unknown') continue;
+    langCount.set(lang, (langCount.get(lang) ?? 0) + 1);
+  }
+  const lastAt = segments.reduce((max, s) => Math.max(max, s.timestampMs), session.createdAtMs);
+  return {
+    sessionId: session.sessionId,
+    title: session.title,
+    createdAtMs: session.createdAtMs,
+    updatedAtMs: session.updatedAtMs,
+    segmentCount: segments.length,
+    estimatedCostUsd: session.usage.estimatedCostUsd,
+    durationMs: segments.length > 0 ? lastAt - session.createdAtMs : 0,
+    speakerCount: speakers.size,
+    // 多い順。同じ数なら先に出た順（Map は挿入順を保ち、sort は安定）
+    languages: [...langCount].sort((a, b) => b[1] - a[1]).map(([lang]) => lang),
+    hasTranslation: segments.some(hasTranslationText),
+  };
 }

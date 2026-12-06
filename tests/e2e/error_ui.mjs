@@ -10,15 +10,15 @@ const { ev, waitFor, navigate } = b;
 const bannerTexts = `[...document.querySelectorAll('#banners .banner-text')].map((x) => x.textContent).join(' | ')`;
 try {
   await navigate();
-  await waitFor(`!document.getElementById('btn-dummy').disabled`, 15_000, '主タブ');
+  await waitFor(`!document.getElementById('welcome-demo').disabled`, 15_000, '主タブ');
 
   // デモの会議の作成でわざと例外を起こす（会議の ID を作る crypto.randomUUID を壊す）
   await ev(`crypto.randomUUID = () => { throw new Error('模擬: 会議の作成に失敗'); }; true`);
-  await ev(`document.getElementById('btn-dummy').click(); true`);
+  await ev(`document.getElementById('welcome-demo').click(); true`);
   await sleep(1500);
   const banners = await ev(bannerTexts);
   check('デモの開始の失敗はバナーで知らせる', banners.includes('デモを開始できませんでした: 模擬: 会議の作成に失敗'), banners);
-  check('ボタンが元に戻る（再生中のままにならない）', await ev(`document.getElementById('btn-dummy').textContent.includes('デモを再生') && !document.getElementById('btn-dummy').disabled`));
+  check('ボタンが元に戻る（再生中のままにならない）', await ev(`document.getElementById('demo-bar').hidden && !document.getElementById('welcome-demo').disabled`));
 
   await ev(`Promise.reject(new Error('模擬の取りこぼし')); true`);
   await sleep(300);

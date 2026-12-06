@@ -1,5 +1,5 @@
 /** ローカルエクスポート（JSON / Markdown）。ファイルはブラウザ内で生成し、外部送信しない。 */
-import type { MeetingSession, SessionExportJson, UtteranceSegment } from '../types/contracts';
+import type { AllSessionsExportJson, MeetingSession, SessionExportJson, UtteranceSegment } from '../types/contracts';
 import { formatClock, formatDateTime, formatFileStamp, languageBadge, speakerLabel } from '../utils/format';
 
 export function toExportJson(session: MeetingSession): SessionExportJson {
@@ -7,6 +7,15 @@ export function toExportJson(session: MeetingSession): SessionExportJson {
     schemaVersion: '1.0',
     exportedAtIso: new Date().toISOString(),
     session,
+  };
+}
+
+/** すべての会議を 1 つの JSON にまとめる（新しい順。設定の「すべて書き出す」） */
+export function toAllSessionsExportJson(sessions: MeetingSession[]): AllSessionsExportJson {
+  return {
+    schemaVersion: '1.0',
+    exportedAtIso: new Date().toISOString(),
+    sessions: [...sessions].sort((a, b) => b.createdAtMs - a.createdAtMs),
   };
 }
 
@@ -81,4 +90,12 @@ export function downloadSessionMarkdown(session: MeetingSession): void {
 
 export async function copySessionMarkdown(session: MeetingSession): Promise<void> {
   await navigator.clipboard.writeText(toMarkdown(session));
+}
+
+export function downloadAllSessionsJson(sessions: MeetingSession[]): void {
+  downloadText(
+    `vertalingo_all_${formatFileStamp(Date.now())}.json`,
+    JSON.stringify(toAllSessionsExportJson(sessions), null, 2),
+    'application/json'
+  );
 }

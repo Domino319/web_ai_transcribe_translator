@@ -67,12 +67,12 @@ try {
   await ev(`document.getElementById('dummy-speed').value = '4'; document.getElementById('dummy-speed').dispatchEvent(new Event('change')); true`);
   const reqBefore = requests.length;
   await ev(`document.getElementById('welcome-demo').click(); true`);
-  await waitFor(`document.getElementById('btn-dummy').textContent.includes('停止')`, 15_000, 'デモの開始');
+  await waitFor(`!document.getElementById('demo-stop').hidden`, 15_000, 'デモの開始');
   check('デモ: ようこそ画面を閉じて記録の画面を出す', !(await ev(visible('welcome'))) && (await ev(visible('timeline'))));
   check('デモ: デモの帯が出る', await ev(visible('demo-bar')));
   check('デモ: 翻訳は ON（デモ）でボタンは押せない', await ev(`document.getElementById('btn-translation').textContent === '翻訳: ON（デモ）' && document.getElementById('btn-translation').disabled`));
   check('デモ: 「原文+翻訳」で始まる', await ev(`document.querySelector('[data-display=dual]').classList.contains('active')`));
-  await waitFor(`document.getElementById('btn-dummy').textContent.includes('デモを再生')`, 180_000, 'デモの終了');
+  await waitFor(`document.getElementById('demo-stop').hidden`, 180_000, 'デモの終了');
   await sleep(4000); // 停止後の精製の完了を待つ
 
   const statuses = await ev(`[...document.querySelectorAll('#timeline-list .seg.tr')].map((s) => [...s.classList].find((c) => c.startsWith('st-')))`);
@@ -87,8 +87,8 @@ try {
   check('デモ: 保存済みの翻訳先は変えない', JSON.parse(await ev(`localStorage.getItem('${SETTINGS_KEY}')`)).targetLanguage === 'de');
   check('デモ: 警告の帯を出さない', (await ev(`document.querySelectorAll('#banners .banner').length`)) === 0, await ev(`document.getElementById('banners').textContent`));
   check('デモ: 終わったことと保存しないことを帯で示す', (await ev(text('#demo-text'))).includes('保存していません'));
-  check('デモ: 費用の表示を出さない', !(await ev(text('#session-stats'))).includes('推定コスト'));
-  check('デモ: 書き出しは押せない', await ev(`['btn-export-json', 'btn-export-md', 'btn-copy-md'].every((id) => document.getElementById(id).disabled)`));
+  check('デモ: 費用の表示を出さない', !(await ev(text('#session-stats'))).includes('推定費用'));
+  check('デモ: 書き出しは押せない', await ev(`['btn-export-menu', 'btn-export-json', 'btn-export-md', 'btn-copy-md'].every((id) => document.getElementById(id).disabled)`));
   const sessions = await ev(READ_SESSIONS);
   check('デモ: IndexedDB に保存しない', sessions.length === 0, String(sessions.length));
   const demoReqs = requests.slice(reqBefore).filter((u) => !u.startsWith(APP) && !u.startsWith('data:'));
@@ -150,13 +150,13 @@ try {
   await sleep(200);
   check('保存するとパネルを閉じる', !(await ev(`document.getElementById('key-dialog').open`)));
   check('閉じたら入力欄にキーを残さない', (await ev(`document.getElementById('key-el').value`)) === '');
-  check('キーを保存したら、いつもの画面になる', !(await ev(visible('welcome'))) && (await ev(visible('timeline'))));
+  check('キーを保存したら、いつもの画面（記録の前の画面）になる', !(await ev(visible('welcome'))) && (await ev(visible('ready'))));
   check('キーは localStorage に保存', (await ev(`JSON.parse(localStorage.getItem('${SETTINGS_KEY}')).apiKeys.elevenLabsApiKey`)) === 'sk_invalid_for_e2e');
 
   // ---- 4. いつもの人（キー設定済み）: 開いてすぐいつもの画面
   await navigate();
   await waitFor(`!document.getElementById('btn-record').disabled`, 15_000, '主タブ');
-  check('キー設定済みなら、ようこそ画面を出さない', !(await ev(visible('welcome'))) && (await ev(visible('timeline'))));
+  check('キー設定済みなら、ようこそ画面を出さず、すぐ記録できる画面', !(await ev(visible('welcome'))) && (await ev(visible('ready'))) && (await ev(visible('btn-record'))));
   check('ページの例外なし', exceptions.length === 0, exceptions.join(' | '));
 
   // ---- 5. CSP・Permissions-Policy（Phase 1 / Step 4）

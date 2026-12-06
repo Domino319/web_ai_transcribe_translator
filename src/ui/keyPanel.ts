@@ -26,7 +26,8 @@ export function looksLikeElevenLabsKey(value: string): boolean {
   return value.trim().startsWith('sk_');
 }
 
-function secretInput(id: string): HTMLInputElement {
+/** キーの入力欄（設定の画面でも使う） */
+export function secretInput(id: string): HTMLInputElement {
   // type="password" はブラウザのパスワード保存を誘発するため使わず、CSS の伏せ字クラスで隠す（settingsModal と同じ）
   return h('input', {
     class: 'secret-input masked',
@@ -44,7 +45,8 @@ function secretInput(id: string): HTMLInputElement {
   });
 }
 
-function revealButton(input: HTMLInputElement): HTMLButtonElement {
+/** 入力欄のキーを表示する・隠すボタン（設定の画面でも使う） */
+export function revealButton(input: HTMLInputElement): HTMLButtonElement {
   const btn = h('button', { class: 'btn btn-small', text: T.reveal, attrs: { type: 'button' } });
   btn.addEventListener('click', () => {
     const reveal = input.classList.contains('masked');

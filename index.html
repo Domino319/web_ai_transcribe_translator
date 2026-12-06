@@ -10,55 +10,57 @@
   </head>
   <body>
     <div class="app">
+      <!-- ヘッダー（UX 案の画面 3・4）。ボタンの文言は src/ui/strings.ts から入れる -->
       <header class="app-header">
         <div class="hdr-group">
           <span class="brand">Vertalingo</span>
           <span id="conn-status" class="conn-status st-idle" title="接続ステータス">○ 待機中</span>
-          <button id="btn-record" type="button" class="btn btn-rec" title="会議の音声とマイクを文字起こしして記録する">● 記録開始</button>
-          <button id="btn-dummy" type="button" class="btn btn-primary" title="用意された会話を再生して、画面の見え方を確かめる（録音・API キーは使わず、保存もしません）">▶ デモを再生</button>
-          <select id="dummy-speed" class="select" title="デモの再生速度">
-            <option value="1">×1</option>
-            <option value="2">×2</option>
-            <option value="4">×4</option>
-          </select>
+          <span id="rec-elapsed" class="rec-elapsed" hidden></span>
+          <button id="btn-record" type="button" class="btn btn-rec"></button>
         </div>
 
-        <div class="hdr-group audio-group" role="group" aria-label="音声">
-          <button id="btn-mic" type="button" class="btn toggle" aria-pressed="true" title="自分のマイク音声を記録に含める">マイク: ON</button>
+        <div id="audio-group" class="hdr-group audio-group" role="group" aria-label="音量" hidden>
           <span class="meters" title="音量（会議音声／マイク）">
             <span class="meter-row"><span class="meter-label">会議</span><span class="meter"><span id="meter-tab" class="meter-bar"></span></span></span>
             <span class="meter-row"><span class="meter-label">マイク</span><span class="meter"><span id="meter-mic" class="meter-bar"></span></span></span>
           </span>
           <span id="vad-lamp" class="vad-lamp" title="発話検知（送信中に点灯）"></span>
-          <button id="btn-vad" type="button" class="btn toggle" aria-pressed="true" title="無音の区間を送信しない（課金と誤認識を減らす）">無音カット: ON</button>
-          <input id="vad-sensitivity" type="range" class="vad-range" min="20" max="50" step="1" title="感度" aria-label="無音カットの感度" />
         </div>
 
         <div class="hdr-group">
+          <button id="btn-mic" type="button" class="btn toggle hdr-rec-only" aria-pressed="true" title="自分のマイク音声を記録に含める">マイク: ON</button>
           <button id="btn-translation" type="button" class="btn toggle" aria-pressed="false">翻訳: OFF</button>
         </div>
 
         <div class="hdr-group seg-group" role="group" aria-label="表示モード">
-          <span class="hdr-label">表示:</span>
           <button type="button" class="btn seg-btn" data-display="dual">原文+翻訳</button>
           <button type="button" class="btn seg-btn" data-display="translation_only">翻訳のみ</button>
           <button type="button" class="btn seg-btn" data-display="original_only">原文のみ</button>
         </div>
 
-        <div class="hdr-group seg-group" role="group" aria-label="文字サイズ">
-          <span class="hdr-label">文字:</span>
-          <button type="button" class="btn seg-btn" data-font="sm">小</button>
-          <button type="button" class="btn seg-btn" data-font="md">中</button>
-          <button type="button" class="btn seg-btn" data-font="lg">大</button>
-        </div>
-
         <div class="hdr-group hdr-right">
           <button id="btn-follow" type="button" class="btn" title="自動スクロール追従の停止／再開">⏸ 追従停止</button>
-          <button id="btn-export-json" type="button" class="btn" title="表示中のセッションを JSON でダウンロード">JSON</button>
-          <button id="btn-export-md" type="button" class="btn" title="表示中のセッションを Markdown でダウンロード">MD</button>
-          <button id="btn-copy-md" type="button" class="btn" title="Markdown をクリップボードへコピー">MDコピー</button>
-          <button id="btn-history" type="button" class="btn">履歴</button>
-          <button id="btn-settings" type="button" class="btn">⚙ 設定</button>
+          <div class="menu-wrap">
+            <button id="btn-export-menu" type="button" class="btn"></button>
+            <div id="export-menu" class="menu" role="menu" hidden>
+              <button id="btn-export-md" type="button" class="menu-item" role="menuitem"></button>
+              <button id="btn-copy-md" type="button" class="menu-item" role="menuitem"></button>
+              <button id="btn-export-json" type="button" class="menu-item" role="menuitem"></button>
+            </div>
+          </div>
+          <button id="btn-history" type="button" class="btn"></button>
+          <div class="menu-wrap">
+            <button id="btn-view-menu" type="button" class="btn"></button>
+            <div id="view-menu" class="menu" role="menu" hidden>
+              <span id="view-font-label" class="menu-label"></span>
+              <div class="seg-group menu-seg" role="group" aria-labelledby="view-font-label">
+                <button type="button" class="btn seg-btn" data-font="sm"></button>
+                <button type="button" class="btn seg-btn" data-font="md"></button>
+                <button type="button" class="btn seg-btn" data-font="lg"></button>
+              </div>
+            </div>
+          </div>
+          <button id="btn-settings" type="button" class="btn"></button>
         </div>
       </header>
 
@@ -67,18 +69,27 @@
       <div id="demo-bar" class="demo-bar" hidden>
         <span class="demo-badge">デモ</span>
         <span id="demo-text" class="demo-text"></span>
+        <select id="dummy-speed" class="select">
+          <option value="1">×1</option>
+          <option value="2">×2</option>
+          <option value="4">×4</option>
+        </select>
         <button id="demo-stop" type="button" class="btn btn-small"></button>
         <button id="demo-set-key" type="button" class="btn btn-small btn-primary"></button>
       </div>
 
+      <!-- 会議の情報の行（タイトルは押すと変えられる） -->
       <div id="session-bar" class="session-bar">
-        <span id="session-title" class="session-title">セッションなし</span>
+        <span id="session-badge" class="session-badge"></span>
+        <button id="session-title" type="button" class="session-title"></button>
+        <input id="session-title-input" class="session-title-input" type="text" maxlength="100" hidden />
         <span id="session-stats" class="session-stats"></span>
         <span id="translation-note" class="translation-note"></span>
-        <button id="btn-close-view" type="button" class="btn btn-small" hidden>閲覧を閉じる</button>
+        <button id="btn-close-view" type="button" class="btn btn-small" hidden></button>
       </div>
 
       <section id="welcome" class="welcome" hidden></section>
+      <section id="ready" class="ready" hidden></section>
 
       <main id="timeline-wrap" class="timeline-wrap">
         <div id="timeline" class="timeline mode-original_only fs-md" tabindex="0">
@@ -92,167 +103,11 @@
       </main>
     </div>
 
-    <!-- キーの設定パネル（中身は src/ui/keyPanel.ts で作る） -->
+    <!-- アプリの上に開くパネル（中身は src/ui/ の各ファイルで作る） -->
     <dialog id="key-dialog" class="dialog key-dialog" aria-label="文字起こしのキーを設定"></dialog>
-
-    <!-- 設定モーダル（BYOK） -->
-    <dialog id="settings-dialog" class="dialog">
-      <div id="settings-form" class="dialog-body">
-        <h2 class="dialog-title">設定</h2>
-        <p class="note">API キーはこのブラウザの <code>localStorage</code> にのみ保存されます。サーバーには保存しません。</p>
-
-        <fieldset class="field-set">
-          <legend>API キー（BYOK）</legend>
-          <label class="field">
-            <span class="field-label">ElevenLabs API キー <span class="req">必須</span></span>
-            <span class="key-row">
-              <input id="set-el-key" type="text" class="secret-input masked" autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" data-1p-ignore data-lpignore="true" data-form-type="other" />
-              <button type="button" class="btn btn-small" data-reveal="set-el-key">表示</button>
-            </span>
-            <span class="hint">文字起こしの接続に使用します。記録開始のたびに、このキーで単回利用トークンを発行します（サーバーには保存しません）。</span>
-          </label>
-          <label class="field">
-            <span class="field-label">Anthropic API キー <span class="opt">任意</span></span>
-            <span class="key-row">
-              <input id="set-an-key" type="text" class="secret-input masked" autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" data-1p-ignore data-lpignore="true" data-form-type="other" />
-              <button type="button" class="btn btn-small" data-reveal="set-an-key">表示</button>
-            </span>
-            <span class="hint">未設定の場合、翻訳は無効（原文のみ表示）になります。Step 1 のダミー翻訳を確認するには任意の文字列を入力してください（送信はされません）。</span>
-          </label>
-        </fieldset>
-
-        <fieldset class="field-set">
-          <legend>翻訳</legend>
-          <label class="field">
-            <span class="field-label">翻訳モード</span>
-            <select id="set-mode" class="select">
-              <option value="off">OFF（文字起こしのみ）</option>
-              <option value="haiku_only">Claude Haiku 単段</option>
-              <option value="haiku_opus">Claude Haiku → Opus 2 段階精製</option>
-            </select>
-          </label>
-          <label class="field">
-            <span class="field-label">翻訳先の言語</span>
-            <select id="set-target" class="select">
-              <option value="ja">日本語 (ja)</option>
-              <option value="en">English (en)</option>
-              <option value="zh">中文 (zh)</option>
-              <option value="ko">한국어 (ko)</option>
-              <option value="es">Español (es)</option>
-              <option value="fr">Français (fr)</option>
-              <option value="de">Deutsch (de)</option>
-              <option value="pt">Português (pt)</option>
-              <option value="it">Italiano (it)</option>
-              <option value="vi">Tiếng Việt (vi)</option>
-              <option value="th">ไทย (th)</option>
-              <option value="id">Bahasa Indonesia (id)</option>
-            </select>
-          </label>
-          <label class="field field-inline">
-            <input id="set-skip-same" type="checkbox" />
-            <span>検出言語が翻訳先と同じなら翻訳をスキップする</span>
-          </label>
-        </fieldset>
-
-        <fieldset class="field-set">
-          <legend>用語集・コンテキスト</legend>
-          <label class="field">
-            <span class="field-label">用語集（Keyterms・1 行に 1 語）</span>
-            <textarea id="set-keyterms" rows="4" spellcheck="false"></textarea>
-            <span id="keyterms-counter" class="hint"></span>
-          </label>
-          <label class="field">
-            <span class="field-label">会議コンテキスト（プロジェクト名・議題など）</span>
-            <textarea id="set-context" rows="3"></textarea>
-          </label>
-        </fieldset>
-
-        <fieldset class="field-set">
-          <legend>音声</legend>
-          <label class="field field-inline">
-            <input id="set-mic" type="checkbox" />
-            <span>自分のマイク音声を記録に含める</span>
-          </label>
-          <label class="field field-inline">
-            <input id="set-echo" type="checkbox" />
-            <span>マイクのエコーキャンセル（推奨。変更は次の記録から）</span>
-          </label>
-          <label class="field field-inline">
-            <input id="set-vad" type="checkbox" />
-            <span>無音カット（無音の区間を送信しない）</span>
-          </label>
-          <label class="field">
-            <span class="field-label">発話と判定する音量（dBFS, -50〜-20。小さいほど敏感）</span>
-            <input id="set-threshold" type="number" min="-50" max="-20" step="1" class="num-input" />
-          </label>
-          <label class="field">
-            <span class="field-label">プリロール（語頭欠け防止, 300〜500ms）</span>
-            <input id="set-preroll" type="number" min="300" max="500" step="50" class="num-input" />
-          </label>
-          <label class="field">
-            <span class="field-label">ハングオーバー（語尾欠け防止, 500〜1000ms）</span>
-            <input id="set-hangover" type="number" min="500" max="1000" step="50" class="num-input" />
-          </label>
-        </fieldset>
-
-        <div class="dialog-actions">
-          <button id="settings-cancel" type="button" class="btn">キャンセル</button>
-          <button id="settings-save" type="button" class="btn btn-primary">保存</button>
-        </div>
-      </div>
-    </dialog>
-
-    <!-- 記録開始前の案内（会議音声の選び方） -->
-    <dialog id="capture-dialog" class="dialog">
-      <div class="dialog-body">
-        <h2 class="dialog-title">会議の音声を選ぶ</h2>
-        <p id="capture-error" class="capture-error" role="alert" hidden></p>
-        <p class="note">次に開く画面で、会議の参加方法に合わせて選んでください。映像は使いません（取得後すぐに止めます）。</p>
-        <section class="capture-option">
-          <h3>a. ブラウザで参加している会議（Google Meet、Zoom / Teams のブラウザ版など）</h3>
-          <ol>
-            <li>「タブ」（Chrome タブ／ブラウザーのタブ）を選ぶ</li>
-            <li>会議を開いているタブを選ぶ</li>
-            <li>「<strong>タブの音声も共有する</strong>」をオンにする</li>
-            <li>「共有」を押す</li>
-          </ol>
-        </section>
-        <section class="capture-option">
-          <h3>b. デスクトップアプリの会議（Zoom / Teams などの専用アプリ）</h3>
-          <ol>
-            <li>「画面全体」を選ぶ</li>
-            <li>画面を選ぶ</li>
-            <li>「<strong>システムの音声も共有する</strong>」をオンにする</li>
-            <li>「共有」を押す</li>
-          </ol>
-          <ul class="capture-cautions">
-            <li><strong>Windows の Chrome / Edge でのみ使えます。macOS では使えません</strong>（システムの音声を共有できないため）。</li>
-            <li id="capture-mac-note" class="capture-mac-note" hidden>お使いの環境は macOS のようです。b は使えません。会議をブラウザ版で開いて a を選んでください。</li>
-            <li>会議以外の音（通知音・動画・音楽など）も文字起こしされます。会議中は他の音を鳴らさないでください。</li>
-            <li>スピーカーで聞くと、相手の声がマイクにも入り二重に文字起こしされることがあります。ヘッドセット（イヤホン）を推奨します。</li>
-          </ul>
-        </section>
-        <label class="field field-inline">
-          <input id="capture-skip" type="checkbox" />
-          <span>次回からこの案内を表示しない（音声が取れなかったときは表示します）</span>
-        </label>
-        <div class="dialog-actions">
-          <button id="capture-cancel" type="button" class="btn">キャンセル</button>
-          <button id="capture-proceed" type="button" class="btn btn-primary">共有する画面を選ぶ</button>
-        </div>
-      </div>
-    </dialog>
-
-    <!-- 履歴ドロワー -->
-    <dialog id="history-dialog" class="dialog drawer">
-      <div class="dialog-body">
-        <div class="drawer-head">
-          <h2 class="dialog-title">会議履歴（このブラウザ内）</h2>
-          <button id="history-close" type="button" class="btn btn-small">閉じる</button>
-        </div>
-        <div id="history-list" class="history-list"></div>
-      </div>
-    </dialog>
+    <dialog id="settings-dialog" class="dialog settings-dialog"></dialog>
+    <dialog id="capture-dialog" class="dialog capture-dialog"></dialog>
+    <dialog id="history-dialog" class="dialog drawer"></dialog>
 
     <script type="module" src="/src/main.ts"></script>
   </body>

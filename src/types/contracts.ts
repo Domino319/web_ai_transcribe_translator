@@ -197,6 +197,18 @@ export interface MeetingSessionSummary {
   updatedAtMs: number;
   segmentCount: number;
   estimatedCostUsd: number;
+  /**
+   * 以下は履歴パネル（UX 案の画面 6）の表示用（Phase 2 / Step 2 で追加）。
+   * 会議の記録（MeetingSession）から求める値で、IndexedDB の版 2 への更新時に既存の会議の分も作り直す。
+   */
+  /** 記録の長さ（開始から最後の発言まで。発言がなければ 0） */
+  durationMs: number;
+  /** 話者の数 */
+  speakerCount: number;
+  /** 検出された言語（ISO 639-1。多い順。unknown は含めない） */
+  languages: string[];
+  /** 訳文（仮訳・精製した訳）のある発言が 1 件でもあるか */
+  hasTranslation: boolean;
 }
 
 /** JSON ローカルエクスポートのスキーマ */
@@ -204,6 +216,14 @@ export interface SessionExportJson {
   schemaVersion: '1.0';
   exportedAtIso: string;
   session: MeetingSession;
+}
+
+/** すべての会議をまとめた JSON エクスポートのスキーマ（設定の「すべて書き出す」。Phase 2 / Step 2 で追加） */
+export interface AllSessionsExportJson {
+  schemaVersion: '1.0';
+  exportedAtIso: string;
+  /** 新しい順 */
+  sessions: MeetingSession[];
 }
 
 // ============================================================================
@@ -292,6 +312,8 @@ export interface SessionRepository {
   getSession(sessionId: string): Promise<MeetingSession | null>;
   listSessions(): Promise<MeetingSessionSummary[]>;
   deleteSession(sessionId: string): Promise<void>;
+  /** 会議のタイトルを変える（Phase 2 / Step 2 で追加。記録中・記録後のどちらでも） */
+  updateTitle(sessionId: string, title: string): Promise<void>;
 }
 
 // ============================================================================

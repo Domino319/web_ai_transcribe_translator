@@ -1,10 +1,13 @@
 /**
- * エントリーポイント（Phase 1 / Step 3）
+ * エントリーポイント
  * - 記録: 会議音声＋マイク → AudioWorklet（PCM・VAD）→ ElevenLabs Scribe v3 Live → 表示・IndexedDB 保存
  * - 翻訳: committed の発言を翻訳エンジン（Haiku 仮訳 → Opus 精製）に渡す。翻訳は保存・文字起こしと切り離して非同期に行う
  * - デモ（Phase 2 / Step 1）: 用意された会話をダミー STT で再生する。翻訳はダミーのプロバイダーで同じエンジンを動かす。
  *   API を呼ばず、IndexedDB に保存せず、費用も出さない（CLAUDE.md §4-C-3）
- * - キー未設定ならようこそ画面、設定済みならいつもの画面（Phase 2 / Step 1。§4-C-1）
+ * - 状態で出し分ける（§4-C-1）: キー未設定ならようこそ画面、設定済みで会議を表示していなければ記録の前の画面、
+ *   会議を表示していれば記録の表示（Phase 2 / Step 1・2）
+ * - いつもの画面（Phase 2 / Step 2。UX 案の画面 3〜8・11）: 整理したヘッダー、会議の情報の行（タイトルの変更）、
+ *   設定・履歴・音声の選び方はページの上に開くパネル、困ったときの帯、記録できない端末では閲覧と書き出しだけ
  */
 import './styles.css';
 import type {
@@ -23,8 +26,6 @@ import { CaptureError } from './audio/displayCapture';
 import { DummySttAdapter } from './mock/dummySttAdapter';
 import { demoSettings, demoTargetLanguage, MockTranslationProvider, translationSettingsReader, type DemoTargetLanguage } from './mock/mockTranslation';
 import {
-  AUDIO_LIMITS,
-  clamp,
   DISPLAY_MODES,
   effectiveDisplayMode,
   FONT_SIZES,
@@ -37,7 +38,7 @@ import {
   saveLastOnMode,
   saveSettings,
 } from './settings/settingsStore';
-import { copySessionMarkdown, downloadSessionJson, downloadSessionMarkdown } from './storage/exporters';
+import { copySessionMarkdown, downloadAllSessionsJson, downloadSessionJson, downloadSessionMarkdown } from './storage/exporters';
 import { createEmptyUsage, IndexedDbSessionRepository } from './storage/indexedDbSessionRepository';
 import { countSegments } from './storage/sessionBlocks';
 import { AudioMonitorView } from './ui/audioMonitor';
@@ -45,7 +46,10 @@ import { Banners } from './ui/banners';
 import { initCaptureGuide } from './ui/captureGuide';
 import { byId } from './ui/dom';
 import { initHistoryDrawer } from './ui/historyDrawer';
+import { languageName } from './ui/historyFormat';
 import { initKeyPanel } from './ui/keyPanel';
+import { initMenu } from './ui/menu';
+import { initReady } from './ui/ready';
 import { initSettingsModal } from './ui/settingsModal';
 import { S } from './ui/strings';
 import { initWelcome } from './ui/welcome';
@@ -59,20 +63,26 @@ import { formatDateTime, formatDuration } from './utils/format';
 
 const el = {
   connStatus: byId('conn-status', HTMLSpanElement),
+  recElapsed: byId('rec-elapsed', HTMLSpanElement),
   btnRecord: byId('btn-record', HTMLButtonElement),
+  audioGroup: byId('audio-group', HTMLDivElement),
   btnMic: byId('btn-mic', HTMLButtonElement),
-  btnVad: byId('btn-vad', HTMLButtonElement),
-  vadSensitivity: byId('vad-sensitivity', HTMLInputElement),
-  btnDummy: byId('btn-dummy', HTMLButtonElement),
   dummySpeed: byId('dummy-speed', HTMLSelectElement),
   btnTranslation: byId('btn-translation', HTMLButtonElement),
   btnFollow: byId('btn-follow', HTMLButtonElement),
+  btnExportMenu: byId('btn-export-menu', HTMLButtonElement),
+  exportMenu: byId('export-menu', HTMLDivElement),
   btnExportJson: byId('btn-export-json', HTMLButtonElement),
   btnExportMd: byId('btn-export-md', HTMLButtonElement),
   btnCopyMd: byId('btn-copy-md', HTMLButtonElement),
+  btnViewMenu: byId('btn-view-menu', HTMLButtonElement),
+  viewMenu: byId('view-menu', HTMLDivElement),
+  viewFontLabel: byId('view-font-label', HTMLSpanElement),
   btnHistory: byId('btn-history', HTMLButtonElement),
   btnSettings: byId('btn-settings', HTMLButtonElement),
-  sessionTitle: byId('session-title', HTMLSpanElement),
+  sessionBadge: byId('session-badge', HTMLSpanElement),
+  sessionTitle: byId('session-title', HTMLButtonElement),
+  sessionTitleInput: byId('session-title-input', HTMLInputElement),
   sessionStats: byId('session-stats', HTMLSpanElement),
   translationNote: byId('translation-note', HTMLSpanElement),
   btnCloseView: byId('btn-close-view', HTMLButtonElement),
@@ -90,7 +100,36 @@ const el = {
 const displayButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-display]'));
 const fontButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-font]'));
 
+/** 文言は src/ui/strings.ts から入れる（CLAUDE.md §6） */
+function applyStaticText(): void {
+  el.btnExportMenu.textContent = S.header.exportMenu;
+  el.btnExportMd.textContent = S.header.exportMd;
+  el.btnCopyMd.textContent = S.header.copyMd;
+  el.btnExportJson.textContent = S.header.exportJson;
+  el.btnViewMenu.textContent = S.header.viewMenu;
+  el.viewFontLabel.textContent = S.header.fontSize;
+  for (const b of fontButtons) b.textContent = S.header.fontLabels[oneOf(b.dataset.font, FONT_SIZES, 'md')];
+  el.btnHistory.textContent = S.header.history;
+  el.btnSettings.textContent = S.header.settings;
+  el.recElapsed.title = S.header.elapsedTitle;
+  el.dummySpeed.title = S.demo.speed;
+  el.dummySpeed.setAttribute('aria-label', S.demo.speed);
+  el.demoStop.textContent = S.demo.stop;
+  el.demoSetKey.textContent = S.demo.setKey;
+  el.sessionTitle.title = S.sessionBar.renameTitle;
+  el.sessionTitleInput.setAttribute('aria-label', S.sessionBar.renameLabel);
+  el.btnCloseView.textContent = S.sessionBar.closeView;
+}
+applyStaticText();
+
 // ------------------------------------------------------------------ 状態
+
+/**
+ * この端末・ブラウザで記録できるか（会議の音声を取る getDisplayMedia があるか）。
+ * スマートフォンのブラウザにはないため、記録の代わりに閲覧と書き出しだけにする（UX 案の画面 11）
+ */
+const canRecord = typeof navigator.mediaDevices?.getDisplayMedia === 'function';
+document.body.classList.toggle('cannot-record', !canRecord);
 
 let settings: AppSettings = loadSettings();
 /**
@@ -108,7 +147,8 @@ const controller = new SessionController(repo, (e) => {
   banners.show(
     'storage',
     'error',
-    `ブラウザ内保存（IndexedDB）に失敗しました: ${e.message}。表示は継続し、未保存の内容は後で再試行します（このタブを閉じないでください）。`
+    `ブラウザ内保存（IndexedDB）に失敗しました: ${e.message}。表示は継続し、未保存の内容は後で再試行します（このタブを閉じないでください）。`,
+    { title: S.banners.storageTitle }
   );
 });
 const timeline = new Timeline(el.timeline, el.timelineList, el.newBadge, (following) => {
@@ -139,9 +179,8 @@ let recordEngine: TranslationEngine | null = null;
 let dummyEngine: TranslationEngine | null = null;
 /** デモの表示モード（デモでは翻訳を ON にして見せる。保存済みの表示設定は変えない） */
 let demoDisplayMode: DisplayMode = 'dual';
-
-const EMPTY_MESSAGE =
-  '「● 記録開始」で会議の音声を文字起こしします（「▶ デモを再生」は画面の見え方を確かめるための用意された会話です）。過去の会議は「履歴」から開けます。';
+/** 記録の経過時間の表示を更新するタイマー（記録中のみ） */
+let elapsedTimer: ReturnType<typeof setInterval> | null = null;
 
 /** ElevenLabs のキーが設定済みか（未設定ならようこそ画面を出す） */
 function hasElevenLabsKey(): boolean {
@@ -163,7 +202,7 @@ function viewSettings(): AppSettings {
   return { ...demoSettings(settings, demoTarget()), ui: { ...settings.ui, displayMode: demoDisplayMode } };
 }
 const NO_AUDIO_MESSAGE =
-  '共有に音声が含まれていませんでした。もう一度選び直してください。ブラウザ版の会議は「タブ」を選んで「タブの音声も共有する」を、デスクトップアプリの会議は「画面全体」を選んで「システムの音声も共有する」をオンにしてください（「ウィンドウ」を選ぶと音声を共有できない場合があります）。';
+  '共有に音声が含まれていませんでした。ブラウザ版の会議は「タブ」を選んで「タブの音声も共有する」を、デスクトップアプリの会議は「画面全体」を選んで「システムの音声も共有する」をオンにしてください（「ウィンドウ」を選ぶと音声を共有できない場合があります）。';
 
 // ------------------------------------------------------------------ 設定の適用
 
@@ -171,7 +210,7 @@ function setSettings(next: AppSettings): void {
   settings = next;
   // 設定を保存するのは主タブだけ。閲覧専用のタブでは、このタブの表示にだけ反映する
   if (!readOnly && !saveSettings(next)) {
-    banners.show('settings', 'error', '設定を localStorage に保存できませんでした。');
+    banners.show('settings', 'error', S.settings.saveFailed, { title: S.banners.settingsTitle });
   }
   applySettingsToUi();
   updateView();
@@ -190,19 +229,17 @@ function applyTabRole(): void {
   updateRecordButtons();
   el.btnSettings.disabled = readOnly;
   const note = readOnly ? S.welcome.readOnlyNote : '';
-  el.btnDummy.title = note || S.demo.buttonTitle;
-  welcome.demoButton.disabled = readOnly;
-  welcome.demoButton.title = note;
   welcome.setKeyButton.disabled = readOnly;
   welcome.setKeyButton.title = note;
-  el.btnRecord.title = note || '会議の音声とマイクを文字起こしして記録する';
   el.btnSettings.title = note;
   applySettingsToUi();
+  updateView();
   if (readOnly) {
     banners.show(
       'tab',
-      'warn',
-      'このアプリは別のタブで開かれています。このタブは閲覧専用です（履歴の閲覧・エクスポートのみ）。別のタブで記録中の会議は、開いた時点の内容です（翻訳中の発言は更新されません）。別のタブを閉じると、このタブで記録・設定ができるようになります。'
+      'info',
+      'このアプリは別のタブで開かれています。このタブは閲覧専用です（履歴の閲覧・エクスポートのみ）。別のタブで記録中の会議は、開いた時点の内容です（翻訳中の発言は更新されません）。別のタブを閉じると、このタブで記録・設定ができるようになります。',
+      { title: S.banners.readOnlyTitle }
     );
   } else {
     banners.dismiss('tab');
@@ -218,17 +255,17 @@ function applySettingsToUi(): void {
   const audio = settings.audio;
   el.btnMic.textContent = `マイク: ${audio.micEnabled ? 'ON' : 'OFF'}`;
   el.btnMic.setAttribute('aria-pressed', String(audio.micEnabled));
-  el.btnVad.textContent = `無音カット: ${audio.vadEnabled ? 'ON' : 'OFF'}`;
-  el.btnVad.setAttribute('aria-pressed', String(audio.vadEnabled));
-  // スライダーは右ほど敏感（閾値が低い）にするため符号を反転して持つ
-  el.vadSensitivity.min = String(-AUDIO_LIMITS.thresholdDb.max);
-  el.vadSensitivity.max = String(-AUDIO_LIMITS.thresholdDb.min);
-  el.vadSensitivity.value = String(-audio.thresholdDb);
-  el.vadSensitivity.title = `無音カットの感度（発話と判定する音量: ${audio.thresholdDb} dBFS。右ほど小さな声にも反応）`;
   el.btnMic.disabled = readOnly;
-  el.btnVad.disabled = readOnly;
-  el.vadSensitivity.disabled = readOnly || !audio.vadEnabled;
   recorder?.updateAudioConfig(audio);
+}
+
+/** 翻訳先の言語の名前（画面の言語で。「日本語」「英語」） */
+function targetLanguageName(code: string): string {
+  try {
+    return new Intl.DisplayNames([document.documentElement.lang || 'ja'], { type: 'language' }).of(code) ?? code;
+  } catch {
+    return languageName(code);
+  }
 }
 
 /**
@@ -256,38 +293,57 @@ function applyTranslationControls(): void {
     b.classList.toggle('active', mode === displayMode);
   }
 
+  const T = S.sessionBar;
   if (demo) {
     el.translationNote.textContent = '';
   } else if (settings.translationMode !== 'off' && !hasAnthropicKey(settings)) {
-    el.translationNote.textContent = 'Anthropic キー未設定のため翻訳は無効です（原文のみ表示）';
-  } else if (!effective) {
-    el.translationNote.textContent = '翻訳 OFF（文字起こしのみ）';
-  } else if (settings.ui.displayMode === 'original_only') {
-    el.translationNote.textContent = '表示は原文のみ（翻訳処理と保存は継続中）';
+    el.translationNote.textContent = T.translationNoKey;
+  } else if (!effective || settings.translationMode === 'off') {
+    el.translationNote.textContent = T.translationOff;
   } else {
-    el.translationNote.textContent = '';
+    el.translationNote.textContent =
+      T.translationOn(targetLanguageName(settings.targetLanguage), T.modeShort[settings.translationMode]) +
+      (settings.ui.displayMode === 'original_only' ? T.translationHidden : '');
   }
   timeline.setDisplayMode(displayMode);
 }
 
 /** 記録・デモのボタン状態（同時には動かさない） */
 function updateRecordButtons(): void {
-  el.btnRecord.disabled = readOnly || recordBusy || recordStopping || stt !== null;
-  el.btnRecord.textContent = recordStopping ? '■ 停止中…' : recorder ? '■ 記録停止' : '● 記録開始';
+  el.btnRecord.disabled = !canRecord || readOnly || recordBusy || recordStopping || stt !== null;
+  el.btnRecord.textContent = recordStopping ? S.header.stopping : recorder ? S.header.stop : S.header.record;
+  el.btnRecord.title = !canRecord ? S.header.cannotRecordTitle : readOnly ? S.welcome.readOnlyNote : S.header.recordTitle;
   el.btnRecord.classList.toggle('recording', recorder !== null);
-  el.btnDummy.disabled = readOnly || recordBusy || recordStopping || recorder !== null;
-  welcome.demoButton.disabled = el.btnDummy.disabled || stt !== null;
+  const demoBusy = readOnly || recordBusy || recordStopping || recorder !== null || stt !== null;
+  welcome.demoButton.disabled = demoBusy;
+  welcome.demoButton.title = readOnly ? S.welcome.readOnlyNote : '';
+  ready.update({
+    canRecord,
+    hasTranslationKey: hasAnthropicKey(settings),
+    readOnly,
+    busy: recordBusy || recordStopping || recorder !== null || stt !== null,
+    readOnlyNote: S.welcome.readOnlyNote,
+  });
+  // 記録中・デモの再生中だけ、接続の状態・経過時間・音量を出す
+  const active = recorder !== null || stt !== null || recordBusy;
+  el.connStatus.hidden = !active && !el.connStatus.classList.contains('st-error');
+  el.recElapsed.hidden = recorder === null;
+  el.audioGroup.hidden = recorder === null;
 }
 
 /**
  * 状態で出し分ける（CLAUDE.md §4-C-1）: キー未設定で会議を表示していなければようこそ画面、
- * それ以外はいつもの画面。デモの会議を表示している間はデモの帯を出す。
+ * キー設定済みで会議を表示していなければ記録の前の画面、会議を表示していれば記録の表示。
+ * デモの会議を表示している間はデモの帯を出す。
  */
 function updateView(): void {
-  const showWelcome = !hasElevenLabsKey() && controller.mode === 'empty';
+  const empty = controller.mode === 'empty';
+  const showWelcome = !hasElevenLabsKey() && empty;
+  const showReady = hasElevenLabsKey() && empty;
   welcome.setVisible(showWelcome);
-  el.timelineWrap.hidden = showWelcome;
-  el.sessionBar.hidden = showWelcome;
+  ready.setVisible(showReady);
+  el.timelineWrap.hidden = empty;
+  el.sessionBar.hidden = empty;
 
   const demo = controller.isEphemeral;
   const playing = demo && controller.mode === 'live';
@@ -297,41 +353,87 @@ function updateView(): void {
   // キー設定済みの人には「キーを設定する」は出さない
   el.demoSetKey.hidden = hasElevenLabsKey();
   applyTranslationControls();
+  updateRecordButtons();
 }
 
-// ------------------------------------------------------------------ セッション表示
+// ------------------------------------------------------------------ 会議の情報の行
 
 function currentSession(): MeetingSession | null {
   return controller.session;
+}
+
+/** タイトルを変えられるか（デモ・閲覧専用のタブでは変えない） */
+function canRename(): boolean {
+  return controller.session !== null && !controller.isEphemeral && !readOnly;
 }
 
 function updateSessionBar(): void {
   const s = currentSession();
   const mode = controller.mode;
   const demo = controller.isEphemeral;
-  el.sessionTitle.textContent = s
-    ? demo
-      ? `${mode === 'live' ? '▶ 再生中: ' : ''}${s.title}`
-      : `${mode === 'live' ? '● 記録中: ' : '📂 閲覧中: '}${s.title}`
-    : 'セッションなし';
+  const T = S.sessionBar;
+  // デモはタイトルとデモの帯で分かるので、印は出さない
+  el.sessionBadge.textContent = !s || demo ? '' : mode === 'live' ? T.live : T.viewing;
+  el.sessionBadge.className = `session-badge${mode === 'live' && !demo ? ' live' : ''}`;
+  if (el.sessionTitleInput.hidden) el.sessionTitle.textContent = s?.title ?? '';
+  el.sessionTitle.disabled = !canRename();
+  el.sessionTitle.title = canRename() ? T.renameTitle : '';
   // デモは費用の表示を出さない（API を使っていないため）
-  el.sessionStats.textContent = demo
-    ? `${countSegments(s?.blocks ?? [])} 発言`
-    : s
-    ? `${formatDateTime(s.createdAtMs)} 開始 ・ ${countSegments(s.blocks)} 発言 ・ STT ${formatDuration(s.usage.sttAudioSeconds)} ・ 推定コスト $${s.usage.estimatedCostUsd.toFixed(4)}`
-    : '';
+  if (!s) {
+    el.sessionStats.textContent = '';
+    el.sessionStats.title = '';
+  } else if (demo) {
+    el.sessionStats.textContent = T.segments(countSegments(s.blocks));
+    el.sessionStats.title = '';
+  } else {
+    el.sessionStats.textContent = `${T.segments(countSegments(s.blocks))} ・ ${T.cost(s.usage.estimatedCostUsd)}`;
+    el.sessionStats.title = `${formatDateTime(s.createdAtMs)} ・ ${T.costTitle(formatDuration(s.usage.sttAudioSeconds), s.usage.estimatedCostUsd)}`;
+  }
   el.btnCloseView.hidden = mode !== 'viewing';
   // デモの会話は書き出さない（保存しない会話のため）
   const noSession = !s || demo;
+  el.btnExportMenu.disabled = noSession;
   el.btnExportJson.disabled = noSession;
   el.btnExportMd.disabled = noSession;
   el.btnCopyMd.disabled = noSession;
 }
 
+function beginRename(): void {
+  const s = currentSession();
+  if (!s || !canRename()) return;
+  el.sessionTitleInput.value = s.title;
+  el.sessionTitle.hidden = true;
+  el.sessionTitleInput.hidden = false;
+  el.sessionTitleInput.focus();
+  el.sessionTitleInput.select();
+}
+
+function endRename(commit: boolean): void {
+  if (el.sessionTitleInput.hidden) return;
+  const value = el.sessionTitleInput.value;
+  el.sessionTitleInput.hidden = true;
+  el.sessionTitle.hidden = false;
+  updateSessionBar();
+  if (!commit) return;
+  controller.renameShown(value).catch((e: unknown) => {
+    banners.show('rename', 'error', S.sessionBar.renameFailed(e instanceof Error ? e.message : String(e)), { title: S.banners.storageTitle });
+  });
+}
+
+el.sessionTitle.addEventListener('click', beginRename);
+el.sessionTitleInput.addEventListener('keydown', (e) => {
+  if (e.isComposing) return;
+  if (e.key === 'Enter') endRename(true);
+  else if (e.key === 'Escape') endRename(false);
+});
+el.sessionTitleInput.addEventListener('blur', () => endRename(true));
+
 controller.subscribe((e) => {
   switch (e.type) {
     case 'reset':
-      timeline.reset(controller.session?.blocks ?? [], EMPTY_MESSAGE);
+      // 表示を切り替えたらタイトルの入力をやめる（別の会議の名前にしないため）
+      endRename(false);
+      timeline.reset(controller.session?.blocks ?? [], S.timeline.waiting);
       // 表示を作り直したので、表示の更新に失敗した知らせは不要になる
       banners.dismiss('settle');
       break;
@@ -342,15 +444,17 @@ controller.subscribe((e) => {
       timeline.setPartial(e.partial);
       return;
     case 'discarded':
-      // 複数の会議を破棄した場合に先の通知を上書きしないよう、会議ごとに別のバナーにする
+      // 複数の会議を破棄した場合に先の通知を上書きしないよう、会議ごとに別の帯にする
       banners.show(
         `discarded:${e.sessionId}`,
         'warn',
-        `「${e.title}」の保存先が IndexedDB から消えていたため、未保存の発言 ${e.segmentCount} 件を保存できませんでした。この会議を表示中であれば、画面上部の JSON / MD からエクスポートできます。`
+        `「${e.title}」の保存先が IndexedDB から消えていたため、未保存の発言 ${e.segmentCount} 件を保存できませんでした。この会議を表示中であれば、「書き出し」から取り出せます。`,
+        { title: S.banners.discardedTitle }
       );
       return;
     case 'mode':
     case 'usage':
+    case 'title':
       break;
   }
   if (e.type === 'reset' || e.type === 'mode') updateView();
@@ -375,6 +479,13 @@ function setConnStatus(status: ConnectionStatus, detail?: string): void {
   el.connStatus.textContent = label;
   el.connStatus.className = `conn-status st-${status}`;
   el.connStatus.title = detail ?? '接続ステータス';
+  // 接続が切れてつなぎ直している間は、赤い帯で知らせる（無音のあとのふつうの再接続は理由がないので出さない）
+  if (status === 'reconnecting' && detail && recorder) {
+    banners.show('stt-reconnect', 'error', S.banners.reconnectBody(detail), { title: S.banners.reconnectTitle });
+  } else if (status === 'connected' || status === 'idle') {
+    banners.dismiss('stt-reconnect');
+  }
+  updateRecordButtons();
 }
 
 function addUsage(sessionId: string, delta: Partial<SessionUsageMetrics>): void {
@@ -400,8 +511,12 @@ const TRANSLATION_BANNERS = ['tr-draft', 'tr-refine'];
 /** 翻訳エンジンを作る。結果は会議（sessionId）に書き込む。失敗は警告を出すだけで、文字起こしと保存は止めない（CLAUDE.md §3-3） */
 function createEngine(sessionId: string, kind: 'anthropic' | 'mock'): TranslationEngine {
   // 翻訳が成功しても警告は自動では消さない（訳文のない発言があったことを残す。× で閉じるか、次の記録・デモの開始で消える）
+  // 黄色の帯（翻訳だけの問題）。キー・残高の問題を直せるよう、設定を開くボタンを付ける
   const showError = (key: string, label: string) => (message: string): void =>
-    banners.show(key, 'warn', `⚠ ${label}: ${message} — 文字起こしと保存は継続しています（失敗した発言は原文のみ、または仮訳のまま保存されます）。`);
+    banners.show(key, 'warn', `⚠ ${S.banners.translationBody(label, message)}`, {
+      title: S.banners.translationTitle,
+      action: readOnly ? undefined : { label: S.banners.openSettings, onClick: () => settingsModal.open({ focus: 'anthropic' }) },
+    });
   // デモ（mock）はいつもデモ用の設定（キーは空）で翻訳し、使用量・費用を数えない。
   // viewSettings は渡さない: デモを閉じたあとに残った処理が本物の設定（キー・翻訳先）を読まないように（Step 1 の再監査 N-b）
   const getSettings = translationSettingsReader(kind, () => settings, demoTarget);
@@ -438,9 +553,7 @@ function handleCommitted(segment: UtteranceSegment, engine: TranslationEngine): 
 }
 
 async function startDummy(): Promise<void> {
-  if (readOnly || recorder || recordBusy) return;
-  el.btnDummy.disabled = true;
-  el.btnRecord.disabled = true;
+  if (readOnly || recorder || recordBusy || stt) return;
   try {
     // デモの会話は保存しない（IndexedDB を使わない会議として始める。CLAUDE.md §4-C-3）
     demoDisplayMode = 'dual';
@@ -448,9 +561,9 @@ async function startDummy(): Promise<void> {
     for (const key of TRANSLATION_BANNERS) banners.dismiss(key);
     const engine = createEngine(session.sessionId, 'mock');
     dummyEngine = engine;
-    const adapter = new DummySttAdapter({ speed, onFinished: () => stopDummy() });
+    const adapter = new DummySttAdapter({ speed: () => speed, onFinished: () => stopDummy() });
     stt = adapter;
-    el.btnDummy.textContent = S.demo.buttonPlaying;
+    updateView();
     await adapter.connect({
       singleUseToken: 'dummy',
       keyterms: settings.keyterms,
@@ -465,9 +578,9 @@ async function startDummy(): Promise<void> {
     // 想定外の失敗（会議の作成は IndexedDB が失敗しても続けるため、通常は起きない）。
     // 始めかけた再生を止め、理由を知らせる（Step 4 エラーハンドリング点検）
     if (stt || dummyEngine) stopDummy();
-    banners.show('rec-start', 'error', `デモを開始できませんでした: ${e instanceof Error ? e.message : String(e)}`);
+    banners.show('rec-start', 'error', S.demo.startFailed(e instanceof Error ? e.message : String(e)));
   } finally {
-    updateRecordButtons();
+    updateView();
   }
 }
 
@@ -478,25 +591,30 @@ function stopDummy(): void {
   dummyEngine?.flush();
   dummyEngine = null;
   controller.endLiveSession();
-  el.btnDummy.textContent = S.demo.buttonIdle;
   setConnStatus('idle');
-  updateRecordButtons();
+  updateView();
 }
 
-// ------------------------------------------------------------------ 記録（Step 2: 実音声 → Scribe v3 Live）
+// ------------------------------------------------------------------ 記録（実音声 → Scribe v3 Live）
 
 /**
- * 案内を表示して会議音声とマイクを取得する。音声トラックがなければ再選択ガイドを出して繰り返す。
+ * 案内を表示して会議音声とマイクを取得する。音声トラックがなければ選び直しの案内を出して繰り返す。
+ * 一度うまく取れたら、次からは案内を省く（音声が届かなかったとき・「選び方を見る」からは出す）。
  * キャンセルされたら null。
  */
-async function chooseSources(): Promise<AcquiredSources | null> {
+async function chooseSources(showGuide: boolean): Promise<AcquiredSources | null> {
   let error: string | undefined;
   for (;;) {
-    if (error || !captureGuide.skipped) {
-      if (!(await captureGuide.open(error))) return null;
+    if (showGuide || error || !captureGuide.skipped) {
+      const r = await captureGuide.open({ error, micEnabled: settings.audio.micEnabled });
+      if (!r.proceed) return null;
+      // 「自分のマイクの声も一緒に記録する」は、進んだときだけ設定に入れる（キャンセルしたら変えない）
+      if (r.micEnabled !== settings.audio.micEnabled) setSettings({ ...settings, audio: { ...settings.audio, micEnabled: r.micEnabled } });
     }
     try {
-      return await acquireSources(settings.audio);
+      const sources = await acquireSources(settings.audio);
+      captureGuide.markSucceeded();
+      return sources;
     } catch (e) {
       if (!(e instanceof CaptureError)) throw e;
       if (e.kind === 'cancelled') return null;
@@ -504,19 +622,39 @@ async function chooseSources(): Promise<AcquiredSources | null> {
         error = NO_AUDIO_MESSAGE;
         continue;
       }
-      banners.show('rec-capture', 'error', e.message);
+      banners.show('rec-capture', 'error', e.message, { title: S.banners.captureTitle });
       return null;
     }
   }
 }
 
 function showRecWarning(key: string, message: string | null): void {
-  if (message) banners.show(`rec-${key}`, 'warn', message);
-  else banners.dismiss(`rec-${key}`);
+  if (!message) {
+    banners.dismiss(`rec-${key}`);
+    return;
+  }
+  // マイクが使えないのはお知らせ（会議の音声の記録は続く）。音声を送れなかったのは文字起こしの欠けなので赤
+  if (key === 'mic') banners.show(`rec-${key}`, 'info', message, { title: S.banners.micTitle });
+  else banners.show(`rec-${key}`, 'error', message, { title: S.banners.sttWarnTitle });
 }
 
-async function startRecording(): Promise<void> {
-  if (readOnly || recorder || recordBusy || stt) return;
+function startElapsedTimer(createdAtMs: number): void {
+  stopElapsedTimer();
+  const tick = (): void => {
+    el.recElapsed.textContent = formatDuration((Date.now() - createdAtMs) / 1000);
+  };
+  tick();
+  elapsedTimer = setInterval(tick, 1000);
+}
+
+function stopElapsedTimer(): void {
+  if (elapsedTimer) clearInterval(elapsedTimer);
+  elapsedTimer = null;
+  el.recElapsed.textContent = '';
+}
+
+async function startRecording(showGuide = false): Promise<void> {
+  if (!canRecord || readOnly || recorder || recordBusy || stt) return;
   if (!settings.apiKeys.elevenLabsApiKey.trim()) {
     keyPanel.open();
     return;
@@ -524,13 +662,13 @@ async function startRecording(): Promise<void> {
   recordBusy = true;
   updateRecordButtons();
   try {
-    const sources = await chooseSources();
+    const sources = await chooseSources(showGuide);
     if (!sources) return;
-    for (const key of ['rec-start', 'rec-capture', 'rec-ended', 'rec-stt-buffer', 'rec-stt-discarded', ...TRANSLATION_BANNERS]) banners.dismiss(key);
+    for (const key of ['rec-start', 'rec-capture', 'rec-ended', 'rec-stt-buffer', 'rec-stt-discarded', 'stt-reconnect', ...TRANSLATION_BANNERS]) banners.dismiss(key);
 
     let session: MeetingSession;
     try {
-      session = await controller.startLiveSession(`会議 ${formatDateTime(Date.now())}`, settings.targetLanguage);
+      session = await controller.startLiveSession(`${formatDateTime(Date.now())} の会議`, settings.targetLanguage);
     } catch (e) {
       releaseSources(sources);
       throw e;
@@ -556,11 +694,15 @@ async function startRecording(): Promise<void> {
           showRecWarning(key, message && (key === 'stt-buffer' || key === 'stt-discarded') ? `「${session.title}」: ${message}` : message),
         onEnded: (reason) => {
           finishRecording(rec);
-          banners.show('rec-ended', 'warn', reason);
+          banners.show('rec-ended', 'error', `${reason} ここまでの記録は保存しています。`, {
+            title: S.banners.recEndedTitle,
+            action: { label: S.banners.recordAgain, onClick: () => void startRecording() },
+          });
         },
       }
     );
     recorder = rec;
+    startElapsedTimer(session.createdAtMs);
     updateRecordButtons();
     try {
       await rec.start();
@@ -571,11 +713,18 @@ async function startRecording(): Promise<void> {
       const empty = countSegments(controller.session?.blocks ?? []) === 0;
       finishRecording(rec);
       setConnStatus('error', message);
-      banners.show('rec-start', 'error', `文字起こしを開始できませんでした: ${message}`);
-      if (empty && storedId) await controller.deleteSession(storedId).catch(() => undefined);
+      banners.show('rec-start', 'error', `文字起こしを開始できませんでした: ${message}`, {
+        title: S.banners.recStartTitle,
+        action: { label: S.banners.checkKey, onClick: () => settingsModal.open({ section: 'keys' }) },
+      });
+      if (empty && storedId) {
+        await controller.deleteSession(storedId).catch(() => undefined);
+        // 発言のない会議は消したので、記録の前の画面に戻す
+        if (controller.mode === 'viewing' && controller.storedSessionId === storedId) controller.close();
+      }
     }
   } catch (e) {
-    banners.show('rec-start', 'error', `記録を開始できませんでした: ${e instanceof Error ? e.message : String(e)}`);
+    banners.show('rec-start', 'error', `記録を開始できませんでした: ${e instanceof Error ? e.message : String(e)}`, { title: S.banners.recStartTitle });
   } finally {
     recordBusy = false;
     updateRecordButtons();
@@ -590,9 +739,11 @@ function finishRecording(rec: Recorder): void {
   recordEngine?.flush();
   recordEngine = null;
   controller.endLiveSession();
+  stopElapsedTimer();
   setConnStatus('idle');
   // 音声を捨てた警告（rec-stt-buffer・rec-stt-discarded）は記録に欠けがあることを示すため残す（再監査 Nit-5）
   banners.dismiss('rec-mic');
+  banners.dismiss('stt-reconnect');
   audioMonitor.update({ tabLevel: 0, micLevel: 0, isSpeechActive: false, hasTabAudioTrack: false }, false);
   updateRecordButtons();
 }
@@ -612,14 +763,42 @@ async function stopRecording(): Promise<void> {
   }
 }
 
-// ------------------------------------------------------------------ モーダル・履歴
+// ------------------------------------------------------------------ パネル・履歴
+
+/** 保存している会議をすべて読み込む（「すべて書き出す」） */
+async function loadAllSessions(): Promise<MeetingSession[]> {
+  await controller.flush();
+  const list = await repo.listSessions();
+  const sessions: MeetingSession[] = [];
+  for (const s of list) {
+    const session = await controller.loadSession(s.sessionId, !readOnly);
+    if (session) sessions.push(session);
+  }
+  return sessions;
+}
+
+/** このブラウザのキーと記録をすべて消す（設定の「データ」）。記録中・デモの再生中は消さない */
+async function deleteKeysAndRecords(): Promise<void> {
+  if (readOnly || recorder || recordBusy || stt) throw new Error(S.settings.data.deleteAllLive);
+  await controller.deleteAllSessions();
+  liveUsage.clear();
+  setSettings({ ...settings, apiKeys: { elevenLabsApiKey: '', anthropicApiKey: '' } });
+}
 
 const settingsModal = initSettingsModal({
   getSettings: () => settings,
-  onSave: (next) => {
-    if (next.translationMode !== 'off') saveLastOnMode(next.translationMode);
+  getLastOnMode: loadLastOnMode,
+  onSave: (next, quality) => {
+    if (readOnly) return false;
+    saveLastOnMode(quality);
+    if (!saveSettings(next)) return false;
     setSettings(next);
+    return true;
   },
+  countSessions: () => repo.listSessions().then((l) => l.length, () => null),
+  canDeleteAll: () => !readOnly && !recorder && !recordBusy && !stt,
+  onExportAll: async () => downloadAllSessionsJson(await loadAllSessions()),
+  onDeleteAll: deleteKeysAndRecords,
 });
 
 function exportSession(session: MeetingSession, format: 'json' | 'md'): void {
@@ -627,7 +806,7 @@ function exportSession(session: MeetingSession, format: 'json' | 'md'): void {
   else downloadSessionMarkdown(session);
 }
 
-/** 閲覧中の会議の翻訳中の発言を「中断」として表示し直す。失敗しても reject を残さず、バナーで知らせる */
+/** 閲覧中の会議の翻訳中の発言を「中断」として表示し直す。失敗しても reject を残さず、帯で知らせる */
 function settleShownTranslations(): void {
   controller.settleShownTranslations().catch((e: unknown) => {
     const message = e instanceof Error ? e.message : String(e);
@@ -645,7 +824,7 @@ const historyDrawer = initHistoryDrawer({
   canDelete: () => !readOnly,
   onOpenSession: async (sessionId) => {
     if (controller.mode === 'live') {
-      if (!confirm(recorder ? '記録を停止して、この会議を開きますか？' : 'デモを止めて、この会議を開きますか？')) {
+      if (!confirm(recorder ? S.history.confirmOpenWhileRecording : S.history.confirmOpenWhileDemo)) {
         return false;
       }
       if (recorder) await stopRecording();
@@ -653,7 +832,7 @@ const historyDrawer = initHistoryDrawer({
     }
     const settleInterrupted = !readOnly;
     const ok = await controller.openSession(sessionId, settleInterrupted);
-    if (!ok) banners.show('history', 'error', '会議データが見つかりませんでした。');
+    if (!ok) banners.show('history', 'error', S.history.notFound, { title: S.banners.historyTitle });
     // 閲覧専用として開いている間に主タブへ切り替わった場合は、完了しなくなった翻訳を「中断」として扱い直す
     else if (!settleInterrupted && !readOnly) settleShownTranslations();
     return true;
@@ -663,7 +842,7 @@ const historyDrawer = initHistoryDrawer({
     liveUsage.delete(sessionId);
   },
   onExport: exportSession,
-  onError: (message) => banners.show('history', 'error', `履歴操作に失敗しました: ${message}`),
+  onError: (message) => banners.show('history', 'error', message, { title: S.banners.historyTitle }),
 });
 
 const keyPanel = initKeyPanel({
@@ -694,6 +873,18 @@ const welcome = initWelcome({
   },
 });
 
+const ready = initReady({
+  onRecord: () => void startRecording(),
+  onCaptureHelp: () => void startRecording(true),
+  onDemo: () => {
+    if (!readOnly && !stt) void startDummy();
+  },
+  onAddTranslationKey: () => {
+    if (!readOnly) settingsModal.open({ section: 'keys', focus: 'anthropic' });
+  },
+  onOpenHistory: () => void historyDrawer.open(),
+});
+
 /** デモを止めて、キーの設定パネルを開く */
 function demoToKeyPanel(): void {
   if (stt) stopDummy();
@@ -703,18 +894,13 @@ function demoToKeyPanel(): void {
 
 // ------------------------------------------------------------------ イベント
 
-el.demoStop.textContent = S.demo.stop;
-el.demoSetKey.textContent = S.demo.setKey;
+initMenu(el.btnExportMenu, el.exportMenu);
+initMenu(el.btnViewMenu, el.viewMenu, { closeOnItem: false });
+
 el.demoStop.addEventListener('click', () => {
   if (stt) stopDummy();
 });
 el.demoSetKey.addEventListener('click', demoToKeyPanel);
-
-el.btnDummy.addEventListener('click', () => {
-  if (readOnly) return;
-  if (stt) stopDummy();
-  else void startDummy();
-});
 
 el.btnRecord.addEventListener('click', () => {
   if (readOnly || recordBusy || recordStopping) return;
@@ -727,17 +913,6 @@ el.btnMic.addEventListener('click', () => {
   setSettings({ ...settings, audio: { ...settings.audio, micEnabled: !settings.audio.micEnabled } });
 });
 
-el.btnVad.addEventListener('click', () => {
-  if (readOnly) return;
-  setSettings({ ...settings, audio: { ...settings.audio, vadEnabled: !settings.audio.vadEnabled } });
-});
-
-el.vadSensitivity.addEventListener('change', () => {
-  if (readOnly) return;
-  const thresholdDb = clamp(-Number(el.vadSensitivity.value), AUDIO_LIMITS.thresholdDb);
-  setSettings({ ...settings, audio: { ...settings.audio, thresholdDb } });
-});
-
 el.dummySpeed.addEventListener('change', () => {
   speed = Number(el.dummySpeed.value) || 1;
 });
@@ -745,7 +920,7 @@ el.dummySpeed.addEventListener('change', () => {
 el.btnTranslation.addEventListener('click', () => {
   if (el.btnTranslation.disabled) return;
   if (!hasAnthropicKey(settings)) {
-    if (!readOnly) settingsModal.open('anthropic');
+    if (!readOnly) settingsModal.open({ section: 'keys', focus: 'anthropic' });
     return;
   }
   if (settings.translationMode === 'off') {
@@ -785,21 +960,21 @@ el.btnFollow.addEventListener('click', () => {
 
 el.btnExportJson.addEventListener('click', () => {
   const s = currentSession();
-  if (s) exportSession(s, 'json');
+  if (s && !controller.isEphemeral) exportSession(s, 'json');
 });
 el.btnExportMd.addEventListener('click', () => {
   const s = currentSession();
-  if (s) exportSession(s, 'md');
+  if (s && !controller.isEphemeral) exportSession(s, 'md');
 });
 el.btnCopyMd.addEventListener('click', () => {
   const s = currentSession();
-  if (!s) return;
+  if (!s || controller.isEphemeral) return;
   copySessionMarkdown(s).then(
     () => {
-      el.btnCopyMd.textContent = 'コピー済';
-      setTimeout(() => (el.btnCopyMd.textContent = 'MDコピー'), 1500);
+      el.btnExportMenu.textContent = S.header.copied;
+      setTimeout(() => (el.btnExportMenu.textContent = S.header.exportMenu), 1500);
     },
-    () => banners.show('clipboard', 'error', 'クリップボードへのコピーに失敗しました。')
+    () => banners.show('clipboard', 'error', S.header.copyFailed)
   );
 });
 
@@ -820,29 +995,29 @@ window.addEventListener('beforeunload', (e) => {
   e.returnValue = '';
 });
 
-// 想定外の失敗の受け皿（Step 4）。各処理は自分で失敗を扱うが、取りこぼした場合も黙って失敗させず、バナーで知らせる。
+// 想定外の失敗の受け皿（Step 4）。各処理は自分で失敗を扱うが、取りこぼした場合も黙って失敗させず、帯で知らせる。
 // 文字起こし・保存は止めない。内容はログに出さない（API キー・発言を含みうるため: CLAUDE.md §3-1）
 window.addEventListener('unhandledrejection', (e) => {
   const reason: unknown = e.reason;
-  banners.show('unexpected', 'error', `予期しないエラーが発生しました: ${reason instanceof Error ? reason.message : String(reason)}`);
+  banners.show('unexpected', 'error', `予期しないエラーが発生しました: ${reason instanceof Error ? reason.message : String(reason)}`, {
+    title: S.banners.unexpectedTitle,
+  });
 });
 
 // ------------------------------------------------------------------ 起動
 
+if (!canRecord) banners.show('unsupported', 'info', S.banners.unsupported, { title: S.banners.unsupportedTitle });
 applySettingsToUi();
-timeline.reset([], EMPTY_MESSAGE);
+timeline.reset([], S.timeline.waiting);
 updateView();
 updateSessionBar();
 setConnStatus('idle');
-updateRecordButtons();
 el.btnSettings.disabled = true;
 welcome.setKeyButton.disabled = true;
 void claimPrimaryTab(() => {
   // 主タブが閉じられて、このタブが主タブになった。閲覧専用の間に保存された設定を読み込み直す
   readOnly = false;
   settings = loadSettings();
-  applySettingsToUi();
-  updateView();
   applyTabRole();
   // 翻訳していた主タブが閉じられたため、閲覧中の会議の翻訳中の発言は完了しない。「中断」として表示し直す
   settleShownTranslations();
@@ -850,4 +1025,5 @@ void claimPrimaryTab(() => {
   // 待機中にすでに主タブへ切り替わっていた場合は、閲覧専用に戻さない
   if (primary) readOnly = false;
   applyTabRole();
+  updateSessionBar();
 });

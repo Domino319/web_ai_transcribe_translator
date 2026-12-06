@@ -39,7 +39,8 @@ export class DummySttAdapter implements SttProviderAdapter {
 
   constructor(
     private readonly options: {
-      speed: number;
+      /** 再生速度（呼ぶたびに今の値を読む。再生中に変えてもよい） */
+      speed: () => number;
       onFinished: () => void;
       script?: DummyLine[];
     }
@@ -71,7 +72,7 @@ export class DummySttAdapter implements SttProviderAdapter {
   }
 
   private schedule(fn: () => void, ms: number): void {
-    this.timer = setTimeout(fn, ms / this.options.speed);
+    this.timer = setTimeout(fn, ms / this.options.speed());
   }
 
   private playLine(index: number): void {

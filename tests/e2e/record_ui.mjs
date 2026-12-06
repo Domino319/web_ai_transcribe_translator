@@ -77,12 +77,20 @@ try {
     localStorage.setItem('meeting-translator.skipCaptureGuide.v1', '1'); true`);
   await navigate();
   await waitFor(`!document.getElementById('btn-settings').disabled`, 15_000, '主タブ');
-  check('キー設定済みはいつもの画面（ようこそ画面を出さない）', await ev(`document.getElementById('welcome').hidden && !document.getElementById('timeline-wrap').hidden`));
+  check('キー設定済みはいつもの画面（ようこそ画面を出さず、記録の前の画面）', await ev(`document.getElementById('welcome').hidden && !document.getElementById('ready').hidden`));
   check('翻訳 ON で起動', await ev(`document.getElementById('btn-translation').textContent === '翻訳: ON'`));
 
   // ================================================================ 1. すべてうまくいく場合
   console.log('\n--- 1. すべてうまくいく場合');
   await startRecording();
+  // 記録中の画面（Phase 2 / Step 2。UX 案の画面 4）
+  const isShown = (id) => ev(`(() => { const e = document.getElementById('${id}'); return !!e && !e.closest('[hidden]') && e.getClientRects().length > 0; })()`);
+  check('記録中: 経過時間・音量・停止のボタンを出す', (await isShown('rec-elapsed')) && (await isShown('audio-group')) && (await ev(`document.getElementById('btn-record').textContent`)) === '■ 停止');
+  check('記録中: 会議の情報の行に「記録中」と日時のタイトル', (await ev(`document.getElementById('session-badge').textContent`)) === '記録中' && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2} の会議$/.test(await ev(`document.getElementById('session-title').textContent`)));
+  check('記録中: 翻訳の方式と翻訳先を示す', (await ev(`document.getElementById('translation-note').textContent`)) === '翻訳: 日本語へ（Haiku → Opus）', await ev(`document.getElementById('translation-note').textContent`));
+  // 記録中にタイトルを変える（ほかの書き込みと同じ順番で保存される）
+  await ev(`document.getElementById('session-title').click(); const i = document.getElementById('session-title-input'); i.value = '計画会議（記録中に変更）'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); true`);
+  check('記録中: タイトルを変えられる', (await ev(`document.getElementById('session-title').textContent`)) === '計画会議（記録中に変更）');
   // 同じ話者の英語 3 文 → 話者交代（英語）→ 翻訳先と同じ日本語（スキップ）
   const lines = [
     ['Thanks everyone for joining the planning meeting today.', 'eng', 'speaker_0'],
@@ -95,6 +103,8 @@ try {
   await sleep(1500);
   await stopRecording();
   const { session, segs } = await readSettledSession(lines.length, 0);
+  check('記録中に変えたタイトルが IndexedDB に保存される', session.title === '計画会議（記録中に変更）', session.title);
+  check('停止後: 経過時間・音量を隠す', await ev(`document.getElementById('rec-elapsed').hidden && document.getElementById('audio-group').hidden`));
 
   check('保存: 5 発言がすべて IndexedDB に保存される（原文）', segs.length === lines.length && lines.every(([t]) => segs.some((g) => g.originalText === t)), `${segs.length} 件`);
   check('保存: 同じ話者の連続発言は 1 ブロック', session.blocks.length === 2, `${session.blocks.length} ブロック`);
@@ -141,6 +151,7 @@ try {
   check('429: 失敗のあとも文字起こしは止まらない（「文字起こし中」のまま）', (await connStatus()) === TRANSCRIBING, await connStatus());
   const warn429 = await banners('warn');
   check('429: 黄色の帯（翻訳だけの問題）が出る', warn429.includes('文字起こしと保存は継続しています'), warn429);
+  check('429: 帯の見出しと「設定を開く」', (await ev(`document.querySelector('#banners .banner-warn .banner-title')?.textContent`)) === '翻訳のエラー' && (await ev(`document.querySelector('#banners .banner-warn .banner-action')?.textContent`)) === '設定を開く');
   check('429: 赤い帯（文字起こし・音声の問題）は出ない', (await banners('error')) === '', await banners('error'));
   await stopRecording();
   const r429 = await readSettledSession(before429.length + after429.length, 1);
