@@ -21,7 +21,7 @@ import { acquireSources, Recorder, releaseSources, type AcquiredSources } from '
 import { claimPrimaryTab } from './app/tabLock';
 import { CaptureError } from './audio/displayCapture';
 import { DummySttAdapter } from './mock/dummySttAdapter';
-import { demoTargetLanguage, MockTranslationProvider } from './mock/mockTranslation';
+import { demoSettings, demoTargetLanguage, MockTranslationProvider, type DemoTargetLanguage } from './mock/mockTranslation';
 import {
   AUDIO_LIMITS,
   clamp,
@@ -149,7 +149,7 @@ function hasElevenLabsKey(): boolean {
 }
 
 /** デモの翻訳先（訳文を用意した ja / en に寄せる。保存済みの設定は変えない: Step 1 監査 N-2） */
-function demoTarget(): string {
+function demoTarget(): DemoTargetLanguage {
   return demoTargetLanguage(settings.targetLanguage, document.documentElement.lang);
 }
 
@@ -160,13 +160,7 @@ function demoTarget(): string {
  */
 function viewSettings(): AppSettings {
   if (!controller.isEphemeral) return settings;
-  return {
-    ...settings,
-    translationMode: 'haiku_opus',
-    targetLanguage: demoTarget(),
-    apiKeys: { elevenLabsApiKey: '', anthropicApiKey: '' },
-    ui: { ...settings.ui, displayMode: demoDisplayMode },
-  };
+  return { ...demoSettings(settings, demoTarget()), ui: { ...settings.ui, displayMode: demoDisplayMode } };
 }
 const NO_AUDIO_MESSAGE =
   '共有に音声が含まれていませんでした。もう一度選び直してください。ブラウザ版の会議は「タブ」を選んで「タブの音声も共有する」を、デスクトップアプリの会議は「画面全体」を選んで「システムの音声も共有する」をオンにしてください（「ウィンドウ」を選ぶと音声を共有できない場合があります）。';
@@ -408,8 +402,9 @@ function createEngine(sessionId: string, kind: 'anthropic' | 'mock'): Translatio
   // 翻訳が成功しても警告は自動では消さない（訳文のない発言があったことを残す。× で閉じるか、次の記録・デモの開始で消える）
   const showError = (key: string, label: string) => (message: string): void =>
     banners.show(key, 'warn', `⚠ ${label}: ${message} — 文字起こしと保存は継続しています（失敗した発言は原文のみ、または仮訳のまま保存されます）。`);
-  // デモ（mock）は表示用の設定で翻訳し、使用量・費用を数えない
-  const getSettings = kind === 'anthropic' ? (): AppSettings => settings : viewSettings;
+  // デモ（mock）はいつもデモ用の設定（キーは空）で翻訳し、使用量・費用を数えない。
+  // viewSettings は渡さない: デモを閉じたあとに残った処理が本物の設定（キー・翻訳先）を読まないように（Step 1 の再監査 N-b）
+  const getSettings = kind === 'anthropic' ? (): AppSettings => settings : (): AppSettings => demoSettings(settings, demoTarget());
   return new TranslationEngine(
     kind === 'anthropic' ? anthropicTranslator : mockTranslator,
     getSettings,

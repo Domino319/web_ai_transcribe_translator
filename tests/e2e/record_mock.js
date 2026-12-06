@@ -3,13 +3,20 @@
 // 外への通信だけをページの中で差し替える。本物の ElevenLabs・Anthropic には接続しない。
 // - トークン発行（/api/elevenlabs/token）: 偽のトークンを返す
 // - Scribe の WebSocket: __fake.say() で committed・with_timestamps・diarized を送る偽物
-// - Anthropic: 呼び出しを記録し、決まった訳文と usage を返す
+// - Anthropic: 呼び出しを記録し、決まった訳文と usage を返す。精製は <segment id="N"> ごとの <source> の文を訳文に入れて返す
+//   （「精製: <元の文>」）。__fake.anthFail を入れると、その間はエラーを返す（翻訳の失敗の確認用）
 // - 会議の音声: 発振器の音（getDisplayMedia の差し替え）
 (() => {
   window.__csp = [];
   document.addEventListener('securitypolicyviolation', (e) => window.__csp.push(e.violatedDirective + ' ' + e.blockedURI));
 
-  const F = (window.__fake = { tokenRequests: [], anth: [], sockets: [], sends: 0 });
+  /**
+   * anthFail: null ならうまくいく。{ status, retryAfter?, only? } を入れると、その間は Anthropic がエラーを返す
+   *   status: 429・401 など / retryAfter: retry-after ヘッダー（秒） / only: 'haiku' か 'opus' なら、そのモデルの呼び出しだけ失敗させる
+   * anthFailures: 失敗を返した回数
+   */
+  const F = (window.__fake = { tokenRequests: [], anth: [], sockets: [], sends: 0, anthFail: null, anthFailures: 0 });
+  const ERROR_TYPES = { 401: 'authentication_error', 429: 'rate_limit_error' };
 
   const realFetch = window.fetch.bind(window);
   const jsonResponse = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -24,11 +31,21 @@
     if (url.startsWith('https://api.anthropic.com/')) {
       const headers = new Headers(init?.headers);
       const req = JSON.parse(String(init?.body ?? '{}'));
+      const fail = F.anthFail;
+      if (fail && (!fail.only || String(req.model ?? '').includes(fail.only))) {
+        F.anthFailures++;
+        F.anth.push({ model: req.model, apiKey: headers.get('x-api-key'), failed: fail.status });
+        const h = { 'content-type': 'application/json' };
+        if (fail.retryAfter !== undefined) h['retry-after'] = String(fail.retryAfter);
+        const body = { type: 'error', error: { type: ERROR_TYPES[fail.status] ?? 'api_error', message: 'fake error for e2e' }, request_id: 'req_fake' };
+        return new Response(JSON.stringify(body), { status: fail.status, headers: h });
+      }
       const text = allStrings(req.messages).join('\n');
-      const ids = [...text.matchAll(/<segment id="(\d+)"/g)].map((m) => m[1]);
-      const refine = ids.length > 0;
-      const out = refine ? ids.map((id) => `<t id="${id}">精製した訳 ${id}</t>`).join('\n') : '仮の訳です';
-      const usage = refine ? { input_tokens: 300, output_tokens: 20 * ids.length, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } : { input_tokens: 120, output_tokens: 8 };
+      // <segment id="N" ...> の <source>元の文</source> を読み、id ごとに元の文を訳文に入れて返す（正しい発言に入ったかを確かめるため）
+      const segs = [...text.matchAll(/<segment id="(\d+)"[^>]*>\s*<source>([\s\S]*?)<\/source>/g)].map((m) => ({ id: m[1], source: m[2] }));
+      const refine = segs.length > 0;
+      const out = refine ? segs.map((g) => `<t id="${g.id}">精製: ${g.source}</t>`).join('\n') : '仮の訳です';
+      const usage = refine ? { input_tokens: 300, output_tokens: 20 * segs.length, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } : { input_tokens: 120, output_tokens: 8 };
       F.anth.push({ model: req.model, apiKey: headers.get('x-api-key'), usage });
       return jsonResponse({ id: 'msg_fake', type: 'message', role: 'assistant', model: req.model, stop_reason: 'end_turn', content: [{ type: 'text', text: out }], usage });
     }

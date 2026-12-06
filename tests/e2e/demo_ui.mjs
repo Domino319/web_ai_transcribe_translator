@@ -47,10 +47,15 @@ try {
   check('説明文（meta description）も同じ基準（W-2）', await ev(`(() => { const d = document.querySelector('meta[name=description]').content; return !d.includes('ブラウザの外') && d.includes('運営者のサーバーには保存しません'); })()`));
 
   // ---- 1b. 閲覧専用のタブ: ようこそ画面のボタンは押せず、理由を title に出す（N-4）
+  // 決め打ちの sleep で待たない（再監査 W-a）。待つ条件を順に書く:
+  // ① もう 1 つのタブが読み込まれ、主タブのロックを待つ列に並ぶ（このタブがロックを持っている間）
+  // ② このタブを読み込み直すとロックが手放され、待っていたタブが主タブになる。読み込み直したこのタブは閲覧専用になり、
+  //    claimPrimaryTab のあとの applyTabRole で理由の文（title）が入る
+  const LOCK = 'meeting-translator.primary-tab';
   const targetId = (await cdp('Target.createTarget', { url: APP })).result.targetId;
-  await sleep(1500); // もう 1 つのタブが主タブになるのを待つ
+  await waitFor(`navigator.locks.query().then((q) => q.held.some((l) => l.name === '${LOCK}') && q.pending.some((l) => l.name === '${LOCK}'))`, 15_000, 'もう 1 つのタブがロックを待つ');
   await navigate();
-  await sleep(1000);
+  await waitFor(`document.getElementById('welcome-set-key').title.includes('閲覧専用')`, 15_000, '閲覧専用の理由の文');
   const ro = await ev(`(() => { const k = document.getElementById('welcome-set-key'), d = document.getElementById('welcome-demo');
     return { key: k.disabled, keyTitle: k.title, demo: d.disabled }; })()`);
   check('閲覧専用: 「キーを設定する」は押せない・理由を title に出す', ro.key && ro.keyTitle.includes('閲覧専用') && ro.demo, JSON.stringify(ro));

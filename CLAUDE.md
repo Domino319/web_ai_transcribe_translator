@@ -133,7 +133,7 @@
   - **Step 3（公開の準備）:** 連打対策、利用規約・プライバシーポリシーのページ、README、CSP の見直し、秘密情報の点検、独自ドメインの設定（wrangler.jsonc）。
   - **Step 4（公開）:** Cloudflare Access を外す手順、vertalingo.app の転送、本番での確認、ロールバックの手順。
   - **Step 5（音声 2 系統）:** オン・オフできる選択肢として。§3 の 9 を守る。
-  - **Step 6（表示の言語）:** 日本語 / 英語の UI。
+  - **Step 6（表示の言語）:** 日本語 / 英語の UI。Worker のエラーは種類（コード）だけを返し、文は画面の側で選ぶ形にする（Worker が src/ui/strings.ts を読み込まないようにする。contracts.ts の ApiErrorResponse の変更を伴う。Step 1 の再監査 N-a）。
   - **Step 7（話者名の変更・翻訳の追加方式）:** 話者名の変更、ブラウザ内蔵翻訳、OpenAI / Gemini。翻訳層の契約を方式に依存しない形に広げる。
 
 ### Role 3: Reviewer（監査役）

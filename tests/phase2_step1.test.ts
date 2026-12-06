@@ -1,7 +1,7 @@
 /** Phase 2 / Step 1: デモの会話を保存しないこと（CLAUDE.md §4-C-3）と、キーの形の案内の模擬テスト */
 import type { AppSettings, MeetingSession, SessionRepository, TranslationProviderAdapter, UtteranceSegment } from '../src/types/contracts';
 import { SessionController } from '../src/app/sessionController';
-import { demoTargetLanguage } from '../src/mock/mockTranslation';
+import { demoSettings, demoTargetLanguage } from '../src/mock/mockTranslation';
 import { createDefaultSettings, effectiveDisplayMode, isTranslationEffective } from '../src/settings/settingsStore';
 import { TranslationEngine } from '../src/translation/translationEngine';
 import { looksLikeElevenLabsKey } from '../src/ui/keyPanel';
@@ -185,6 +185,43 @@ check('本物の翻訳（keyless なし）はキーがなければ送らない',
 // ---------------------------------------------------------------- N-2: デモの翻訳先は訳文を用意した ja / en に寄せる
 check('デモの翻訳先: ja・en はそのまま', demoTargetLanguage('ja', 'ja') === 'ja' && demoTargetLanguage('en', 'ja') === 'en');
 check('デモの翻訳先: ほかの言語は画面の言語に寄せる', demoTargetLanguage('de', 'ja') === 'ja' && demoTargetLanguage('fr', 'en-US') === 'en' && demoTargetLanguage('zh', '') === 'ja');
+
+// ---------------------------------------------------------------- 再監査 N-b: デモを閉じたあとに残った翻訳の処理も、本物の設定を読まない
+// main.ts と同じ組み立て: 画面の表示は viewSettings（デモの間だけデモの設定）、デモの翻訳エンジンはいつも demoSettings
+const realSettings: AppSettings = { ...createDefaultSettings(), translationMode: 'haiku_opus', targetLanguage: 'de', apiKeys: { elevenLabsApiKey: 'sk_real_el', anthropicApiKey: 'sk-ant-real' } };
+check('demoSettings: 両方のキーは空・翻訳 ON・翻訳先はデモの翻訳先', (() => {
+  const d = demoSettings(realSettings, 'ja');
+  return d.apiKeys.elevenLabsApiKey === '' && d.apiKeys.anthropicApiKey === '' && d.translationMode === 'haiku_opus' && d.targetLanguage === 'ja';
+})());
+check('demoSettings: 元の設定（保存する設定）は変えない', realSettings.apiKeys.anthropicApiKey === 'sk-ant-real' && realSettings.targetLanguage === 'de');
+let demoOpen = true;
+const viewSettings = (): AppSettings => (demoOpen ? demoSettings(realSettings, 'ja') : realSettings);
+const lateCalls: { apiKey: string; target: string; afterClose: boolean }[] = [];
+let releaseDraft: () => void = () => undefined;
+const draftGate = new Promise<void>((r) => (releaseDraft = r));
+const slowProvider: TranslationProviderAdapter = {
+  translateDraft: async (p) => {
+    await draftGate; // デモを閉じるまで仮訳を返さない
+    lateCalls.push({ apiKey: p.apiKey, target: p.targetLanguage, afterClose: !demoOpen });
+    return { translatedText: '訳', model: 'mock-haiku', inputTokens: 1, outputTokens: 1 };
+  },
+  refineSegments: async (p) => {
+    lateCalls.push({ apiKey: p.apiKey, target: p.targetLanguage, afterClose: !demoOpen });
+    return { refinedBySegmentId: Object.fromEntries(p.segments.map((x) => [x.segmentId, '精製'])), model: 'mock-opus', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0 };
+  },
+};
+const demoEngine = new TranslationEngine(slowProvider, () => demoSettings(realSettings, 'ja'), hooks, { keyless: true });
+for (let i = 0; i < 4; i++) demoEngine.onCommitted(segment(`late${i}`, 'speaker_0', `This is a fairly long sentence number ${i} for the refine batch.`), true);
+await new Promise((r) => setTimeout(r, 20));
+demoOpen = false; // デモを閉じる（controller.close() で isEphemeral が false になる）
+check('デモを閉じると、画面の表示の設定は本物に戻る（viewSettings の動きは変えない）', viewSettings().apiKeys.anthropicApiKey === 'sk-ant-real');
+releaseDraft();
+await new Promise((r) => setTimeout(r, 100));
+demoEngine.flush(); // 停止したときと同じく、残った精製を送る
+await new Promise((r) => setTimeout(r, 100));
+const after = lateCalls.filter((c) => c.afterClose);
+check('デモを閉じたあとに残った処理でも、偽物の翻訳に渡るキーは空', after.length > 0 && after.every((c) => c.apiKey === ''), JSON.stringify(lateCalls));
+check('デモを閉じたあとに残った処理でも、翻訳先はデモの翻訳先のまま', after.every((c) => c.target === 'ja'), JSON.stringify(after));
 
 // ---------------------------------------------------------------- N-4: キーの ID を貼った場合の Worker のエラー
 const KEY_ID = 'a'.repeat(64);

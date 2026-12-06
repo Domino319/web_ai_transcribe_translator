@@ -5,7 +5,7 @@
  * ダミー会話再生で本物と同じ翻訳エンジン（src/translation/translationEngine.ts）を動かし、
  * 短文フィルタ・ターン集約を費用をかけずに画面で確かめるために使う（Step 3）。
  */
-import type { TranslationProviderAdapter, TranslationResult } from '../types/contracts';
+import type { AppSettings, TranslationProviderAdapter, TranslationResult } from '../types/contracts';
 import { DUMMY_SCRIPT, type DummyLine } from './dummyScript';
 
 export const MOCK_DRAFT_MODEL = 'mock-haiku';
@@ -27,6 +27,20 @@ export function demoTargetLanguage(target: string, uiLanguage: string): DemoTarg
   const t = target.trim().toLowerCase();
   if (t === 'ja' || t === 'en') return t;
   return uiLanguage.trim().toLowerCase().startsWith('en') ? 'en' : 'ja';
+}
+
+/**
+ * デモの翻訳に使う設定。翻訳 ON・両方のキーは空・翻訳先はデモの翻訳先（demoTarget）。
+ * デモの翻訳エンジンは、デモを閉じたあとに残った処理でもこれを読む。本物のキーと保存済みの翻訳先が
+ * ダミーの翻訳に渡る道を作らないため（Step 1 の再監査 N-b）。画面の表示の設定（ui）は base のまま
+ */
+export function demoSettings(base: AppSettings, demoTarget: DemoTargetLanguage): AppSettings {
+  return {
+    ...base,
+    translationMode: 'haiku_opus',
+    targetLanguage: demoTarget,
+    apiKeys: { elevenLabsApiKey: '', anthropicApiKey: '' },
+  };
 }
 
 function findLine(originalText: string): DummyLine | undefined {
