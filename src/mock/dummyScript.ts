@@ -1,6 +1,8 @@
 /**
- * Step 1 専用: ダミー会話スクリプト（実 API 接続なし）
- * 話者交代・同一話者の連続発話・短い相槌・多言語混在・翻訳エラーを含む。
+ * デモの会話スクリプト（実 API 接続なし）
+ * 話者交代・同一話者の連続発話・短い相槌・多言語混在を含む。
+ * 翻訳の失敗の例は入れない（初めての人が見るデモで警告を出さないため。2026-12-06 決定。
+ * 失敗しても文字起こしと保存が続くことは、模擬テストと実 API のテストで確かめる）。
  * 訳文は翻訳先 'ja'（英中→日）と 'en'（日→英）のみ用意している。
  */
 
@@ -10,8 +12,6 @@ export interface DummyLine {
   text: string;
   /** 翻訳先言語ごとのダミー訳: draft = Haiku 仮訳想定, refined = Opus 精製訳想定 */
   translations?: Partial<Record<'ja' | 'en', { draft: string; refined: string }>>;
-  /** 翻訳 API 障害（429 等）をシミュレートする */
-  simulateTranslationError?: boolean;
   /** 前の発話からの間（ms, 等倍時） */
   gapMs?: number;
 }
@@ -121,7 +121,12 @@ export const DUMMY_SCRIPT: DummyLine[] = [
     speakerId: 'speaker_0',
     language: 'en',
     text: "That would be great. Let's make the load test a blocker for the release decision.",
-    simulateTranslationError: true,
+    translations: {
+      ja: {
+        draft: 'それは助かります。負荷テストをリリース判断の条件にしましょう。',
+        refined: 'それは助かります。負荷テストの完了をリリース判断の前提条件にしましょう。',
+      },
+    },
   },
   {
     speakerId: 'speaker_0',

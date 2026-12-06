@@ -2,12 +2,15 @@
  * エントリーポイント（Phase 1 / Step 3）
  * - 記録: 会議音声＋マイク → AudioWorklet（PCM・VAD）→ ElevenLabs Scribe v3 Live → 表示・IndexedDB 保存
  * - 翻訳: committed の発言を翻訳エンジン（Haiku 仮訳 → Opus 精製）に渡す。翻訳は保存・文字起こしと切り離して非同期に行う
- * - ダミー再生: UI 確認用に Step 1 のダミー STT を残す。翻訳はダミーのプロバイダーで同じエンジンを動かす（費用なし）
+ * - デモ（Phase 2 / Step 1）: 用意された会話をダミー STT で再生する。翻訳はダミーのプロバイダーで同じエンジンを動かす。
+ *   API を呼ばず、IndexedDB に保存せず、費用も出さない（CLAUDE.md §4-C-3）
+ * - キー未設定ならようこそ画面、設定済みならいつもの画面（Phase 2 / Step 1。§4-C-1）
  */
 import './styles.css';
 import type {
   AppSettings,
   ConnectionStatus,
+  DisplayMode,
   MeetingSession,
   SessionUsageMetrics,
   TranslationStatus,
@@ -42,7 +45,10 @@ import { Banners } from './ui/banners';
 import { initCaptureGuide } from './ui/captureGuide';
 import { byId } from './ui/dom';
 import { initHistoryDrawer } from './ui/historyDrawer';
+import { initKeyPanel } from './ui/keyPanel';
 import { initSettingsModal } from './ui/settingsModal';
+import { S } from './ui/strings';
+import { initWelcome } from './ui/welcome';
 import { Timeline } from './ui/timeline';
 import { AnthropicTranslationProvider } from './translation/anthropicTranslationProvider';
 import { sttCostUsd } from './translation/pricing';
@@ -74,6 +80,12 @@ const el = {
   timelineList: byId('timeline-list', HTMLDivElement),
   newBadge: byId('new-badge', HTMLButtonElement),
   banners: byId('banners', HTMLDivElement),
+  sessionBar: byId('session-bar', HTMLDivElement),
+  timelineWrap: byId('timeline-wrap', HTMLElement),
+  demoBar: byId('demo-bar', HTMLDivElement),
+  demoText: byId('demo-text', HTMLSpanElement),
+  demoStop: byId('demo-stop', HTMLButtonElement),
+  demoSetKey: byId('demo-set-key', HTMLButtonElement),
 };
 const displayButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-display]'));
 const fontButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-font]'));
@@ -123,11 +135,32 @@ const mockTranslator = new MockTranslationProvider(() => speed);
 const anthropicTranslator = new AnthropicTranslationProvider();
 /** 記録中の翻訳エンジン（記録ごとに作る） */
 let recordEngine: TranslationEngine | null = null;
-/** ダミー再生中の翻訳エンジン */
+/** デモ再生中の翻訳エンジン */
 let dummyEngine: TranslationEngine | null = null;
+/** デモの表示モード（デモでは翻訳を ON にして見せる。保存済みの表示設定は変えない） */
+let demoDisplayMode: DisplayMode = 'dual';
 
 const EMPTY_MESSAGE =
-  '「● 記録開始」で会議の音声を文字起こしします（「▶ ダミー会話再生」は画面確認用のシミュレーションです）。過去の会議は「履歴」から開けます。';
+  '「● 記録開始」で会議の音声を文字起こしします（「▶ デモを再生」は画面の見え方を確かめるための用意された会話です）。過去の会議は「履歴」から開けます。';
+
+/** ElevenLabs のキーが設定済みか（未設定ならようこそ画面を出す） */
+function hasElevenLabsKey(): boolean {
+  return settings.apiKeys.elevenLabsApiKey.trim() !== '';
+}
+
+/**
+ * 画面の表示と翻訳に使う設定。デモの会議を表示している間は翻訳 ON・ダミーの翻訳として扱う。
+ * デモのキーの欄は、ダミーの翻訳プロバイダー（MockTranslationProvider）が無視する目印で、どこにも送らず保存もしない。
+ */
+function viewSettings(): AppSettings {
+  if (!controller.isEphemeral) return settings;
+  return {
+    ...settings,
+    translationMode: 'haiku_opus',
+    apiKeys: { elevenLabsApiKey: '', anthropicApiKey: 'demo' },
+    ui: { ...settings.ui, displayMode: demoDisplayMode },
+  };
+}
 const NO_AUDIO_MESSAGE =
   '共有に音声が含まれていませんでした。もう一度選び直してください。ブラウザ版の会議は「タブ」を選んで「タブの音声も共有する」を、デスクトップアプリの会議は「画面全体」を選んで「システムの音声も共有する」をオンにしてください（「ウィンドウ」を選ぶと音声を共有できない場合があります）。';
 
@@ -140,6 +173,7 @@ function setSettings(next: AppSettings): void {
     banners.show('settings', 'error', '設定を localStorage に保存できませんでした。');
   }
   applySettingsToUi();
+  updateView();
 }
 
 // 閲覧専用のタブは、主タブで保存された設定（API キー等）を取り込む。翻訳 ON/OFF と表示設定はこのタブの値を保つ
@@ -147,6 +181,7 @@ onSettingsSavedInOtherTab((saved) => {
   if (!readOnly) return;
   settings = { ...saved, translationMode: settings.translationMode, ui: settings.ui };
   applySettingsToUi();
+  updateView();
 });
 
 /** 主タブ／閲覧専用タブに応じて、書き込みを伴う操作を有効・無効にする */
@@ -154,7 +189,9 @@ function applyTabRole(): void {
   updateRecordButtons();
   el.btnSettings.disabled = readOnly;
   const note = readOnly ? 'このアプリは別のタブで開かれているため、このタブは閲覧専用です' : '';
-  el.btnDummy.title = note || 'ダミー会話（自動ストリーミング＋話者交代＋仮訳→精製）を再生';
+  el.btnDummy.title = note || S.demo.buttonTitle;
+  welcome.demoButton.disabled = readOnly;
+  welcome.demoButton.title = note;
   el.btnRecord.title = note || '会議の音声とマイクを文字起こしして記録する';
   el.btnSettings.title = note;
   applySettingsToUi();
@@ -196,12 +233,17 @@ function applySettingsToUi(): void {
  * 翻訳が実質 OFF（翻訳 OFF・キー未設定）なら「原文のみ」に固定し、他の 2 モードを無効にする。
  */
 function applyTranslationControls(): void {
-  const effective = isTranslationEffective(settings);
-  const displayMode = effectiveDisplayMode(settings);
+  const demo = controller.isEphemeral;
+  const view = viewSettings();
+  const effective = isTranslationEffective(view);
+  const displayMode = effectiveDisplayMode(view);
 
-  el.btnTranslation.textContent = `翻訳: ${effective ? 'ON' : 'OFF'}`;
+  el.btnTranslation.textContent = demo ? '翻訳: ON（デモ）' : `翻訳: ${effective ? 'ON' : 'OFF'}`;
   el.btnTranslation.setAttribute('aria-pressed', String(effective));
-  el.btnTranslation.title = hasAnthropicKey(settings)
+  el.btnTranslation.disabled = demo;
+  el.btnTranslation.title = demo
+    ? 'デモではダミーの翻訳を表示しています'
+    : hasAnthropicKey(settings)
       ? `翻訳モード: ${settings.translationMode === 'haiku_opus' ? 'Haiku → Opus 2 段階' : settings.translationMode === 'haiku_only' ? 'Haiku 単段' : 'OFF'}`
       : 'Anthropic API キー未設定（クリックで設定を開く）';
 
@@ -211,7 +253,9 @@ function applyTranslationControls(): void {
     b.classList.toggle('active', mode === displayMode);
   }
 
-  if (settings.translationMode !== 'off' && !hasAnthropicKey(settings)) {
+  if (demo) {
+    el.translationNote.textContent = '';
+  } else if (settings.translationMode !== 'off' && !hasAnthropicKey(settings)) {
     el.translationNote.textContent = 'Anthropic キー未設定のため翻訳は無効です（原文のみ表示）';
   } else if (!effective) {
     el.translationNote.textContent = '翻訳 OFF（文字起こしのみ）';
@@ -223,12 +267,33 @@ function applyTranslationControls(): void {
   timeline.setDisplayMode(displayMode);
 }
 
-/** 記録・ダミー再生のボタン状態（同時には動かさない） */
+/** 記録・デモのボタン状態（同時には動かさない） */
 function updateRecordButtons(): void {
   el.btnRecord.disabled = readOnly || recordBusy || recordStopping || stt !== null;
   el.btnRecord.textContent = recordStopping ? '■ 停止中…' : recorder ? '■ 記録停止' : '● 記録開始';
   el.btnRecord.classList.toggle('recording', recorder !== null);
   el.btnDummy.disabled = readOnly || recordBusy || recordStopping || recorder !== null;
+  welcome.demoButton.disabled = el.btnDummy.disabled || stt !== null;
+}
+
+/**
+ * 状態で出し分ける（CLAUDE.md §4-C-1）: キー未設定で会議を表示していなければようこそ画面、
+ * それ以外はいつもの画面。デモの会議を表示している間はデモの帯を出す。
+ */
+function updateView(): void {
+  const showWelcome = !hasElevenLabsKey() && controller.mode === 'empty';
+  welcome.setVisible(showWelcome);
+  el.timelineWrap.hidden = showWelcome;
+  el.sessionBar.hidden = showWelcome;
+
+  const demo = controller.isEphemeral;
+  const playing = demo && controller.mode === 'live';
+  el.demoBar.hidden = !demo;
+  el.demoText.textContent = playing ? S.demo.text : S.demo.ended;
+  el.demoStop.hidden = !playing;
+  // キー設定済みの人には「キーを設定する」は出さない
+  el.demoSetKey.hidden = hasElevenLabsKey();
+  applyTranslationControls();
 }
 
 // ------------------------------------------------------------------ セッション表示
@@ -240,12 +305,21 @@ function currentSession(): MeetingSession | null {
 function updateSessionBar(): void {
   const s = currentSession();
   const mode = controller.mode;
-  el.sessionTitle.textContent = s ? `${mode === 'live' ? '● 記録中: ' : '📂 閲覧中: '}${s.title}` : 'セッションなし';
-  el.sessionStats.textContent = s
+  const demo = controller.isEphemeral;
+  el.sessionTitle.textContent = s
+    ? demo
+      ? `${mode === 'live' ? '▶ 再生中: ' : ''}${s.title}`
+      : `${mode === 'live' ? '● 記録中: ' : '📂 閲覧中: '}${s.title}`
+    : 'セッションなし';
+  // デモは費用の表示を出さない（API を使っていないため）
+  el.sessionStats.textContent = demo
+    ? `${countSegments(s?.blocks ?? [])} 発言`
+    : s
     ? `${formatDateTime(s.createdAtMs)} 開始 ・ ${countSegments(s.blocks)} 発言 ・ STT ${formatDuration(s.usage.sttAudioSeconds)} ・ 推定コスト $${s.usage.estimatedCostUsd.toFixed(4)}`
     : '';
   el.btnCloseView.hidden = mode !== 'viewing';
-  const noSession = !s;
+  // デモの会話は書き出さない（保存しない会話のため）
+  const noSession = !s || demo;
   el.btnExportJson.disabled = noSession;
   el.btnExportMd.disabled = noSession;
   el.btnCopyMd.disabled = noSession;
@@ -276,10 +350,11 @@ controller.subscribe((e) => {
     case 'usage':
       break;
   }
+  if (e.type === 'reset' || e.type === 'mode') updateView();
   updateSessionBar();
 });
 
-// ------------------------------------------------------------------ ダミー再生（Step 1）
+// ------------------------------------------------------------------ デモ（Phase 2 / Step 1。保存しない）
 
 const STATUS_LABEL: Record<ConnectionStatus, string> = {
   idle: '○ 待機中',
@@ -291,7 +366,7 @@ const STATUS_LABEL: Record<ConnectionStatus, string> = {
 
 function setConnStatus(status: ConnectionStatus, detail?: string): void {
   let label = STATUS_LABEL[status];
-  if (status === 'connected' && stt) label = '● 再生中（ダミー）';
+  if (status === 'connected' && stt) label = '● 再生中（デモ）';
   // 記録中の idle は、無音が続いて切断され、次の発話を待っている状態
   else if (status === 'idle' && recorder) label = '○ 無音待機中';
   el.connStatus.textContent = label;
@@ -316,17 +391,21 @@ function addUsage(sessionId: string, delta: Partial<SessionUsageMetrics>): void 
   controller.updateUsage(sessionId, next);
 }
 
-/** 翻訳エラーの警告（記録・ダミー再生の開始時に消す） */
+/** 翻訳エラーの警告（記録・デモの開始時に消す） */
 const TRANSLATION_BANNERS = ['tr-draft', 'tr-refine'];
 
 /** 翻訳エンジンを作る。結果は会議（sessionId）に書き込む。失敗は警告を出すだけで、文字起こしと保存は止めない（CLAUDE.md §3-3） */
 function createEngine(sessionId: string, kind: 'anthropic' | 'mock'): TranslationEngine {
-  // 翻訳が成功しても警告は自動では消さない（訳文のない発言があったことを残す。× で閉じるか、次の記録・ダミー再生の開始で消える）
+  // 翻訳が成功しても警告は自動では消さない（訳文のない発言があったことを残す。× で閉じるか、次の記録・デモの開始で消える）
   const showError = (key: string, label: string) => (message: string): void =>
     banners.show(key, 'warn', `⚠ ${label}: ${message} — 文字起こしと保存は継続しています（失敗した発言は原文のみ、または仮訳のまま保存されます）。`);
-  return new TranslationEngine(kind === 'anthropic' ? anthropicTranslator : mockTranslator, () => settings, {
+  // デモ（mock）は表示用の設定で翻訳し、使用量・費用を数えない
+  const getSettings = kind === 'anthropic' ? (): AppSettings => settings : viewSettings;
+  return new TranslationEngine(kind === 'anthropic' ? anthropicTranslator : mockTranslator, getSettings, {
     patch: (segmentId, patch) => controller.patchTranslation(sessionId, segmentId, patch),
-    addUsage: (delta) => addUsage(sessionId, delta),
+    addUsage: (delta) => {
+      if (kind === 'anthropic') addUsage(sessionId, delta);
+    },
     onDraftError: showError('tr-draft', '翻訳（Haiku 仮訳）のエラー'),
     onRefineError: showError('tr-refine', '翻訳の精製（Opus）のエラー'),
   });
@@ -336,15 +415,15 @@ function createEngine(sessionId: string, kind: 'anthropic' | 'mock'): Translatio
  * committed 発話の処理: ① 翻訳要否を決めて即時表示・保存 → ② 必要なら翻訳エンジンへ渡す（非同期）。
  * 翻訳の成否は ① に影響しない（CLAUDE.md §3-3）。partial ではここを通らない（§4-5）。
  */
-function handleCommitted(sessionId: string, segment: UtteranceSegment, engine: TranslationEngine, dummyAudioSeconds?: number): void {
+function handleCommitted(segment: UtteranceSegment, engine: TranslationEngine): void {
+  // デモの会議では翻訳 ON として扱う（viewSettings）。実音声の送信秒数は Recorder が送信量から別途加算する
+  const view = viewSettings();
   let status: TranslationStatus = 'off';
-  if (isTranslationEffective(settings)) {
-    status = settings.skipSameLanguage && segment.detectedLanguage === settings.targetLanguage ? 'skipped' : 'draft_pending';
+  if (isTranslationEffective(view)) {
+    status = view.skipSameLanguage && segment.detectedLanguage === view.targetLanguage ? 'skipped' : 'draft_pending';
   }
   segment.translationStatus = status;
   controller.commitSegment(segment);
-  // 実音声の送信秒数は Recorder が送信量から別途加算する（ダミーは発話ごとの推定値）
-  if (dummyAudioSeconds) addUsage(sessionId, { sttAudioSeconds: dummyAudioSeconds, estimatedCostUsd: sttCostUsd(dummyAudioSeconds, false) });
   engine.onCommitted(segment, status === 'draft_pending');
 }
 
@@ -353,22 +432,21 @@ async function startDummy(): Promise<void> {
   el.btnDummy.disabled = true;
   el.btnRecord.disabled = true;
   try {
-    const title = `ダミー会議 ${formatDateTime(Date.now())}`;
-    const session = await controller.startLiveSession(title, settings.targetLanguage);
-    liveUsage.set(session.sessionId, createEmptyUsage());
+    // デモの会話は保存しない（IndexedDB を使わない会議として始める。CLAUDE.md §4-C-3）
+    demoDisplayMode = 'dual';
+    const session = controller.startEphemeralSession(S.demo.sessionTitle, settings.targetLanguage);
     for (const key of TRANSLATION_BANNERS) banners.dismiss(key);
     const engine = createEngine(session.sessionId, 'mock');
     dummyEngine = engine;
     const adapter = new DummySttAdapter({ speed, onFinished: () => stopDummy() });
     stt = adapter;
-    el.btnDummy.textContent = '■ 停止';
+    el.btnDummy.textContent = S.demo.buttonPlaying;
     await adapter.connect({
       singleUseToken: 'dummy',
       keyterms: settings.keyterms,
       callbacks: {
         onPartial: (p) => controller.setPartial(p),
-        onCommitted: (seg) =>
-          handleCommitted(session.sessionId, seg, engine, adapter.getPlayedInfo(seg.segmentId)?.audioSeconds ?? 0),
+        onCommitted: (seg) => handleCommitted(seg, engine),
         onStatusChange: setConnStatus,
         onError: (err) => banners.show('stt', 'error', `文字起こしエラー: ${err.message}`),
       },
@@ -377,7 +455,7 @@ async function startDummy(): Promise<void> {
     // 想定外の失敗（会議の作成は IndexedDB が失敗しても続けるため、通常は起きない）。
     // 始めかけた再生を止め、理由を知らせる（Step 4 エラーハンドリング点検）
     if (stt || dummyEngine) stopDummy();
-    banners.show('rec-start', 'error', `ダミー会話を開始できませんでした: ${e instanceof Error ? e.message : String(e)}`);
+    banners.show('rec-start', 'error', `デモを開始できませんでした: ${e instanceof Error ? e.message : String(e)}`);
   } finally {
     updateRecordButtons();
   }
@@ -390,7 +468,7 @@ function stopDummy(): void {
   dummyEngine?.flush();
   dummyEngine = null;
   controller.endLiveSession();
-  el.btnDummy.textContent = '▶ ダミー会話再生';
+  el.btnDummy.textContent = S.demo.buttonIdle;
   setConnStatus('idle');
   updateRecordButtons();
 }
@@ -430,8 +508,7 @@ function showRecWarning(key: string, message: string | null): void {
 async function startRecording(): Promise<void> {
   if (readOnly || recorder || recordBusy || stt) return;
   if (!settings.apiKeys.elevenLabsApiKey.trim()) {
-    banners.show('rec-start', 'error', '文字起こしには ElevenLabs API キーが必要です。設定で入力してください。');
-    settingsModal.open();
+    keyPanel.open();
     return;
   }
   recordBusy = true;
@@ -459,7 +536,7 @@ async function startRecording(): Promise<void> {
       { getApiKey: () => settings.apiKeys.elevenLabsApiKey, keyterms: [...settings.keyterms], audio: settings.audio },
       {
         onPartial: (p) => controller.setPartial(p),
-        onCommitted: (seg) => handleCommitted(sessionId, seg, engine),
+        onCommitted: (seg) => handleCommitted(seg, engine),
         onStatus: setConnStatus,
         onMonitor: (m) => audioMonitor.update(m, recorder !== null),
         onAudioSeconds: (seconds) =>
@@ -558,7 +635,7 @@ const historyDrawer = initHistoryDrawer({
   canDelete: () => !readOnly,
   onOpenSession: async (sessionId) => {
     if (controller.mode === 'live') {
-      if (!confirm(recorder ? '記録を停止して、この会議を開きますか？' : '記録中のダミー再生を停止して、この会議を開きますか？')) {
+      if (!confirm(recorder ? '記録を停止して、この会議を開きますか？' : 'デモを止めて、この会議を開きますか？')) {
         return false;
       }
       if (recorder) await stopRecording();
@@ -579,7 +656,49 @@ const historyDrawer = initHistoryDrawer({
   onError: (message) => banners.show('history', 'error', `履歴操作に失敗しました: ${message}`),
 });
 
+const keyPanel = initKeyPanel({
+  getKeys: () => ({ ...settings.apiKeys }),
+  onSave: (keys) => {
+    if (readOnly) return false;
+    const addedTranslationKey = !hasAnthropicKey(settings) && keys.anthropicApiKey !== '';
+    const next: AppSettings = {
+      ...settings,
+      apiKeys: { elevenLabsApiKey: keys.elevenLabsApiKey, anthropicApiKey: keys.anthropicApiKey },
+      // 翻訳のキーを新しく入れたら翻訳を ON にする（入れたのに訳が出ない、を避ける）
+      translationMode: addedTranslationKey && settings.translationMode === 'off' ? loadLastOnMode() : settings.translationMode,
+    };
+    if (!saveSettings(next)) return false;
+    settings = next;
+    applySettingsToUi();
+    updateView();
+    return true;
+  },
+});
+
+const welcome = initWelcome({
+  onSetKey: () => {
+    if (!readOnly) keyPanel.open();
+  },
+  onDemo: () => {
+    if (!readOnly && !stt) void startDummy();
+  },
+});
+
+/** デモを止めて、キーの設定パネルを開く */
+function demoToKeyPanel(): void {
+  if (stt) stopDummy();
+  if (controller.isEphemeral) controller.close();
+  if (!readOnly) keyPanel.open();
+}
+
 // ------------------------------------------------------------------ イベント
+
+el.demoStop.textContent = S.demo.stop;
+el.demoSetKey.textContent = S.demo.setKey;
+el.demoStop.addEventListener('click', () => {
+  if (stt) stopDummy();
+});
+el.demoSetKey.addEventListener('click', demoToKeyPanel);
 
 el.btnDummy.addEventListener('click', () => {
   if (readOnly) return;
@@ -631,6 +750,11 @@ for (const b of displayButtons) {
   b.addEventListener('click', () => {
     if (b.disabled) return;
     // 翻訳が実効 OFF の間は強制「原文のみ」表示中なので、保存済みの表示モードを上書きしない（ON 復帰時に元のモードへ戻す）
+    if (controller.isEphemeral) {
+      demoDisplayMode = oneOf(b.dataset.display, DISPLAY_MODES, demoDisplayMode);
+      applyTranslationControls();
+      return;
+    }
     if (!isTranslationEffective(settings)) return;
     const mode = oneOf(b.dataset.display, DISPLAY_MODES, settings.ui.displayMode);
     setSettings({ ...settings, ui: { ...settings.ui, displayMode: mode } });
@@ -677,7 +801,8 @@ el.btnCloseView.addEventListener('click', () => controller.close());
 
 // 記録中、または IndexedDB への未保存データが残っている間はページ離脱を確認する
 window.addEventListener('beforeunload', (e) => {
-  if (controller.mode !== 'live' && !controller.hasPendingWrites()) return;
+  // デモは保存しないため、再生中でも確認しない
+  if ((controller.mode !== 'live' || controller.isEphemeral) && !controller.hasPendingWrites()) return;
   // 未保存データの保存を進めておく（離脱がキャンセルされた場合に保存が済むように）
   void controller.flush();
   e.preventDefault();
@@ -696,6 +821,7 @@ window.addEventListener('unhandledrejection', (e) => {
 
 applySettingsToUi();
 timeline.reset([], EMPTY_MESSAGE);
+updateView();
 updateSessionBar();
 setConnStatus('idle');
 updateRecordButtons();
@@ -705,6 +831,7 @@ void claimPrimaryTab(() => {
   readOnly = false;
   settings = loadSettings();
   applySettingsToUi();
+  updateView();
   applyTabRole();
   // 翻訳していた主タブが閉じられたため、閲覧中の会議の翻訳中の発言は完了しない。「中断」として表示し直す
   settleShownTranslations();

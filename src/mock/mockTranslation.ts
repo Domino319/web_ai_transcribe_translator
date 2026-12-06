@@ -3,7 +3,7 @@
  *
  * TranslationProviderAdapter 契約に従い、ダミースクリプトの訳文を遅延付きで返す。
  * ダミー会話再生で本物と同じ翻訳エンジン（src/translation/translationEngine.ts）を動かし、
- * 短文フィルタ・ターン集約・障害時の扱いを費用をかけずに画面で確かめるために使う（Step 3）。
+ * 短文フィルタ・ターン集約を費用をかけずに画面で確かめるために使う（Step 3）。
  */
 import type { TranslationProviderAdapter, TranslationResult } from '../types/contracts';
 import { DUMMY_SCRIPT, type DummyLine } from './dummyScript';
@@ -25,17 +25,12 @@ function dummyTranslation(line: DummyLine | undefined, original: string, target:
   return `[ダミー訳→${target}] ${original}`;
 }
 
-class MockApiError extends Error {}
-
 export class MockTranslationProvider implements TranslationProviderAdapter {
   constructor(private readonly speed: () => number) {}
 
   async translateDraft(params: Parameters<TranslationProviderAdapter['translateDraft']>[0]): Promise<TranslationResult> {
     await wait(jitter(350, 900) / this.speed());
     const line = findLine(params.text);
-    if (line?.simulateTranslationError) {
-      throw new MockApiError('429 rate_limit_error（ダミーの障害シミュレーション）');
-    }
     const translatedText = dummyTranslation(line, params.text, params.targetLanguage, 'draft');
     return {
       translatedText,

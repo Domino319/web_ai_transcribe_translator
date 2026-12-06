@@ -171,3 +171,11 @@
 - [ ] ロゴを使うなら、ブランドページの素材をそのまま使い、余白の決まりを守る。
 - [ ] 支払いの条件（確定までの 90 日など）を PartnerStack の画面で確かめ直す（出典が古い資料の可能性があるため。§4）。
 - [ ] Access を外して公開する前に、トークン中継（`/api/elevenlabs/token`）の連打対策を入れる（Workers の無料枠 1 日 10 万リクエストはアカウント全体で共有）。
+
+## アプリに入れた紹介リンク（2026-12-06）
+- PartnerStack のカスタムリンク「Vertalingo app - key setup」: https://try.elevenlabs.io/vertalingo-app
+  - 着地先: https://elevenlabs.io/app/developers/api-keys（「TOP PERFORMING」の候補。未ログインなら `app/sign-in?redirect=/app/developers/api-keys` に移り、新規登録へのリンクもある）
+  - 置き場所: キーの設定パネルの 1 か所だけ（src/ui/strings.ts の `ELEVENLABS_REFERRAL_URL`）。PR 表記をすぐ上に置く。
+  - サブ ID・クエリーは付けない。付けるとしても画面の言語（例: `sid1=ja`）までにし、使う人ごとの値は付けない。
+  - 自分では押さない（クリック数に入り、登録・購入はセルフリファラルになる）。
+- 紹介でないリンク（アカウントを持っている人向け）も同じ https://elevenlabs.io/app/developers/api-keys にした。docs のリンク先 /app/settings/api-keys も、ログイン中に開くと同じ画面になる（2026-12-06 確認）。

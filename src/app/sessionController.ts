@@ -73,6 +73,8 @@ export class SessionController {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private retryDelayMs = SAVE_RETRY_MIN_MS;
   private listeners = new Set<(e: SessionEvent) => void>();
+  /** 保存しない会議（デモ）の sessionId。IndexedDB には作らず、書き込みもしない（CLAUDE.md §4-C-3） */
+  private ephemeralId: string | null = null;
 
   constructor(
     private readonly repo: SessionRepository,
@@ -87,6 +89,10 @@ export class SessionController {
   get storedSessionId(): string | null {
     const id = this._session?.sessionId;
     return id === undefined ? null : (this.saves.get(id)?.storedId ?? id);
+  }
+  /** 表示中の会議が保存しない会議（デモ）か */
+  get isEphemeral(): boolean {
+    return this._session !== null && this._session.sessionId === this.ephemeralId;
   }
   get mode(): SessionViewMode {
     return this._mode;
@@ -227,6 +233,30 @@ export class SessionController {
   /** IndexedDB への未保存データが残っているか */
   hasPendingWrites(): boolean {
     return this.pendingUsage.size > 0 || this.hasUnsavedSession();
+  }
+
+  /**
+   * 保存しない会議（デモ）を始める。IndexedDB を使わず、発言・翻訳・使用量も書き込まない。
+   * 保存先の登録（saves）がないため、commitSegment・patchTranslation・updateUsage の書き込みは行われない。
+   */
+  startEphemeralSession(title: string, targetLanguage: string): MeetingSession {
+    void this.flush();
+    const now = Date.now();
+    const session: MeetingSession = {
+      sessionId: newId('demo'),
+      title,
+      createdAtMs: now,
+      updatedAtMs: now,
+      targetLanguage,
+      blocks: [],
+      usage: createEmptyUsage(),
+    };
+    this.ephemeralId = session.sessionId;
+    this._session = session;
+    this._mode = 'live';
+    this._partial = null;
+    this.emit({ type: 'reset' });
+    return session;
   }
 
   async startLiveSession(title: string, targetLanguage: string): Promise<MeetingSession> {
@@ -426,6 +456,8 @@ export class SessionController {
       session.usage = { ...usage };
       this.emit({ type: 'usage', usage: session.usage });
     }
+    // 保存しない会議（デモ）の使用量は保存待ちにしない（離脱の確認が出続けないように）
+    if (!this.saves.has(sessionId)) return;
     // 書き込みはデバウンスし、USAGE_FLUSH_INTERVAL_MS ごと（＋会議終了時）にまとめて保存する
     this.pendingUsage.set(sessionId, { ...usage });
     this.usageTimer ??= setTimeout(() => void this.flush(), USAGE_FLUSH_INTERVAL_MS);

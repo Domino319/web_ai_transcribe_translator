@@ -32,3 +32,13 @@ export function byId<T extends HTMLElement>(id: string, ctor: new () => T): T {
   if (!(el instanceof ctor)) throw new Error(`Element #${id} not found or wrong type`);
   return el;
 }
+
+/** 外部リンク（新しいタブ。移動先に参照元とこのページへの参照を渡さない） */
+export function externalLink(text: string, href: string, cls?: string): HTMLAnchorElement {
+  return h('a', { class: cls, text, attrs: { href, target: '_blank', rel: 'noopener noreferrer' } });
+}
+
+/** 文字列とリンクの並びを、テキストノードとリンクにして返す（innerHTML を使わない） */
+export function richText(parts: readonly (string | { text: string; href: string })[]): Node[] {
+  return parts.map((p) => (typeof p === 'string' ? document.createTextNode(p) : externalLink(p.text, p.href)));
+}
