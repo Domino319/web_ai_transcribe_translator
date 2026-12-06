@@ -1,5 +1,5 @@
 // Phase 2 / Step 1: ようこそ画面・キーの設定パネル・デモと、本番のセキュリティヘッダー（CSP など）を確かめる。
-// 費用なし: デモは API を呼ばない。キーの確認は無効なキーで自分の Worker に 1 回だけ送る（ElevenLabs が拒否するだけ）。
+// 費用なし: デモは API を呼ばない。キーの確認は無効なキー・キーの ID の形の値で自分の Worker に 1 回ずつ送る（ElevenLabs が拒否するだけ）。
 // CSP の確認で、Anthropic・ElevenLabs に無効なキー・トークンを 1 回ずつ送る。
 // 実行: npm run build → npx wrangler dev --port 8789 → node tests/e2e/demo_ui.mjs
 import { readdirSync } from 'node:fs';
@@ -28,6 +28,9 @@ try {
   await cdp('Page.addScriptToEvaluateOnNewDocument', { source: CSP_COLLECTOR });
 
   // ---- 1. 初めての人（キー未設定）: ようこそ画面
+  // 翻訳先は、デモの訳文を用意していない言語（ドイツ語）にしておく（Step 1 監査 N-2）
+  await navigate();
+  await ev(`localStorage.setItem('${SETTINGS_KEY}', ${JSON.stringify(JSON.stringify(baseSettings({ targetLanguage: 'de' })))}); true`);
   await navigate();
   await waitFor(`!document.getElementById('welcome-demo').disabled`, 15_000, '主タブ');
   check('タイトルは Vertalingo', (await ev('document.title')) === 'Vertalingo');
@@ -39,6 +42,21 @@ try {
   check('ようこそ: 帰属表示がある', welcomeText.includes('ElevenLabs and the ElevenLabs logo are registered trademarks'));
   check('ようこそ: 外部リンクは新しいタブ・noopener noreferrer', await ev(`[...document.querySelectorAll('#welcome a')].every((a) => a.target === '_blank' && a.rel.includes('noopener') && a.rel.includes('noreferrer'))`));
   check('「公式」「提携」「認定」を使わない', !/公式|提携|認定/.test(await ev('document.body.innerText')));
+  check('ようこそ: 無料枠の記載に時点と料金ページへのリンク（W-1）', welcomeText.includes('2026 年 12 月時点') && (await ev(`!!document.querySelector('.welcome-step a[href="https://elevenlabs.io/pricing/api"]')`)));
+  check('ようこそ: 保存の約束は「運営者のサーバーに保存しない」まで（W-2）', !welcomeText.includes('ブラウザの外') && welcomeText.includes('運営者のサーバーには保存しません'));
+  check('説明文（meta description）も同じ基準（W-2）', await ev(`(() => { const d = document.querySelector('meta[name=description]').content; return !d.includes('ブラウザの外') && d.includes('運営者のサーバーには保存しません'); })()`));
+
+  // ---- 1b. 閲覧専用のタブ: ようこそ画面のボタンは押せず、理由を title に出す（N-4）
+  const targetId = (await cdp('Target.createTarget', { url: APP })).result.targetId;
+  await sleep(1500); // もう 1 つのタブが主タブになるのを待つ
+  await navigate();
+  await sleep(1000);
+  const ro = await ev(`(() => { const k = document.getElementById('welcome-set-key'), d = document.getElementById('welcome-demo');
+    return { key: k.disabled, keyTitle: k.title, demo: d.disabled }; })()`);
+  check('閲覧専用: 「キーを設定する」は押せない・理由を title に出す', ro.key && ro.keyTitle.includes('閲覧専用') && ro.demo, JSON.stringify(ro));
+  await cdp('Target.closeTarget', { targetId });
+  await waitFor(`!document.getElementById('welcome-set-key').disabled && !document.getElementById('welcome-demo').disabled`, 15_000, '主タブへの切り替え');
+  check('主タブになると「キーを設定する」を押せる', (await ev(`document.getElementById('welcome-set-key').title`)) === '');
 
   // ---- 2. デモ（キーも録音も使わない・保存しない）
   await ev(`document.getElementById('dummy-speed').value = '4'; document.getElementById('dummy-speed').dispatchEvent(new Event('change')); true`);
@@ -59,6 +77,9 @@ try {
   check('デモ: 翻訳中のまま残った発言がない', !count['st-draft_pending'] && !count['st-refining']);
   check('デモ: 精製された訳・短文の仮訳・同一言語のスキップが出る', (count['st-refined'] ?? 0) > 0 && (count['st-draft_ready'] ?? 0) > 0 && (count['st-skipped'] ?? 0) > 0);
   check('デモ: 翻訳の失敗を出さない', !count['st-error']);
+  const trTexts = await ev(`[...document.querySelectorAll('#timeline-list .cell-trans .turn-text')].map((x) => x.textContent).join(' ')`);
+  check('デモ: 翻訳先がドイツ語でも、用意した訳文を出す（N-2）', trTexts.length > 0 && !trTexts.includes('[ダミー訳'), trTexts.slice(0, 80));
+  check('デモ: 保存済みの翻訳先は変えない', JSON.parse(await ev(`localStorage.getItem('${SETTINGS_KEY}')`)).targetLanguage === 'de');
   check('デモ: 警告の帯を出さない', (await ev(`document.querySelectorAll('#banners .banner').length`)) === 0, await ev(`document.getElementById('banners').textContent`));
   check('デモ: 終わったことと保存しないことを帯で示す', (await ev(text('#demo-text'))).includes('保存していません'));
   check('デモ: 費用の表示を出さない', !(await ev(text('#session-stats'))).includes('推定コスト'));
@@ -113,6 +134,11 @@ try {
   await waitFor(`!${text('#key-status')}.includes('確かめています')`, 20_000, 'キーの確認');
   const checked = await ev(text('#key-status'));
   check('無効なキーは「始められませんでした」と示す', checked.includes('始められませんでした'), checked);
+  // キーの一覧に出る ID（64 文字の 16 進数・sk_ で始まらない）を貼った場合（N-4）。ElevenLabs が拒否するだけで費用なし
+  const KEY_ID = 'b'.repeat(64);
+  const idRes = await fetch(new URL('/api/elevenlabs/token', APP), { method: 'POST', headers: { 'X-ElevenLabs-Api-Key': KEY_ID } });
+  const idBody = await idRes.text();
+  check('Worker: キーの ID を送ると、キーの ID だと分かるエラー（本物の ElevenLabs の応答で）', idRes.status === 401 && idBody.includes('キーの ID') && !idBody.includes(KEY_ID), `${idRes.status} ${idBody}`);
   check('キーの確認は自分の Worker 経由（ElevenLabs に直接送らない）', requests.some((u) => u.endsWith('/api/elevenlabs/token')) && !requests.some((u) => u.startsWith('https://api.elevenlabs.io')));
 
   await ev(`document.getElementById('key-save').click(); true`);

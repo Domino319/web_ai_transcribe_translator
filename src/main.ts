@@ -21,7 +21,7 @@ import { acquireSources, Recorder, releaseSources, type AcquiredSources } from '
 import { claimPrimaryTab } from './app/tabLock';
 import { CaptureError } from './audio/displayCapture';
 import { DummySttAdapter } from './mock/dummySttAdapter';
-import { MockTranslationProvider } from './mock/mockTranslation';
+import { demoTargetLanguage, MockTranslationProvider } from './mock/mockTranslation';
 import {
   AUDIO_LIMITS,
   clamp,
@@ -148,16 +148,23 @@ function hasElevenLabsKey(): boolean {
   return settings.apiKeys.elevenLabsApiKey.trim() !== '';
 }
 
+/** デモの翻訳先（訳文を用意した ja / en に寄せる。保存済みの設定は変えない: Step 1 監査 N-2） */
+function demoTarget(): string {
+  return demoTargetLanguage(settings.targetLanguage, document.documentElement.lang);
+}
+
 /**
  * 画面の表示と翻訳に使う設定。デモの会議を表示している間は翻訳 ON・ダミーの翻訳として扱う。
- * デモのキーの欄は、ダミーの翻訳プロバイダー（MockTranslationProvider）が無視する目印で、どこにも送らず保存もしない。
+ * デモでは本物のキーを渡さず、キーの欄は空にする。翻訳が使えるかは isTranslationEffective の demo 引数で判定し、
+ * キーの欄に偽の値を入れない（Step 1 監査 N-1）。
  */
 function viewSettings(): AppSettings {
   if (!controller.isEphemeral) return settings;
   return {
     ...settings,
     translationMode: 'haiku_opus',
-    apiKeys: { elevenLabsApiKey: '', anthropicApiKey: 'demo' },
+    targetLanguage: demoTarget(),
+    apiKeys: { elevenLabsApiKey: '', anthropicApiKey: '' },
     ui: { ...settings.ui, displayMode: demoDisplayMode },
   };
 }
@@ -188,10 +195,12 @@ onSettingsSavedInOtherTab((saved) => {
 function applyTabRole(): void {
   updateRecordButtons();
   el.btnSettings.disabled = readOnly;
-  const note = readOnly ? 'このアプリは別のタブで開かれているため、このタブは閲覧専用です' : '';
+  const note = readOnly ? S.welcome.readOnlyNote : '';
   el.btnDummy.title = note || S.demo.buttonTitle;
   welcome.demoButton.disabled = readOnly;
   welcome.demoButton.title = note;
+  welcome.setKeyButton.disabled = readOnly;
+  welcome.setKeyButton.title = note;
   el.btnRecord.title = note || '会議の音声とマイクを文字起こしして記録する';
   el.btnSettings.title = note;
   applySettingsToUi();
@@ -235,8 +244,8 @@ function applySettingsToUi(): void {
 function applyTranslationControls(): void {
   const demo = controller.isEphemeral;
   const view = viewSettings();
-  const effective = isTranslationEffective(view);
-  const displayMode = effectiveDisplayMode(view);
+  const effective = isTranslationEffective(view, demo);
+  const displayMode = effectiveDisplayMode(view, demo);
 
   el.btnTranslation.textContent = demo ? '翻訳: ON（デモ）' : `翻訳: ${effective ? 'ON' : 'OFF'}`;
   el.btnTranslation.setAttribute('aria-pressed', String(effective));
@@ -401,14 +410,20 @@ function createEngine(sessionId: string, kind: 'anthropic' | 'mock'): Translatio
     banners.show(key, 'warn', `⚠ ${label}: ${message} — 文字起こしと保存は継続しています（失敗した発言は原文のみ、または仮訳のまま保存されます）。`);
   // デモ（mock）は表示用の設定で翻訳し、使用量・費用を数えない
   const getSettings = kind === 'anthropic' ? (): AppSettings => settings : viewSettings;
-  return new TranslationEngine(kind === 'anthropic' ? anthropicTranslator : mockTranslator, getSettings, {
-    patch: (segmentId, patch) => controller.patchTranslation(sessionId, segmentId, patch),
-    addUsage: (delta) => {
-      if (kind === 'anthropic') addUsage(sessionId, delta);
+  return new TranslationEngine(
+    kind === 'anthropic' ? anthropicTranslator : mockTranslator,
+    getSettings,
+    {
+      patch: (segmentId, patch) => controller.patchTranslation(sessionId, segmentId, patch),
+      addUsage: (delta) => {
+        if (kind === 'anthropic') addUsage(sessionId, delta);
+      },
+      onDraftError: showError('tr-draft', '翻訳（Haiku 仮訳）のエラー'),
+      onRefineError: showError('tr-refine', '翻訳の精製（Opus）のエラー'),
     },
-    onDraftError: showError('tr-draft', '翻訳（Haiku 仮訳）のエラー'),
-    onRefineError: showError('tr-refine', '翻訳の精製（Opus）のエラー'),
-  });
+    // ダミーの翻訳はキーを使わない（デモの設定のキーの欄は空）
+    { keyless: kind === 'mock' }
+  );
 }
 
 /**
@@ -419,7 +434,7 @@ function handleCommitted(segment: UtteranceSegment, engine: TranslationEngine): 
   // デモの会議では翻訳 ON として扱う（viewSettings）。実音声の送信秒数は Recorder が送信量から別途加算する
   const view = viewSettings();
   let status: TranslationStatus = 'off';
-  if (isTranslationEffective(view)) {
+  if (isTranslationEffective(view, controller.isEphemeral)) {
     status = view.skipSameLanguage && segment.detectedLanguage === view.targetLanguage ? 'skipped' : 'draft_pending';
   }
   segment.translationStatus = status;
@@ -434,7 +449,7 @@ async function startDummy(): Promise<void> {
   try {
     // デモの会話は保存しない（IndexedDB を使わない会議として始める。CLAUDE.md §4-C-3）
     demoDisplayMode = 'dual';
-    const session = controller.startEphemeralSession(S.demo.sessionTitle, settings.targetLanguage);
+    const session = controller.startEphemeralSession(S.demo.sessionTitle, demoTarget());
     for (const key of TRANSLATION_BANNERS) banners.dismiss(key);
     const engine = createEngine(session.sessionId, 'mock');
     dummyEngine = engine;
@@ -826,6 +841,7 @@ updateSessionBar();
 setConnStatus('idle');
 updateRecordButtons();
 el.btnSettings.disabled = true;
+welcome.setKeyButton.disabled = true;
 void claimPrimaryTab(() => {
   // 主タブが閉じられて、このタブが主タブになった。閲覧専用の間に保存された設定を読み込み直す
   readOnly = false;

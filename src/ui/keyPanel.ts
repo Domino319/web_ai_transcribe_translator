@@ -94,7 +94,7 @@ export function initKeyPanel(opts: {
         'div',
         { class: 'free-box' },
         h('p', { class: 'free-title', text: T.freeTitle }),
-        h('ul', {}, ...T.freeFacts.map((s) => h('li', { text: s }))),
+        h('ul', {}, ...T.freeFacts.map((s) => h('li', {}, ...richText(s)))),
         h('p', { class: 'free-condition' }, h('strong', { text: T.freeConditionLabel }), ...richText(T.freeCondition)),
         h('p', { class: 'hint' }, ...richText(T.asOf))
       ),

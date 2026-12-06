@@ -10,6 +10,7 @@
  *   エラーメッセージにも埋め込まない（CLAUDE.md §3-1）。キーはこのリクエストの処理中だけメモリ上で扱う。
  */
 import type { ApiErrorResponse, ElevenLabsTokenResponse } from '../types/contracts';
+import { S } from '../ui/strings';
 
 interface Env {
   ASSETS: Fetcher;
@@ -40,6 +41,22 @@ function apiError(status: number, code: ApiErrorResponse['code'], error: string)
   return json(body, status);
 }
 
+/**
+ * 上流の 400 が「キーの ID をキーとして使った」（detail.status === 'api_key_id_used_as_api_key'）か。
+ * 本文はこの判定にだけ使い、ログにも応答にも出さない（§3-1）
+ */
+async function isKeyIdUsedAsKey(upstream: Response): Promise<boolean> {
+  let data: unknown;
+  try {
+    data = await upstream.json();
+  } catch {
+    return false;
+  }
+  if (typeof data !== 'object' || data === null || !('detail' in data)) return false;
+  const detail: unknown = data.detail;
+  return typeof detail === 'object' && detail !== null && 'status' in detail && detail.status === 'api_key_id_used_as_api_key';
+}
+
 async function issueElevenLabsToken(request: Request): Promise<Response> {
   const apiKey = request.headers.get(API_KEY_HEADER)?.trim() ?? '';
   if (!apiKey) return apiError(400, 'MISSING_API_KEY', 'ElevenLabs API キーが指定されていません。');
@@ -54,6 +71,10 @@ async function issueElevenLabsToken(request: Request): Promise<Response> {
     return apiError(502, 'UPSTREAM_ERROR', 'ElevenLabs に接続できませんでした。');
   }
 
+  // キーの一覧に出る ID を貼り付けた（HTTP 400。docs/phase2_research.md §3）。再試行しても直らないので、キーの拒否として返す
+  if (upstream.status === 400 && (await isKeyIdUsedAsKey(upstream))) {
+    return apiError(401, 'UPSTREAM_AUTH_FAILED', S.worker.keyIdUsedAsKey);
+  }
   if (upstream.status === 401 || upstream.status === 403) {
     return apiError(401, 'UPSTREAM_AUTH_FAILED', `ElevenLabs が API キーを拒否しました（HTTP ${upstream.status}）。`);
   }

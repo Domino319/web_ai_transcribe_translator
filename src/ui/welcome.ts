@@ -11,6 +11,8 @@ export interface Welcome {
   setVisible(visible: boolean): void;
   /** デモのボタン（主タブでないときは押せなくする） */
   readonly demoButton: HTMLButtonElement;
+  /** キーを設定するボタン（主タブでないときは押せなくする） */
+  readonly setKeyButton: HTMLButtonElement;
 }
 
 export function initWelcome(opts: { onSetKey: () => void; onDemo: () => void }): Welcome {
@@ -50,6 +52,7 @@ export function initWelcome(opts: { onSetKey: () => void; onDemo: () => void }):
 
   return {
     demoButton: demo,
+    setKeyButton: setKey,
     setVisible(visible) {
       root.hidden = !visible;
     },

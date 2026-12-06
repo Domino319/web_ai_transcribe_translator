@@ -15,6 +15,20 @@ const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms)
 const jitter = (min: number, max: number): number => min + Math.random() * (max - min);
 const roughTokens = (text: string): number => Math.max(1, Math.ceil(text.length / 3));
 
+/** デモの訳文を用意してある翻訳先 */
+export const DEMO_TARGET_LANGUAGES = ['ja', 'en'] as const;
+export type DemoTargetLanguage = (typeof DEMO_TARGET_LANGUAGES)[number];
+
+/**
+ * デモで使う翻訳先。設定の翻訳先に訳文が用意されていればそれを、なければ画面の言語（ja / en）に寄せる。
+ * ほかの言語を選んでいる人にも、用意した訳文を見せるため（保存済みの設定は変えない）
+ */
+export function demoTargetLanguage(target: string, uiLanguage: string): DemoTargetLanguage {
+  const t = target.trim().toLowerCase();
+  if (t === 'ja' || t === 'en') return t;
+  return uiLanguage.trim().toLowerCase().startsWith('en') ? 'en' : 'ja';
+}
+
 function findLine(originalText: string): DummyLine | undefined {
   return DUMMY_SCRIPT.find((l) => l.text === originalText);
 }

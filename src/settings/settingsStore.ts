@@ -166,14 +166,18 @@ export function hasAnthropicKey(settings: AppSettings): boolean {
   return settings.apiKeys.anthropicApiKey.trim() !== '';
 }
 
-/** 翻訳が実効的に有効か（翻訳 ON かつ Anthropic キー設定済み）。CLAUDE.md §4-4 */
-export function isTranslationEffective(settings: AppSettings): boolean {
-  return settings.translationMode !== 'off' && hasAnthropicKey(settings);
+/**
+ * 翻訳が実効的に有効か（翻訳 ON かつ Anthropic キー設定済み）。CLAUDE.md §4-4
+ * @param demo デモの会議か。デモの翻訳はダミーでキーを使わないため、キーの有無を見ない
+ *   （設定のキーの欄に偽の値を入れて判定を通さない: Step 1 監査 N-1）
+ */
+export function isTranslationEffective(settings: AppSettings, demo = false): boolean {
+  return settings.translationMode !== 'off' && (demo || hasAnthropicKey(settings));
 }
 
 /** 実際に画面へ適用する表示モード（翻訳が実効 OFF なら強制的に原文のみ） */
-export function effectiveDisplayMode(settings: AppSettings): DisplayMode {
-  return isTranslationEffective(settings) ? settings.ui.displayMode : 'original_only';
+export function effectiveDisplayMode(settings: AppSettings, demo = false): DisplayMode {
+  return isTranslationEffective(settings, demo) ? settings.ui.displayMode : 'original_only';
 }
 
 /** テキストエリア入力（1 行 1 語）→ keyterms 配列。重複・空行を除去し UI 制限を適用 */

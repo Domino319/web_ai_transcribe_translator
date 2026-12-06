@@ -113,11 +113,21 @@ export class TranslationEngine {
   private readonly draftLimiter = new Limiter(MAX_DRAFT_IN_FLIGHT);
   private readonly refineLimiter = new Limiter(MAX_REFINE_IN_FLIGHT);
 
+  /**
+   * @param options.keyless キーを使わないプロバイダー（デモのダミー翻訳）か。true ならキーの有無で翻訳を止めず、
+   *   プロバイダーには設定のキーの欄（デモでは空）をそのまま渡す
+   */
   constructor(
     private readonly provider: TranslationProviderAdapter,
     private readonly getSettings: () => AppSettings,
-    private readonly hooks: TranslationEngineHooks
+    private readonly hooks: TranslationEngineHooks,
+    private readonly options: { keyless?: boolean } = {}
   ) {}
+
+  /** 翻訳に使うキーがあるか（キーを使わないプロバイダーなら常に true） */
+  private hasKey(settings: AppSettings): boolean {
+    return this.options.keyless === true || settings.apiKeys.anthropicApiKey.trim() !== '';
+  }
 
   /**
    * committed の発言ごとに呼ぶ（翻訳しない発言も。話者交代の検出と文脈に使う）。
@@ -160,7 +170,7 @@ export class TranslationEngine {
   private async runDraft(entry: HistoryEntry): Promise<void> {
     const settings = this.getSettings();
     // 順番待ちの間に翻訳が OFF にされたら送らない（課金を止めるための OFF: plan.md §3.5）
-    if (settings.translationMode === 'off' || !settings.apiKeys.anthropicApiKey.trim()) {
+    if (settings.translationMode === 'off' || !this.hasKey(settings)) {
       this.hooks.patch(entry.segmentId, { translationStatus: 'off' });
       return;
     }
@@ -261,7 +271,7 @@ export class TranslationEngine {
       }
     };
     // 待つ間に翻訳 OFF・Haiku 単段に切り替えられたら、精製せず仮訳で確定する
-    if (settings.translationMode !== 'haiku_opus' || !settings.apiKeys.anthropicApiKey.trim()) {
+    if (settings.translationMode !== 'haiku_opus' || !this.hasKey(settings)) {
       keepDraft();
       return;
     }
