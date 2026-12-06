@@ -332,9 +332,11 @@ BYOK型ツール最大の離脱要因は「複数のサービスでアカウン�
 
 ### Phase 2：BYOK一般公開＆多言語拡張（1〜2週間）
 
-* **サービス名（2026-12-06 決定）: Polyscript。** poly（多くの）＋ script（書き起こした文）。多言語での文字起こしが主役で、翻訳はその上に足す機能、という位置づけを名前で示す（文字起こしには ElevenLabs のキーが必須＝アフィリエイトの価値がここにある）。旧名の「Meeting Translator」は翻訳に限定して見えるため使わない。
-  * タイトル（英）: Polyscript — Live meeting transcription in any language, with optional translation
-  * タイトル（日）: Polyscript｜Web 会議を、どの言語でもその場で文字起こし。翻訳も。
+* **サービス名（2026-12-06 決定）: Vertalingo（ヴェルタリンゴ）。** vertere（ラテン語で「変える・訳す」）＋ lingo（言葉）。声を文字に、言語を別の言語に「変える」。オランダ語の vertaling（翻訳）にも重なる。日本語でも英語でも、つづりどおりに読める。多言語での文字起こしが主役で、翻訳はその上に足す機能（文字起こしには ElevenLabs のキーが必須＝アフィリエイトの価値がここにある）。旧名の「Meeting Translator」は翻訳に限定して見えるため使わない。
+  * 同じ日に一度 Polyscript に決めたが、polyscript.app に同じ名前の字幕製品（近い分野）があり、日本人には覚えにくいため変えた。経緯と候補の比較は docs/phase2_research.md §1。
+  * **ドメイン（2026-12-06 取得・Cloudflare Registrar）: vertalingo.com（本体）、vertalingo.app（.com へ転送する予定）。** 有効期限は 2027-12-06。**自動更新は OFF**（続けるかはそのときに決める）。期限の 1 か月前に更新するかを判断する。登録者の名前・住所・連絡先は非公開（RDAP で確認済み。地域の「Tokyo」だけは表示される）。Workers へのつなぎ込みは公開の Step で行う。
+  * タイトル（英）: Vertalingo — Live meeting transcription in any language, with optional translation
+  * タイトル（日）: Vertalingo｜Web 会議を、どの言語でもその場で文字起こし。翻訳も。
   * アフィリエイト規約により、名前・ドメイン・メタ情報に ElevenLabs やその製品名（Scribe など）に似た語を使わない。
   * 公開前に、商標（日本 J-PlatPat・米国 USPTO・EU EUIPO）、ドメイン、SNS ハンドルを確認する。Worker 名（URL）の変更もこのとき決める。
 * **UX の設計（2026-12-06 追加）:** 1 ページで完結させ、状態で出し分ける（キー未設定→ようこそ画面、設定済み→すぐいつもの画面）。キー設定はアプリの上に開くパネルで行い、その中に紹介リンクと表記を置く。案: https://claude.ai/artifact/QRDe8ND7co3uXTAEbzvDVw
