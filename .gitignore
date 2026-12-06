@@ -3,3 +3,6 @@ dist/
 .wrangler/
 .dev.vars
 *.log
+
+# 本物の API の確認用キー（Git に入れない）
+/tests/real/keys/

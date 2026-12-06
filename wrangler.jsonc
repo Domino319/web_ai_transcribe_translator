@@ -2,15 +2,21 @@
   // Cloudflare Workers 設定（Phase 1 / Step 1）
   // - 静的アセット（Vite の dist/）を配信し、/api/* のみ Worker で処理する。
   // - D1 / KV / R2 などのストレージバインディングは追加しない（Zero-Knowledge 原則）。
+  // - Step 4（本番）: workers.dev で公開し、Cloudflare Access（Worker 単位）で自分専用にする（docs/deploy_and_access.md）。
+  //   Version URL（デプロイごとの URL）は使わないため止める。Access は Worker 単位で掛ければ Version URL も守るが、
+  //   公開される入口を減らしておく（Cloudflare docs: Version URLs は有効だと公開 URL になる）。
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "meeting-translator",
   "main": "src/worker/index.ts",
   "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "preview_urls": false,
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
     "run_worker_first": ["/api/*"]
   },
+  // Workers Logs は使わない（リクエストの内容をログに残さない: CLAUDE.md §3-1）
   "observability": {
     "enabled": false
   }

@@ -28,6 +28,9 @@ function json(body: unknown, status = 200): Response {
     headers: {
       'content-type': 'application/json; charset=utf-8',
       'cache-control': 'no-store',
+      // public/_headers は Worker の応答に効かないため、ここで付ける（Step 4）
+      'x-content-type-options': 'nosniff',
+      'referrer-policy': 'no-referrer',
     },
   });
 }
@@ -80,7 +83,7 @@ export default {
 
     if (url.pathname.startsWith('/api/')) {
       if (url.pathname === '/api/health' && request.method === 'GET') {
-        return json({ ok: true, step: 2 });
+        return json({ ok: true });
       }
       if (url.pathname === '/api/elevenlabs/token') {
         if (request.method !== 'POST') return json({ error: 'Method Not Allowed' }, 405);

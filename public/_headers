@@ -1,0 +1,9 @@
+# 静的アセット（index.html・JS・CSS・AudioWorklet）に付けるセキュリティヘッダー（Phase 1 / Step 4）
+# - Worker が返す /api/* の応答には効かない（Cloudflare docs: _headers は Worker の応答に適用されない）。/api/* は src/worker/index.ts で付ける。
+# - API キーを localStorage に置くため、外部スクリプトの読み込みと、決められた API 以外への送信を CSP で禁止する。
+#   connect-src: 自分（/api）・Anthropic（翻訳: docs/api_spec_verified.md §3.2）・ElevenLabs（文字起こし WebSocket: §2）
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://api.anthropic.com wss://api.elevenlabs.io; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  Permissions-Policy: camera=(), geolocation=(), microphone=(self), display-capture=(self)

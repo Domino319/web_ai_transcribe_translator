@@ -373,6 +373,11 @@ async function startDummy(): Promise<void> {
         onError: (err) => banners.show('stt', 'error', `文字起こしエラー: ${err.message}`),
       },
     });
+  } catch (e) {
+    // 想定外の失敗（会議の作成は IndexedDB が失敗しても続けるため、通常は起きない）。
+    // 始めかけた再生を止め、理由を知らせる（Step 4 エラーハンドリング点検）
+    if (stt || dummyEngine) stopDummy();
+    banners.show('rec-start', 'error', `ダミー会話を開始できませんでした: ${e instanceof Error ? e.message : String(e)}`);
   } finally {
     updateRecordButtons();
   }
@@ -678,6 +683,13 @@ window.addEventListener('beforeunload', (e) => {
   e.preventDefault();
   // 旧仕様ブラウザ向け（returnValue の設定で確認ダイアログを表示）
   e.returnValue = '';
+});
+
+// 想定外の失敗の受け皿（Step 4）。各処理は自分で失敗を扱うが、取りこぼした場合も黙って失敗させず、バナーで知らせる。
+// 文字起こし・保存は止めない。内容はログに出さない（API キー・発言を含みうるため: CLAUDE.md §3-1）
+window.addEventListener('unhandledrejection', (e) => {
+  const reason: unknown = e.reason;
+  banners.show('unexpected', 'error', `予期しないエラーが発生しました: ${reason instanceof Error ? reason.message : String(reason)}`);
 });
 
 // ------------------------------------------------------------------ 起動

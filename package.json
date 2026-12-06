@@ -9,7 +9,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.worker.json",
     "test": "node tests/run.mjs",
     "dev:worker": "vite build && wrangler dev",
-    "deploy": "vite build && wrangler deploy"
+    "deploy": "npm run build && npm test && wrangler deploy",
+    "test:e2e": "node tests/e2e/dummy_ui.mjs && node tests/e2e/error_ui.mjs"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261129.1",
