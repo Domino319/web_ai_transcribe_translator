@@ -115,7 +115,7 @@ Worker 単位の Access は、この Worker のすべての入口（workers.dev�
 
 ## 7. Phase 2 / Step 4（公開）の手順の候補（Phase 2 / Step 3 の監査で追加）
 
-Step 4 の手順を作るときに入れる項目。ここに書いた設定は、まだしていない。
+Step 4 の手順を作るときに入れる項目。ここに書いた設定は、まだしていない。公開の手順そのものは §8。
 
 ### 7-1. リポジトリを公開する直前（監査 N-6）
 
@@ -163,18 +163,149 @@ Step 4 の手順を作るときに入れる項目。ここに書いた設定は�
 ### 7-3. workers.dev の URL（監査 N-8）
 
 - 公開後も `workers_dev: true` のままだと、`https://meeting-translator.<サブドメイン>.workers.dev` が 2 つ目の公開の入口になる（Access を外したあと）。独自ドメインに掛けた WAF のルール（7-5）も、こちらには効かない見込み（docs/phase2_research.md §4 で未確認とした点）。
-- 止めるかどうかを Step 4 で判断する。止める場合は `wrangler.jsonc` の `workers_dev` を `false` にしてデプロイする。
-- **切り替える前に記録を取り出す:** Phase 1 の記録とキーは workers.dev のオリジンの localStorage・IndexedDB にあり、vertalingo.com からは見えない（オリジンが違うため）。workers.dev を止める前、または vertalingo.com に移る前に、workers.dev のアプリで **設定 → データ → 「すべて書き出す（JSON）」** をして取り出しておく。キーは vertalingo.com で入れ直す。
+- **止めると決めた（2026-12-07）。** `wrangler.jsonc` の `workers_dev` を `false` にした（効くのは次のデプロイから）。手順は §8。
+- **切り替える前に記録を取り出す:** Phase 1 の記録とキーは workers.dev のオリジンの localStorage・IndexedDB にあり、vertalingo.com からは見えない（オリジンが違うため）。workers.dev を止める前に取り出しておく。Phase 1 の画面には「すべて書き出す」がないので、履歴から会議を 1 つずつ JSON で書き出す（§8-2）。キーは vertalingo.com で入れ直す。
 
 ### 7-4. 公開日・リポジトリの公開
 
-- `public/terms.html`・`public/privacy.html` の「制定: [公開日]」を埋める（docs/legal_drafts.md §4）。
+- `public/terms.html`・`public/privacy.html` の「制定: [公開日]」を埋める（docs/legal_drafts.md §4）。手順は §8-3。リポジトリはアプリと同じ日に公開する（§8-6）。
 
 ### 7-5. WAF のレート制限ルール（任意。監査 W-3）
 
-Workers の無料枠を守る手段の候補。Free プランでできることと、確かめられなかったことは docs/phase2_research.md §4 の表。入れる場合の候補:
+**今は入れないと決めた（2026-12-07）。** 乱用が見えたら、ここの手順で足す。Workers の無料枠を守る手段の候補。Free プランでできることと、確かめられなかったことは docs/phase2_research.md §4 の表。入れる場合の候補:
 
 - ゾーン vertalingo.com の **Security → WAF → Rate limiting rules** で 1 ルール（Free は 1 ルールまで）。
 - 条件: URI Path が `/api/` で始まる。数える単位: IP（Free はこれだけ）。期間: 10 秒（Free はこれだけ）。止める時間: 10 秒（Free はこれだけ）。回数: 10 秒に 20 回など、Worker の枠（1 分 30 回）より緩くする（普通の利用を止めないため）。動作: Block（Free で選べるかは未確認。画面で確かめる）。
 - 入れたら、本番で実際に止めて、ダッシュボードの Workers のリクエスト数が増えないかを見る（WAF が Worker より先に動くことは、公式の記載では確かめられていない）。
 - 画面の名前は 2026-12-07 時点の公式ドキュメント（https://developers.cloudflare.com/waf/rate-limiting-rules/）によるもので、ダッシュボードでは確かめていない。
+
+## 8. Phase 2 / Step 4: 公開の手順（2026-12-07 作成。まだ実行していない）
+
+上から順に進める。各手順の「確かめる」が通らなければ、先に進まない（戻し方は 8-10）。
+
+### 8-0. 決めたこと（2026-12-07）
+
+| 項目 | 決定 |
+|---|---|
+| workers.dev の URL | **止める**（`wrangler.jsonc` の `workers_dev: false`。公開の入口を vertalingo.com の 1 つにする）。§7-3 |
+| WAF のレート制限ルール | **今は入れない**。乱用が見えたら §7-5 の手順で足す |
+| リポジトリの公開 | **アプリと同じ日**。リポジトリを先に公開し、そのあと Access を外す（規約・ポリシーの問い合わせ先の Issues が、公開の時点で開けるようにする） |
+| Worker | 今の `meeting-translator` をそのまま使う（新しい Worker は作らない） |
+
+### 8-1. 始める前の条件（すべて満たすこと）
+
+1. Phase 1 の本番での確認（§4）が済んでいる（2026-12-07 時点でまだ）。
+2. 商標の確認（J-PlatPat・USPTO・EUIPO）が済み、Vertalingo の名前で問題がない（2026-12-07 時点でまだ。結果は docs/phase2_research.md §1 に書く）。
+3. Phase 2 の Step 1〜4 の監査が通り、人間が master への取り込みと公開の日を承認している。公開の日は 8-3〜8-8 を実行する日にする（規約の「制定」の日付になる）。
+
+### 8-2. Phase 1 の記録を書き出す（人間）
+
+8-4 のデプロイで workers.dev の URL が止まると、そこに残っている記録（IndexedDB）とキー（localStorage）は開けなくなる（vertalingo.com とはオリジンが違うため、移らない）。データは消えないが、workers.dev を再び有効にしない限り読めない。
+
+1. 今の workers.dev のアプリ（Access でログイン）で **履歴** を開き、残したい会議を 1 つずつ **JSON**（必要なら **MD** も）で書き出す。Phase 1 の画面には、まとめて書き出す機能はない。
+2. ElevenLabs・Anthropic のキーは、vertalingo.com で入れ直す（キーの値は手元のパスワード管理などから。画面からは読み出せない）。
+
+### 8-3. 公開日を入れて master に取り込む（Builder）
+
+1. phase2 で `public/terms.html`・`public/privacy.html` の「制定: [公開日]」を公開の日（例: 2026年12月20日）にする。docs/legal_drafts.md §4 のチェックを付ける。
+2. `npm run typecheck`・`npm test`・`npm run build`・`npm run scan:secrets` を通してコミットする。
+3. `git checkout master && git merge --ff-only phase2 && git push origin master`（リポジトリはまだ非公開）。
+
+確かめる: `git grep -n "\[公開日\]" master -- public` が何も出さない。
+
+### 8-4. デプロイする（Access は掛けたまま）
+
+```sh
+npm run deploy      # master でだけ動く（§1）
+```
+
+確かめる:
+- wrangler の出力に `vertalingo.com (custom domain)` が出て、`workers.dev` の URL が出ない。
+  - 独自ドメインは、デプロイのときに Cloudflare が DNS のレコードと証明書を作る。同じ名前に CNAME のレコードがあると作れない。エラーになったら、ゾーン vertalingo.com の **DNS** で、その名前のレコードを消してからやり直す。
+- ログインしていないブラウザ（シークレットウィンドウ）で `https://vertalingo.com` を開くと、Cloudflare Access のログイン画面になる。Worker 単位の Access は、Worker の独自ドメイン・workers.dev・プレビューをまとめて守る（Cloudflare docs）。
+  - ログインなしで開けた場合: 開けるのは公開予定の画面とトークンの中継だけで、自分の費用や情報には届かない（§1 と同じ理由）。そのまま 8-5〜8-7 を同じ日に済ませる。
+- workers.dev の URL でアプリが開かない（`workers_dev: false` で再デプロイすると無効になる。返る応答はドキュメントに書かれていないので、アプリが出ないことだけを確かめる）。
+
+出典: [Custom Domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)、[workers.dev](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/)、[Cloudflare Access（Workers）](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)
+
+### 8-5. Access 越しに本番を確かめる（人間）
+
+`https://vertalingo.com` にログインして:
+1. キーが未設定なので、ようこそ画面が出る。デモが再生できる。
+2. キーの設定パネルで ElevenLabs のキーを入れ、短い会議（またはブラウザで流した音声）で文字起こしが動く。
+3. 翻訳 ON（Anthropic のキー）で訳文が出る。
+4. 開発者ツールのコンソールに CSP の違反が出ていない。
+5. 利用規約・プライバシーポリシーが開き、「制定」の日付が入っている。
+
+### 8-6. リポジトリを公開する（人間）
+
+1. §7-1 の点検をする（`npm run scan:secrets`・GitHub 側にしかない参照）。
+2. GitHub のリポジトリの **Settings → General → Danger Zone → Change repository visibility** で Public にする。
+3. **Settings → General → Features** で **Issues** が有効になっている。
+
+確かめる: ログインしていないブラウザで、README と、規約・ポリシー・README の Issues のリンク先（`https://github.com/Domino319/web_ai_transcribe_translator/issues`）が開ける。
+
+- 公開すると、非公開に戻しても、その間に作られた複製（fork・クローン・検索エンジンのキャッシュ）は消せない。実質的に取り消せない操作として扱う。
+
+出典: [Setting repository visibility](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/setting-repository-visibility)（画面の名前は出典で確かめる）
+
+### 8-7. Access を外す（人間。ここで一般公開になる）
+
+1. **Workers & Pages** → `meeting-translator` → **Access** タブで、この Worker の Access のルールを無効にする。
+2. **Zero Trust → Access → Applications** で、この Worker を守っていたアプリを消す（ルールの無効化とアプリの削除は別の操作として書かれている）。
+3. **Workers & Pages** の一覧で **Protect all Workers**（アカウント全体の Access）が有効になっていない。Worker 単位の Access を外すと、アカウント全体の Access が下から現れることがある（Cloudflare docs）。
+
+確かめる（エージェントにもできる）:
+- ログインしていないブラウザで `https://vertalingo.com` が開き、ようこそ画面が出る。
+- `curl -s https://vertalingo.com/api/health` が `{"ok":true}` を返す。
+- §7-2 の連打対策の確認。
+
+出典: [Cloudflare Access（Workers）の Disable Access](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)
+
+### 8-8. vertalingo.app を vertalingo.com へ転送する（人間）
+
+ゾーン vertalingo.app で:
+1. **DNS** に、行き先のないプロキシ用のレコードを 2 つ作る: 名前 `@` と `www`、種類 `AAAA`、内容 `100::`、**Proxied**（オレンジの雲）。転送のルールは、プロキシされたレコードがないと動かない。
+2. **Rules → Redirect Rules（Single Redirects）** でルールを 2 つ作る（Free は 1 ゾーン 10 ルールまで）:
+
+   | 受ける URL（ワイルドカード） | 転送先 | 状態コード | クエリ文字列 |
+   |---|---|---|---|
+   | `http*://vertalingo.app/*` | `https://vertalingo.com/${2}` | 301 | 保持する（Preserve query string） |
+   | `http*://www.vertalingo.app/*` | `https://vertalingo.com/${2}` | 301 | 保持する |
+
+   `${1}` は 1 つ目の `*`（`s` か空）、`${2}` は 2 つ目の `*`（パス）。
+
+確かめる（エージェントにもできる。301 はブラウザに記憶されるので、先に curl で見る）:
+```sh
+curl -sI https://vertalingo.app/terms.html | grep -i '^location'       # https://vertalingo.com/terms.html
+curl -sI "https://www.vertalingo.app/?a=1" | grep -i '^location'       # https://vertalingo.com/?a=1
+```
+
+- `www.vertalingo.com` は作らない（今は開けない。必要になったら同じ形で転送を足す）。
+
+出典: [Redirect all requests to a different hostname](https://developers.cloudflare.com/rules/url-forwarding/examples/redirect-all-different-hostname/)、[Redirects](https://developers.cloudflare.com/rules/url-forwarding/)、プロキシ用のレコードの内容は [Custom Domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)
+
+### 8-9. 公開のあとの確認
+
+エージェントがする（curl・ヘッドレスブラウザ。キーは使わない）:
+- `https://vertalingo.com` の応答に CSP などのセキュリティヘッダー（§5）が付いている。
+- ヘッドレスブラウザで、ようこそ画面・デモの再生・キーの設定パネル（紹介リンク・PR 表記・帰属表示）・規約・ポリシーが表示され、コンソールにエラーがない。
+- 8-7 と 8-8 の「確かめる」。
+
+人間がする:
+- 自分のマイクと実際の会議アプリの音声で記録できる（8-5 と同じ確認を、ログインなしで）。
+- スマートフォンで開き、記録できない旨の表示と、閲覧・書き出しだけになっている。
+
+### 8-10. 問題が起きたとき（ロールバック）
+
+上から順に検討する。
+
+1. **閉じる（いちばん早い）:** §2-A の手順で Access を掛け直す。新しい人は開けなくなり、すでに使っている人のデータ（そのブラウザの IndexedDB）はそのまま残る。リポジトリの公開と .app の転送は、そのままでよい。
+2. **Phase 2 の上で直す:** 直したものを phase2 → master に取り込み、`npm run deploy` する（§6-3 の C）。
+3. **前の版に戻す:** ダッシュボードの **Workers & Pages → meeting-translator → Deployments** で戻したい版の **⋯ → Rollback**、または `npx wrangler rollback`。戻せるのは直近 100 版まで。バインディングの先のリソースは変わらない（Cloudflare docs）。
+   - **戻す先は Phase 2 の版に限る。** Phase 1 の版に戻すと、Phase 2 を開いたブラウザで保存と履歴が全部失敗する（§6）。Phase 1 に戻す必要があるときは、先に §6-3 のどれにするかを決める。
+   - 戻しても、独自ドメインや `workers_dev` の設定がどうなるかはドキュメントに書かれていない。戻したあと、8-4 と 8-7 の「確かめる」をやり直す。
+4. **.app の転送を止める:** ゾーン vertalingo.app の Redirect Rules で 2 つのルールを無効にする。
+5. **独自ドメインを外す:** **Workers & Pages → meeting-translator → Settings → Domains & Routes** で vertalingo.com を消す。証明書は残るので、**SSL/TLS → Edge Certificates** で消す。`wrangler.jsonc` の `routes` も消さないと、次のデプロイでまた作られる。
+
+出典: [Rollbacks](https://developers.cloudflare.com/workers/configuration/versions-and-deployments/rollbacks/)、[Custom Domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)

@@ -2,17 +2,21 @@
   // Cloudflare Workers 設定（Phase 1 / Step 1。Phase 2 / Step 3 で独自ドメインと連打対策を追加）
   // - 静的アセット（Vite の dist/）を配信し、/api/* のみ Worker で処理する。
   // - D1 / KV / R2 などのストレージバインディングは追加しない（Zero-Knowledge 原則）。
-  // - Step 4（本番）: workers.dev で公開し、Cloudflare Access（Worker 単位）で自分専用にする（docs/deploy_and_access.md）。
+  // - Phase 1 / Step 4（本番）: workers.dev で公開し、Cloudflare Access（Worker 単位）で自分専用にした（docs/deploy_and_access.md）。
+  // - Phase 2 / Step 4（公開）: vertalingo.com だけで公開し、Access を外す（docs/deploy_and_access.md §8）。
   //   Version URL（デプロイごとの URL）は使わないため止める。Access は Worker 単位で掛ければ Version URL も守るが、
   //   公開される入口を減らしておく（Cloudflare docs: Version URLs は有効だと公開 URL になる）。
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "meeting-translator",
   "main": "src/worker/index.ts",
   "compatibility_date": "2026-11-01",
-  "workers_dev": true,
+  // Phase 2 / Step 4: workers.dev の URL は止める（公開の入口を vertalingo.com の 1 つにする。2026-12-07 決定）。
+  // 次のデプロイで workers.dev の URL が無効になり、そこに残っている Phase 1 の記録（localStorage・IndexedDB）も開けなくなる。
+  // デプロイの前に、workers.dev のアプリで記録を書き出すこと（docs/deploy_and_access.md §8-2）
+  "workers_dev": false,
   "preview_urls": false,
   // Phase 2 / Step 3: 独自ドメイン。デプロイすると vertalingo.com がこの Worker につながる（DNS と TLS 証明書は Cloudflare が作る）。
-  // デプロイは Step 4（Phase 1 の本番での確認が終わり、master に取り込んだあと）。vertalingo.app の転送はダッシュボードで行う（Step 4）。
+  // デプロイは Step 4（Phase 1 の本番での確認が終わり、master に取り込んだあと）。vertalingo.app の転送はダッシュボードで行う（§8-7）。
   "routes": [{ "pattern": "vertalingo.com", "custom_domain": true }],
   // Phase 2 / Step 3: トークン発行の連打対策（接続元の IP ごと・1 分 30 回。拠点ごとのおおよその制限: docs/phase2_research.md §4）。
   // 目的は、この中継を使って ElevenLabs に要求を大量に送ること（他人のキーが使えるかを試すなど）を減らすこと。
