@@ -16,9 +16,10 @@ import {
   parseKeyterms,
   type TranslationOnMode,
 } from '../settings/settingsStore';
-import { fetchScribeToken } from '../stt/tokenClient';
+import { fetchScribeToken, TokenError } from '../stt/tokenClient';
 import { byId, externalLink, h } from './dom';
 import { looksLikeElevenLabsKey, revealButton, secretInput } from './keyPanel';
+import { legalLinks } from './legalLinks';
 import { ATTRIBUTION, LINKS, S } from './strings';
 
 const T = S.settings;
@@ -188,6 +189,7 @@ export function initSettingsModal(opts: {
       h('div', { class: 'set-layout' }, nav, content),
       saveStatus,
       h('div', { class: 'dialog-actions' }, cancel, save),
+      legalLinks(),
       h('p', { class: 'attribution', text: ATTRIBUTION })
     )
   );
@@ -242,7 +244,10 @@ export function initSettingsModal(opts: {
           if (gen === checkGen) setKeyState(elStatus, 'ok', T.keys.checkOk);
         },
         (e: unknown) => {
-          if (gen === checkGen) setKeyState(elStatus, 'error', T.keys.checkFailed(e instanceof Error ? e.message : String(e)));
+          if (gen !== checkGen) return;
+          const message = e instanceof Error ? e.message : String(e);
+          // 再試行で直りうる失敗（通信・上流の障害・連打対策）は、キーのせいと言わない
+          setKeyState(elStatus, 'error', e instanceof TokenError && !e.fatal ? T.keys.checkUnavailable(message) : T.keys.checkFailed(message));
         }
       )
       .finally(() => {

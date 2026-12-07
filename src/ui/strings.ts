@@ -49,6 +49,15 @@ const FREE_PLAN_CONDITION: RichText = [
 export const S = {
   appName: 'Vertalingo',
 
+  /** 利用規約・プライバシーポリシーへのリンク（別の URL。記録を止めないよう新しいタブで開く。Phase 2 / Step 3） */
+  legal: {
+    label: '規約とポリシー',
+    terms: '利用規約',
+    termsHref: '/terms',
+    privacy: 'プライバシーポリシー',
+    privacyHref: '/privacy',
+  },
+
   welcome: {
     title: '会議の声を、どの言語でもその場で文字に。必要なら翻訳も。',
     lead: 'Web 会議の相手の声と自分の声を、話者ごとに文字起こしします。自分の API キーで動き、キーも会議の記録も、運営者のサーバーには保存しません（文字起こしの音声は、ブラウザから ElevenLabs に直接送ります）。',
@@ -143,6 +152,8 @@ export const S = {
     /** 根拠はトークンを 1 つ発行できたことだけ（クレジットの残高は確かめていない） */
     checkOk: 'キーを確かめました（文字起こしの接続に使えます）。',
     checkFailed: (message: string): string => `このキーでは文字起こしを始められませんでした: ${message}`,
+    /** キーのせいとは限らない失敗（通信・ElevenLabs の障害・連打対策）。キーを疑わせない（Phase 2 / Step 3） */
+    checkUnavailable: (message: string): string => `今はキーを確かめられませんでした: ${message}`,
     empty: 'キーを貼り付けてください。',
     notSk: 'ElevenLabs の API キーは「sk_」で始まります。キーの名前や ID ではなく、キーを作ったときに一度だけ表示される値を貼り付けてください。',
     translationTitle: '翻訳も使う（任意・あとからでも可）',
@@ -158,6 +169,8 @@ export const S = {
     /** キーの一覧に出る ID を貼り付けた（ElevenLabs の api_key_id_used_as_api_key。docs/phase2_research.md §3） */
     keyIdUsedAsKey:
       'ElevenLabs が値を拒否しました: これは API キーではなく、キーの ID です。キーを作ったときに一度だけ表示される「sk_」で始まる値を設定してください。',
+    /** 同じ接続元からのトークン発行が多すぎる（連打対策。Phase 2 / Step 3） */
+    rateLimited: '接続の要求が短い時間に多すぎます。少し待ってから、もう一度試してください。',
   },
 
   /** ヘッダー（UX 案の画面 3・4。Phase 2 / Step 2） */
@@ -383,6 +396,8 @@ export const S = {
       checking: '確かめています…',
       checkOk: '● 接続を確かめました',
       checkFailed: (message: string): string => `このキーでは文字起こしを始められませんでした: ${message}`,
+      /** キーのせいとは限らない失敗（通信・ElevenLabs の障害・連打対策）。キーを疑わせない（Phase 2 / Step 3） */
+      checkUnavailable: (message: string): string => `今はキーを確かめられませんでした: ${message}`,
       elSet: '設定済み',
       elUnset: '未設定（記録できません）',
       anSet: '設定済み',

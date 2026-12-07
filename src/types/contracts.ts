@@ -333,5 +333,8 @@ export interface ElevenLabsTokenResponse {
 
 export interface ApiErrorResponse {
   error: string;
-  code: 'MISSING_API_KEY' | 'UPSTREAM_AUTH_FAILED' | 'UPSTREAM_ERROR';
+  /**
+   * RATE_LIMITED: 同じ接続元（IP）からの発行が多すぎる（Phase 2 / Step 3 で追加。HTTP 429。少し待てば通るので、再試行してよい）
+   */
+  code: 'MISSING_API_KEY' | 'UPSTREAM_AUTH_FAILED' | 'UPSTREAM_ERROR' | 'RATE_LIMITED';
 }

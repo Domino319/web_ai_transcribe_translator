@@ -554,3 +554,10 @@ Phase 2 で検討する翻訳方式（ブラウザ内蔵翻訳・OpenAI・Gemini
 3. **2 段階翻訳（仮訳 → 仕上げ）は、方式ごとに組み合わせを決める:** OpenAI なら `gpt-6-luna` → `gpt-6.2-astra`、Gemini なら `gemini-3.5-flash-lite` → `gemini-4-carbon` など。料金表示の単価も方式ごとに持つ。
 4. **Gemini は 2 つの注意を利用者に示す:** ブラウザでキーを使うことへの公式の注意と、無料枠ではデータが改善に使われること。
 5. **実際のキーで確かめること:** OpenAI・Gemini のキー付きの POST が通るか。Gemini の auth key がブラウザから使えるか。
+
+### 6.5 Workers Rate Limiting と独自ドメイン（Phase 2 / Step 3 で実装に使ったもの）
+- **Rate Limiting:** 出典と Free プランでの実測は docs/phase2_research.md §4。設定は `"ratelimits": [{ "name", "namespace_id", "simple": { "limit", "period" } }]`、`period` は 10 か 60。Worker では `const { success } = await env.TOKEN_LIMITER.limit({ key })`。
+  - 型: `@cloudflare/workers-types` の `RateLimit`（`limit(options: RateLimitOptions): Promise<RateLimitOutcome>`）。インストール済みの型定義で確認（2026-12-07）。
+  - 設定の形: インストール済みの wrangler 4.169.1 の `config-schema.json` で確認（`period` の enum は `[10, 60]`）。
+  - 制限の単位は `CF-Connecting-IP`（キーは使わない: CLAUDE.md §3-6）。おおよその・拠点ごとの制限なので、連打を減らす道具として使う。
+- **独自ドメイン:** `"routes": [{ "pattern": "vertalingo.com", "custom_domain": true }]`。形は同じ `config-schema.json` の `CustomDomainRoute`（`pattern`・`custom_domain` が必須、ほかに `enabled`・`previews_enabled`）で確認。デプロイしたときに、DNS と証明書が作られる（公開は Step 4）。

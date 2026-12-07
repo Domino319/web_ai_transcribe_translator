@@ -3,6 +3,7 @@
  * 導入用の別ページは作らず、同じページの中で出し分ける。
  */
 import { byId, h, richText } from './dom';
+import { legalLinks } from './legalLinks';
 import { ATTRIBUTION, S } from './strings';
 
 const T = S.welcome;
@@ -46,6 +47,7 @@ export function initWelcome(opts: { onSetKey: () => void; onDemo: () => void }):
         { class: 'welcome-facts' },
         ...T.facts.flatMap((f) => [h('dt', { text: f.title }), h('dd', {}, ...richText(f.body))])
       ),
+      legalLinks(),
       h('p', { class: 'attribution', text: ATTRIBUTION })
     )
   );

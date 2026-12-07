@@ -452,6 +452,7 @@ a { color: var(--accent); }
   .welcome-facts dt { margin-top: 0; }
 }
 .attribution { margin: 8px 0 0; color: var(--muted); font-size: 10px; line-height: 1.5; }
+.legal-links { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 10px 0 0; font-size: 12px; }
 
 .demo-bar {
   display: flex;

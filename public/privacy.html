@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>プライバシーポリシー | Vertalingo</title>
+    <meta name="description" content="Vertalingo のプライバシーポリシー" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect width=%2216%22 height=%2216%22 rx=%223%22 fill=%22%232f6fdb%22/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="/legal.css" />
+  </head>
+  <body>
+    <!-- docs/legal_drafts.md §2 をもとにしたプライバシーポリシー（Phase 2 / Step 3）。送信先を増やすときは、ここと CSP（public/_headers）を同時に直す（CLAUDE.md §3-8） -->
+    <header class="legal-head"><a href="/">Vertalingo</a></header>
+    <main>
+      <h1>プライバシーポリシー</h1>
+      <p class="lead">Vertalingo（以下「本サービス」）が、利用者の情報をどこに置き、どこに送るかを説明します。</p>
+
+      <h2>1. 基本の考え方</h2>
+      <p>本サービスは、利用者の API キー・会議の音声・記録を、運営者のサーバーに保存しない作りにしています。アカウントの登録もありません。</p>
+
+      <h2>2. 利用者の端末に保存するもの</h2>
+      <table>
+        <thead>
+          <tr><th>内容</th><th>保存先</th><th>消し方</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>API キー（ElevenLabs・Anthropic）</td><td>ブラウザの localStorage</td><td>設定画面の「消す」、またはブラウザのサイトデータの削除</td></tr>
+          <tr><td>翻訳先の言語・用語集・会議の説明・表示の設定など</td><td>ブラウザの localStorage</td><td>同上</td></tr>
+          <tr><td>会議の記録（文字起こし・翻訳・時刻・話者の番号・推定費用）</td><td>ブラウザの IndexedDB</td><td>履歴画面の「消す」、設定画面の「キーと記録をすべて消す」</td></tr>
+        </tbody>
+      </table>
+      <p>これらは運営者に送られません。デモの会話は保存しません。</p>
+
+      <h2>3. 外部サービスに直接送られるもの</h2>
+      <p>本サービスは、利用者のブラウザから次の事業者に直接データを送ります。運営者のサーバーは通りません（ElevenLabs の一時トークンの発行を除く。4 を参照）。各事業者での扱いは、その事業者のプライバシーポリシーに従います。</p>
+      <ul>
+        <li><strong>ElevenLabs, Inc.</strong>: 会議の音声（設定で、無音のあいだは送らないようにできます）、用語集、一時トークン。目的: 文字起こし。<a href="https://elevenlabs.io/privacy-policy" target="_blank" rel="noopener noreferrer">ElevenLabs のプライバシーポリシー</a></li>
+        <li><strong>Anthropic, PBC</strong>（翻訳を使う場合のみ）: 文字起こしした文、会議の説明、用語集、Anthropic の API キー。目的: 翻訳。<a href="https://www.anthropic.com/legal/privacy" target="_blank" rel="noopener noreferrer">Anthropic のプライバシーポリシー</a></li>
+      </ul>
+
+      <h2>4. 運営者のサーバーが扱うもの</h2>
+      <ul>
+        <li>ElevenLabs の一時トークンを発行するとき、利用者の ElevenLabs の API キーが運営者のサーバー（Cloudflare Workers）を通ります。サーバーはキーを ElevenLabs に渡してトークンを受け取り、利用者に返すだけで、キーを記録・保存しません。</li>
+        <li>短い時間に大量の要求が来るのを防ぐため、トークンの発行のときに、接続元の IP アドレスを回数の制限に使います。制限は Cloudflare の仕組みで行い、運営者は IP アドレスを記録・保存しません。</li>
+        <li>運営者は、リクエストの内容を記録する機能（Workers Logs）を使っていません。</li>
+        <li>サーバーを動かす Cloudflare, Inc. は、通信の過程でアクセスの情報（IP アドレスなど）を扱うことがあります。<a href="https://www.cloudflare.com/privacypolicy/" target="_blank" rel="noopener noreferrer">Cloudflare のプライバシーポリシー</a></li>
+      </ul>
+
+      <h2>5. アクセス解析・Cookie</h2>
+      <p>本サービスは、アクセス解析や広告のための Cookie・トラッキングを使っていません。</p>
+      <p>PR 表記のある紹介リンクを押すと、ElevenLabs（とアフィリエイトの仕組みを提供する PartnerStack）のサイトに移動します。そこで Cookie などにより紹介元が記録されます。移動先での扱いは各社のポリシーに従います（<a href="https://partnerstack.com/legal/privacy-policy" target="_blank" rel="noopener noreferrer">PartnerStack のプライバシーポリシー</a>）。本サービスの作者は ElevenLabs の独立したアフィリエイトで、紹介リンクから登録・購入があると報酬を受け取ることがあります。</p>
+
+      <h2>6. お問い合わせ</h2>
+      <p><a href="https://github.com/Domino319/web_ai_transcribe_translator/issues" target="_blank" rel="noopener noreferrer">GitHub の Issues</a> で受け付けます。Issues は誰でも読めるため、API キーや会議の内容は書かないでください。</p>
+
+      <h2>7. 変更</h2>
+      <p>このポリシーを変更した場合は、本サービス上に掲示します。</p>
+
+      <p class="date">運営者: Vertalingo 運営者<br />制定: [公開日]</p>
+
+      <footer class="legal-foot">
+        <nav><a href="/">アプリに戻る</a><a href="/terms">利用規約</a></nav>
+        <p>ElevenLabs and the ElevenLabs logo are registered trademarks or trademarks of ElevenLabs, Inc. Used with permission. Vertalingo is not sponsored by, endorsed by, or affiliated with ElevenLabs except as an independent participant in the ElevenLabs Creator Affiliate Program.</p>
+      </footer>
+    </main>
+  </body>
+</html>

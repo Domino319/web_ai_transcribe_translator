@@ -1,0 +1,36 @@
+/* 利用規約・プライバシーポリシーのページ（Phase 2 / Step 3）。アプリと同じ暗い配色で、読みやすさを優先する */
+:root {
+  --bg: #111318;
+  --panel: #181b22;
+  --text: #e6e8ee;
+  --muted: #9aa1ad;
+  --line: #2a2f3a;
+  --link: #7aa7ff;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: system-ui, -apple-system, 'Segoe UI', 'Hiragino Sans', 'Yu Gothic UI', Meiryo, sans-serif;
+  font-size: 15px;
+  line-height: 1.8;
+}
+a { color: var(--link); }
+.legal-head {
+  border-bottom: 1px solid var(--line);
+  padding: 10px 16px;
+}
+.legal-head a { color: var(--text); font-weight: 700; text-decoration: none; }
+main { max-width: 760px; margin: 0 auto; padding: 24px 16px 48px; }
+h1 { font-size: 24px; margin: 8px 0 4px; }
+h2 { font-size: 17px; margin: 28px 0 6px; }
+.lead { color: var(--muted); margin: 0 0 16px; }
+ol, ul { padding-left: 1.6em; }
+table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 14px; }
+th, td { border: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
+th { background: var(--panel); }
+.date { color: var(--muted); margin-top: 32px; }
+.legal-foot { border-top: 1px solid var(--line); margin-top: 32px; padding-top: 12px; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.legal-foot nav { margin-bottom: 8px; }
+.legal-foot nav a { margin-right: 16px; }

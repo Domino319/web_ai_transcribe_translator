@@ -1,10 +1,10 @@
 /**
- * Cloudflare Worker（Phase 1）
+ * Cloudflare Worker（Phase 1。Phase 2 / Step 3 でトークン発行に連打対策を追加）
  *
  * - 静的アセットは ASSETS バインディングから配信する。
  * - /api/* だけを Worker で処理する。
  *   - GET  /api/health: 疎通確認
- *   - POST /api/elevenlabs/token: ElevenLabs 単回利用トークン発行の中継（docs/api_spec_verified.md §1）
+ *   - POST /api/elevenlabs/token: ElevenLabs 単回利用トークン発行の中継（docs/api_spec_verified.md §1）。接続元の IP ごとに回数を制限する
  *
  * @security リクエストヘッダー・ボディ・API キー・上流のレスポンス本文を console.log 等で出力しないこと。
  *   エラーメッセージにも埋め込まない（CLAUDE.md §3-1）。キーはこのリクエストの処理中だけメモリ上で扱う。
@@ -14,6 +14,8 @@ import { S } from '../ui/strings';
 
 interface Env {
   ASSETS: Fetcher;
+  /** トークン発行の連打対策（wrangler.jsonc の ratelimits。docs/phase2_research.md §4） */
+  TOKEN_LIMITER: RateLimit;
 }
 
 /** docs/api_spec_verified.md §1 */
@@ -57,7 +59,24 @@ async function isKeyIdUsedAsKey(upstream: Response): Promise<boolean> {
   return typeof detail === 'object' && detail !== null && 'status' in detail && detail.status === 'api_key_id_used_as_api_key';
 }
 
-async function issueElevenLabsToken(request: Request): Promise<Response> {
+/**
+ * 接続元（IP）ごとの回数の制限。キーやそのハッシュは使わない（CLAUDE.md §3-6）。IP は制限の判定にだけ使い、記録しない。
+ * Cloudflare の制限は拠点ごとのおおよそのもので、大量の連打を減らすためのもの（docs/phase2_research.md §4）
+ */
+async function isRateLimited(request: Request, env: Env): Promise<boolean> {
+  // 本番では Cloudflare が必ず付ける。付いていない（ローカルなど）ときは 1 つの枠にまとめる
+  const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown';
+  try {
+    const { success } = await env.TOKEN_LIMITER.limit({ key: ip });
+    return !success;
+  } catch {
+    // 制限の仕組みが使えないときは通す（文字起こしを止めない。上流の ElevenLabs にも利用者のキーでの制限がある）
+    return false;
+  }
+}
+
+async function issueElevenLabsToken(request: Request, env: Env): Promise<Response> {
+  if (await isRateLimited(request, env)) return apiError(429, 'RATE_LIMITED', S.worker.rateLimited);
   const apiKey = request.headers.get(API_KEY_HEADER)?.trim() ?? '';
   if (!apiKey) return apiError(400, 'MISSING_API_KEY', 'ElevenLabs API キーが指定されていません。');
 
@@ -108,7 +127,7 @@ export default {
       }
       if (url.pathname === '/api/elevenlabs/token') {
         if (request.method !== 'POST') return json({ error: 'Method Not Allowed' }, 405);
-        return issueElevenLabsToken(request);
+        return issueElevenLabsToken(request, env);
       }
       return json({ error: 'Not Found' }, 404);
     }

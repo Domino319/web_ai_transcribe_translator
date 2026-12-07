@@ -15,7 +15,9 @@ export class TokenError extends Error {
   }
 }
 
-const API_ERROR_CODES: readonly ApiErrorResponse['code'][] = ['MISSING_API_KEY', 'UPSTREAM_AUTH_FAILED', 'UPSTREAM_ERROR'];
+const API_ERROR_CODES: readonly ApiErrorResponse['code'][] = ['MISSING_API_KEY', 'UPSTREAM_AUTH_FAILED', 'UPSTREAM_ERROR', 'RATE_LIMITED'];
+/** 再試行しても解決しないエラー（RATE_LIMITED・UPSTREAM_ERROR は待てば通りうるので含めない） */
+const FATAL_CODES: readonly ApiErrorResponse['code'][] = ['MISSING_API_KEY', 'UPSTREAM_AUTH_FAILED'];
 
 function isApiError(v: unknown): v is ApiErrorResponse {
   return (
@@ -53,7 +55,7 @@ export async function fetchScribeToken(apiKey: string): Promise<string> {
   }
   if (res.ok && isTokenResponse(body)) return body.token;
   if (isApiError(body)) {
-    throw new TokenError(body.error, body.code !== 'UPSTREAM_ERROR');
+    throw new TokenError(body.error, FATAL_CODES.includes(body.code));
   }
   throw new TokenError(`トークン発行に失敗しました（HTTP ${res.status}）。`, false);
 }

@@ -5,7 +5,7 @@
  * - ElevenLabs の名前を出すので、商標の帰属表示を置く（§4-B-4）
  * @security 入力されたキーは localStorage への保存と、確かめるためのトークン発行（自分の Worker 経由）以外に使わない。ログに出さない（§3-1）。
  */
-import { fetchScribeToken } from '../stt/tokenClient';
+import { fetchScribeToken, TokenError } from '../stt/tokenClient';
 import { byId, externalLink, h, richText } from './dom';
 import { ATTRIBUTION, ELEVENLABS_REFERRAL_URL, LINKS, S } from './strings';
 
@@ -161,7 +161,10 @@ export function initKeyPanel(opts: {
         if (gen === checkGen) setStatus('ok', T.checkOk);
       },
       (e: unknown) => {
-        if (gen === checkGen) setStatus('error', T.checkFailed(e instanceof Error ? e.message : String(e)));
+        if (gen !== checkGen) return;
+        const message = e instanceof Error ? e.message : String(e);
+        // 再試行で直りうる失敗（通信・上流の障害・連打対策）は、キーのせいと言わない
+        setStatus('error', e instanceof TokenError && !e.fatal ? T.checkUnavailable(message) : T.checkFailed(message));
       }
     ).finally(() => {
       if (gen === checkGen) checkBtn.disabled = false;
