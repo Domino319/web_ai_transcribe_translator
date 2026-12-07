@@ -43,6 +43,9 @@ function apiError(status: number, code: ApiErrorResponse['code'], error: string)
   return json(body, status);
 }
 
+/** 制限の窓（wrangler.jsonc の TOKEN_LIMITER の period と同じ 60 秒）。429 の Retry-After に使う */
+const RATE_LIMIT_PERIOD_S = 60;
+
 /**
  * 上流の 400 が「キーの ID をキーとして使った」（detail.status === 'api_key_id_used_as_api_key'）か。
  * 本文はこの判定にだけ使い、ログにも応答にも出さない（§3-1）
@@ -61,7 +64,9 @@ async function isKeyIdUsedAsKey(upstream: Response): Promise<boolean> {
 
 /**
  * 接続元（IP）ごとの回数の制限。キーやそのハッシュは使わない（CLAUDE.md §3-6）。IP は制限の判定にだけ使い、記録しない。
- * Cloudflare の制限は拠点ごとのおおよそのもので、大量の連打を減らすためのもの（docs/phase2_research.md §4）
+ * 目的は、この中継を使って上流（ElevenLabs）に要求を大量に送ること（他人のキーが使えるかを試すなど）を減らすこと。
+ * Workers の無料枠は守れない（429 を返した要求も Worker の 1 リクエストに数えられる）。
+ * Cloudflare の制限は拠点ごとのおおよそのもの（docs/phase2_research.md §4）
  */
 async function isRateLimited(request: Request, env: Env): Promise<boolean> {
   // 本番では Cloudflare が必ず付ける。付いていない（ローカルなど）ときは 1 つの枠にまとめる
@@ -76,7 +81,11 @@ async function isRateLimited(request: Request, env: Env): Promise<boolean> {
 }
 
 async function issueElevenLabsToken(request: Request, env: Env): Promise<Response> {
-  if (await isRateLimited(request, env)) return apiError(429, 'RATE_LIMITED', S.worker.rateLimited);
+  if (await isRateLimited(request, env)) {
+    const res = apiError(429, 'RATE_LIMITED', S.worker.rateLimited);
+    res.headers.set('retry-after', String(RATE_LIMIT_PERIOD_S));
+    return res;
+  }
   const apiKey = request.headers.get(API_KEY_HEADER)?.trim() ?? '';
   if (!apiKey) return apiError(400, 'MISSING_API_KEY', 'ElevenLabs API キーが指定されていません。');
 

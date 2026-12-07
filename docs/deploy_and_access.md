@@ -19,6 +19,8 @@ npx wrangler login      # 初回だけ。ブラウザで Cloudflare にログイ
 npm run deploy          # 型チェック・ビルド・npm test がすべて通ったときだけ wrangler deploy
 ```
 
+- `npm run deploy` は、最初にブランチを確かめ、master 以外では止まる（`scripts/check-deploy-branch.mjs`。Phase 2 / Step 3 の監査 N-7）。
+
 - 表示される `https://meeting-translator.<サブドメイン>.workers.dev` が公開 URL。
 - `wrangler.jsonc` の設定:
   - `workers_dev: true`: workers.dev で公開する。
@@ -109,3 +111,47 @@ Worker 単位の Access は、この Worker のすべての入口（workers.dev�
 
 - いずれを選ぶ場合も、書き出した JSON（`schemaVersion: "1.0"`）は Phase 1・Phase 2 のどちらにも読み込む機能がない（Phase 2 時点）。取り出した記録は、ファイルとして手元で読む前提になる。
 - Worker（トークン発行）だけを戻す場合は、IndexedDB は関係しない（画面のビルドを Phase 1 に戻したときだけ起きる）。
+
+## 7. Phase 2 / Step 4（公開）の手順の候補（Phase 2 / Step 3 の監査で追加）
+
+Step 4 の手順を作るときに入れる項目。ここに書いた設定は、まだしていない。
+
+### 7-1. リポジトリを公開する直前（監査 N-6）
+
+1. `npm run scan:secrets` が「秘密情報は見つかりませんでした」になること。「中身を調べていないファイル」（テキストではないファイル。今は `tests/real/audio/*.wav`）は、人が中身を確かめる。
+2. GitHub 側にしかない参照がないかを確かめる（スクリプトは手元の参照しか調べられないため）:
+   ```sh
+   git fetch --all --prune
+   git ls-remote origin            # GitHub 側の参照の一覧（refs/heads/*・refs/tags/*・refs/pull/*）
+   git cat-file -e <コミット>       # 一覧の各コミットが手元にあるか（なければエラー）
+   ```
+   - 手元にないコミットがあれば `git fetch origin '+refs/pull/*:refs/remotes/origin/pull/*'` などで取り込み、`npm run scan:secrets` をもう一度実行する。
+   - 消したはずのブランチが GitHub 側に残っていたら、公開の前に消す（`git push origin --delete <ブランチ>`）。`refs/pull/*` は自分では消せないので、中身に秘密があった場合は GitHub のサポートに頼むか、リポジトリを作り直す。
+
+### 7-2. 本番での連打対策の確認（監査 N-2）
+
+バインディング（`TOKEN_LIMITER`）の設定が漏れていると、Worker は制限なしで黙って通す（制限の仕組みが使えないときは通す作りのため）。デプロイのあと、次を確かめる:
+
+1. 同じ接続元から、キーを付けずに `POST https://vertalingo.com/api/elevenlabs/token` を 31 回（枠の 30 回＋1）続けて送る。キーがないので ElevenLabs は呼ばれない。
+2. 30 回目までは 400（`MISSING_API_KEY`）、それ以降のどこかで 429（`RATE_LIMITED`・`Retry-After: 60`）が返ること。
+   - 本番の制限は拠点ごとのおおよそのもので、ちょうど 31 回目に 429 になるとは限らない（docs/phase2_research.md §4 の実測では、設定の何倍も通った）。数十回送っても 429 が 1 回も出なければ、設定漏れを疑う。
+3. 1 分あけてから、アプリで記録を始められること。
+
+### 7-3. workers.dev の URL（監査 N-8）
+
+- 公開後も `workers_dev: true` のままだと、`https://meeting-translator.<サブドメイン>.workers.dev` が 2 つ目の公開の入口になる（Access を外したあと）。独自ドメインに掛けた WAF のルール（7-5）も、こちらには効かない見込み（docs/phase2_research.md §4 で未確認とした点）。
+- 止めるかどうかを Step 4 で判断する。止める場合は `wrangler.jsonc` の `workers_dev` を `false` にしてデプロイする。
+- **切り替える前に記録を取り出す:** Phase 1 の記録とキーは workers.dev のオリジンの localStorage・IndexedDB にあり、vertalingo.com からは見えない（オリジンが違うため）。workers.dev を止める前、または vertalingo.com に移る前に、workers.dev のアプリで **設定 → データ → 「すべて書き出す（JSON）」** をして取り出しておく。キーは vertalingo.com で入れ直す。
+
+### 7-4. 公開日・リポジトリの公開
+
+- `public/terms.html`・`public/privacy.html` の「制定: [公開日]」を埋める（docs/legal_drafts.md §4）。
+
+### 7-5. WAF のレート制限ルール（任意。監査 W-3）
+
+Workers の無料枠を守る手段の候補。Free プランでできることと、確かめられなかったことは docs/phase2_research.md §4 の表。入れる場合の候補:
+
+- ゾーン vertalingo.com の **Security → WAF → Rate limiting rules** で 1 ルール（Free は 1 ルールまで）。
+- 条件: URI Path が `/api/` で始まる。数える単位: IP（Free はこれだけ）。期間: 10 秒（Free はこれだけ）。止める時間: 10 秒（Free はこれだけ）。回数: 10 秒に 20 回など、Worker の枠（1 分 30 回）より緩くする（普通の利用を止めないため）。動作: Block（Free で選べるかは未確認。画面で確かめる）。
+- 入れたら、本番で実際に止めて、ダッシュボードの Workers のリクエスト数が増えないかを見る（WAF が Worker より先に動くことは、公式の記載では確かめられていない）。
+- 画面の名前は 2026-12-07 時点の公式ドキュメント（https://developers.cloudflare.com/waf/rate-limiting-rules/）によるもので、ダッシュボードでは確かめていない。

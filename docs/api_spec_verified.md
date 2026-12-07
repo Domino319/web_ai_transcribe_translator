@@ -559,5 +559,7 @@ Phase 2 で検討する翻訳方式（ブラウザ内蔵翻訳・OpenAI・Gemini
 - **Rate Limiting:** 出典と Free プランでの実測は docs/phase2_research.md §4。設定は `"ratelimits": [{ "name", "namespace_id", "simple": { "limit", "period" } }]`、`period` は 10 か 60。Worker では `const { success } = await env.TOKEN_LIMITER.limit({ key })`。
   - 型: `@cloudflare/workers-types` の `RateLimit`（`limit(options: RateLimitOptions): Promise<RateLimitOutcome>`）。インストール済みの型定義で確認（2026-12-07）。
   - 設定の形: インストール済みの wrangler 4.169.1 の `config-schema.json` で確認（`period` の enum は `[10, 60]`）。
-  - 制限の単位は `CF-Connecting-IP`（キーは使わない: CLAUDE.md §3-6）。おおよその・拠点ごとの制限なので、連打を減らす道具として使う。
+  - 制限の単位は `CF-Connecting-IP`（キーは使わない: CLAUDE.md §3-6）。枠は 1 分 30 回（Step 3 の監査 W-1 で 10 から変更）。おおよその・拠点ごとの制限。
+  - 目的: 中継を使って上流（ElevenLabs）に要求を大量に送ること（他人のキーを試すなど）を減らす。**Workers の無料枠は守れない**（429 を返した要求も Worker のリクエストに数えられる）。共有 IP・IPv6 の既知の制限と、WAF のレート制限ルールの調査は docs/phase2_research.md §4。
+  - 429 には `Retry-After: 60`（窓の長さ）を付ける（Step 3 の監査 N-1）。
 - **独自ドメイン:** `"routes": [{ "pattern": "vertalingo.com", "custom_domain": true }]`。形は同じ `config-schema.json` の `CustomDomainRoute`（`pattern`・`custom_domain` が必須、ほかに `enabled`・`previews_enabled`）で確認。デプロイしたときに、DNS と証明書が作られる（公開は Step 4）。

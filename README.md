@@ -22,7 +22,7 @@ Web 会議の声を、話者ごとに、どの言語でもその場で文字起�
 
 - サーバー（Cloudflare Workers）がするのは、ElevenLabs の単回利用トークンの発行の中継だけです。データベース（D1・KV・R2・Durable Objects）は使っていません（`wrangler.jsonc`）。
 - Workers Logs は切っています（`wrangler.jsonc` の `observability`）。
-- 連打対策として、トークンの発行の回数を接続元の IP ごとに制限しています。キーは制限に使いません。
+- この中継を使って ElevenLabs に要求を大量に送られないよう、トークンの発行の回数を接続元の IP ごとに制限しています。キーは制限に使いません。
 - ブラウザが送れる先は、CSP で自分のサーバー・ElevenLabs・Anthropic だけに絞っています（`public/_headers`）。
 - アクセス解析・広告の Cookie・トラッキングは使っていません。
 - 詳しくは[プライバシーポリシー](https://vertalingo.com/privacy)を見てください。

@@ -28,6 +28,7 @@ const realFetch = globalThis.fetch;
 interface WorkerCall {
   status: number;
   text: string;
+  retryAfter: string | null;
   upstreamCalls: number;
   limiterKeys: string[];
 }
@@ -50,7 +51,7 @@ const callWorker = async (limiter: (key: string) => Promise<{ success: boolean }
       },
     } as unknown as Parameters<typeof worker.fetch>[1];
     const res = await worker.fetch(req as Parameters<typeof worker.fetch>[0], env, {} as Parameters<typeof worker.fetch>[2]);
-    return { status: res.status, text: await res.text(), upstreamCalls, limiterKeys };
+    return { status: res.status, text: await res.text(), retryAfter: res.headers.get('retry-after'), upstreamCalls, limiterKeys };
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -64,6 +65,8 @@ check('連打対策: 制限の key にキーの値・その一部を含めない
 const denied = await callWorker(async () => ({ success: false }), { 'X-ElevenLabs-Api-Key': API_KEY, 'CF-Connecting-IP': IP });
 check('連打対策: 制限を超えたら 429・RATE_LIMITED', denied.status === 429 && denied.text.includes('RATE_LIMITED'), denied.text);
 check('連打対策: 制限を超えたら ElevenLabs を呼ばない', denied.upstreamCalls === 0);
+check('連打対策: 429 に Retry-After: 60 を付ける（窓の長さ）', denied.retryAfter === '60', String(denied.retryAfter));
+check('連打対策: 制限の内の応答には Retry-After を付けない', allowed.retryAfter === null);
 check('連打対策: 応答にキーの値も IP も含めない', !denied.text.includes(API_KEY) && !denied.text.includes(IP));
 check('連打対策: 応答の文は、待てば通ることを伝える', denied.text.includes(S.worker.rateLimited) && S.worker.rateLimited.includes('少し待って'));
 
@@ -102,7 +105,7 @@ check('画面: 上流のエラーはこれまでどおり再試行', upstream !=
 
 // ---------------------------------------------------------------- 設定（wrangler.jsonc）
 const wrangler = read('wrangler.jsonc');
-check('設定: 連打対策のバインディング（TOKEN_LIMITER・1 分 10 回）', /"name":\s*"TOKEN_LIMITER"[\s\S]*?"limit":\s*10,\s*"period":\s*60/.test(wrangler));
+check('設定: 連打対策のバインディング（TOKEN_LIMITER・1 分 30 回。共有 IP を考えた枠: W-1）', /"name":\s*"TOKEN_LIMITER"[\s\S]*?"limit":\s*30,\s*"period":\s*60/.test(wrangler));
 check('設定: 独自ドメイン vertalingo.com', /"pattern":\s*"vertalingo\.com",\s*"custom_domain":\s*true/.test(wrangler));
 check('設定: サーバー側のストレージ（D1・KV・R2・Durable Objects）を使わない', !/"(d1_databases|kv_namespaces|r2_buckets|durable_objects)"/.test(wrangler));
 check('設定: Workers Logs は切ったまま', /"observability":\s*\{\s*"enabled":\s*false/.test(wrangler));
@@ -136,6 +139,13 @@ for (const [name, html] of [
 }
 check('利用規約: 無料プランの記載に、非商用の事実・時点・規約へのリンク（§4-B-6）', terms.includes('非商用') && terms.includes('2026 年 12 月時点') && terms.includes('https://elevenlabs.io/terms-of-use'));
 check('利用規約: ライセンスを付けない（All rights reserved）', terms.includes('All rights reserved'));
+const art8 = /第 8 条（責任の制限）<\/h2>([\s\S]*?)<h2>/.exec(terms)?.[1] ?? '';
+check(
+  '利用規約 第 8 条: 故意・重過失は制限せず、軽過失に限って範囲を限る（全部免除にしない: W-2）',
+  art8.includes('故意または重大な過失') && art8.includes('軽過失による場合に限り') && !art8.includes('責任を負いません'),
+  art8
+);
+check('プライバシーポリシー: 記録にタイトルと検出した言語を含むと書く（N-5）', /会議の記録（[^）]*会議のタイトル[^）]*検出した言語/.test(privacy));
 check('プライバシーポリシー: 送信先（ElevenLabs・Anthropic）と運営者のサーバー（Cloudflare）を書く', privacy.includes('ElevenLabs, Inc.') && privacy.includes('Anthropic, PBC') && privacy.includes('Cloudflare'));
 check('プライバシーポリシー: 連打対策で IP を使うことを書く', privacy.includes('IP アドレスを回数の制限に使います'));
 check('プライバシーポリシー: アクセス解析・Cookie を使わないこと、紹介リンクの移動先のこと', privacy.includes('使っていません') && privacy.includes('PartnerStack'));

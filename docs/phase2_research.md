@@ -111,7 +111,7 @@
 出典: https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/ 、 https://developers.cloudflare.com/workers/platform/pricing/ 、 https://developers.cloudflare.com/workers/platform/limits/ 、 https://developers.cloudflare.com/changelog/2025-09-19-ratelimit-workers-ga/
 
 - Workers の Rate Limiting バインディングは 2025-09 に正式提供（GA）。
-- 設定（wrangler.jsonc）: `"ratelimits": [{ "name": "TOKEN_LIMITER", "namespace_id": "1001", "simple": { "limit": 10, "period": 60 } }]`。`period` は 10 か 60 秒だけ。Wrangler 4.36.0 以上が必要（今は 4.169.1）。
+- 設定（wrangler.jsonc）: `"ratelimits": [{ "name": "TOKEN_LIMITER", "namespace_id": "1001", "simple": { "limit": 30, "period": 60 } }]`（Step 3 の監査 W-1 で 10 → 30 に変更。理由は下の「既知の制限」）。`period` は 10 か 60 秒だけ。Wrangler 4.36.0 以上が必要（今は 4.169.1）。
 - 使い方: `const { success } = await env.TOKEN_LIMITER.limit({ key })`。キーごと・Cloudflare の拠点ごとの**おおよその**制限。厳密にしたいなら Durable Objects。
 - **Free プランで使えるか・課金されるかは、どのページにも書かれていない。** → 実際に試した（下）。
 - **実測（2026-12-06）: Free プランで動いた。** 試験用の Worker（`rl-probe-tmp`、`limit: 5, period: 60`、key は固定）をデプロイし、続けて 53 回送った。デプロイはエラーなく通った。
@@ -119,10 +119,41 @@
   - **効き方はかなり緩い。** 設定の「1 分 5 回」より何倍も通る。公式の「おおよそ（approximate）」「拠点ごと」のとおりで、連打をきっちり止める道具ではなく、大量の連打を減らす道具と考える。
   - 試験用の Worker は試したあとに削除した（削除後は 404）。
   - 料金の請求が出るかは、ダッシュボードの請求画面を後日確認する（利用者の作業）。
-  - → Phase 2 では「1 分 10 回」程度に設定し、IP ごとに使う。厳密さが必要になったら Durable Objects か WAF のルールを検討する。
-- 制限の単位（`key`）の案: 接続元の IP（`CF-Connecting-IP`）。会議 1 回でトークンの発行は 1〜20 回なので、例えば「1 分 10 回」なら普通の利用に影響しない。
-- 限界: 多数の IP からの攻撃は防げない。無料枠（1 日 10 万リクエスト、アカウント全体で共有）を守る最後の手段は、Cloudflare の WAF のレート制限ルール（Free プランでも 1 ルール使えるとされるが、未確認）。Phase 2 で確認する。
-- このアプリのキーは利用者のもので、トークン発行は利用者自身のキーで行う。他人に連打されても利用者のお金は減らない。守る対象は、Workers の無料枠（ほかの利用者が使えなくなること）。
+  - → Phase 2 では IP ごとに使う。当初は「1 分 10 回」にしたが、Step 3 の監査（W-1）で「1 分 30 回」に変えた（下の「既知の制限」）。厳密さが必要になったら Durable Objects か WAF のルールを検討する。
+- 制限の単位（`key`）: 接続元の IP（`CF-Connecting-IP`）。
+
+### 目的（Step 3 の監査 W-1 で直した）
+- **この制限で減らせるのは、中継を使って上流（ElevenLabs）に要求を大量に送ること**（他人のキーが使えるかを総当たりで試す、など）。制限に当たった要求は ElevenLabs に届かない。
+- **Workers の無料枠（1 日 10 万リクエスト、アカウント全体で共有）は、この制限では守れない。** 429 を返した要求も Worker が動いた 1 リクエストとして数えられる（公式: "Only requests that hit a Worker will count against your limits and your bill."。429 を返すのは Worker 自身）。また `/api/health` や静的ファイルは制限していない。
+- このアプリのキーは利用者のもので、トークン発行は利用者自身のキーで行う。他人に連打されても利用者のお金は減らない。
+
+### 既知の制限（Step 3 の監査 W-1・N-3）
+- **共有 IP では止まりうる。** 会社の NAT・VPN・学校・携帯回線の CGNAT では、同じ IP の全員で 1 分 30 回の枠を分け合う。1 人でも、無音で切れるたびに接続し直すので、1 分に最大 4 回ほど発行する。つまり同じ IP から同時に 8 人ほどが記録すると当たりうる。
+  - 当たると画面は待って再試行する（RATE_LIMITED は致命的にしない）。ただし 8 回続けて失敗すると記録が止まる（`src/stt/scribeConnection.ts` の `MAX_CONSECUTIVE_FAILURES`）。
+  - Cloudflare の制限は拠点ごとのおおよそのもので、実測でも設定より多く通った（上）。そのため実際に当たる人数はもっと多い見込みだが、確かめてはいない。
+  - 問い合わせ（Issues）で報告があったら、枠を広げるか、制限の単位を見直す。
+- **IPv6 では、割り当てられた範囲（/64 など）の中でアドレスを変えると、別の枠として数えられ、回避できる。** 今は IP をそのまま key にしている（範囲でまとめていない）。
+- 多数の IP からの要求は防げない。
+
+### WAF のレート制限ルール（Step 3 の監査 W-3 で調査。確認日 2026-12-07）
+Workers の無料枠を守る手段の候補として、Cloudflare の WAF のレート制限ルール（ゾーン＝vertalingo.com に掛けるルール）を公式ドキュメントで調べた。**ダッシュボードの設定はしていない**（Step 4 の手順の候補として docs/deploy_and_access.md §7 に書いた）。
+
+出典: https://developers.cloudflare.com/waf/rate-limiting-rules/ （プランごとの表）、 https://developers.cloudflare.com/waf/rate-limiting-rules/parameters/ 、 https://developers.cloudflare.com/workers/platform/pricing/ 、 https://developers.cloudflare.com/workers/platform/limits/ 、 https://developers.cloudflare.com/waf/feature-interoperability/ 、 https://developers.cloudflare.com/ruleset-engine/reference/phases-list/
+
+| 項目 | Free プラン | 確かめられたか |
+|---|---|---|
+| 使えるか・ルールの数 | 使える。**1 ルール**（Pro 2・Business 5） | 公式の表で確認 |
+| 条件に使える項目 | **Path と Verified Bot だけ**（Host・URI・Query は Pro から、Method・Source IP・User Agent は Business から） | 公式の表で確認 |
+| 数える単位 | **IP だけ**（NAT を考えた数え方は Business から）。自分で数え方の式を書くことはできない | 公式の表で確認 |
+| 期間（数える窓） | **10 秒だけ** | 公式の表で確認 |
+| 止める時間（mitigation timeout） | **10 秒だけ** | 公式の表で確認 |
+| 回数 | 設定で決める（表に Free の上限の記載はない） | 上限は未確認 |
+| 動作 | Block・各種 Challenge・Log が API の値として挙がっている。プランごとの動作の一覧はない。Block の応答は状態コード 400〜499（既定 429）と本文を決められる | **Free で Block が使えるかは、表に行がなく未確認** |
+| 止めた要求が Worker のリクエストに数えられるか | 「Worker に届いた要求だけが数えられる」とは書かれている。**WAF で止めた要求が Worker に届かないこと（WAF が Worker より先に動くこと）は、どのページにも書かれていない** | **未確認**（WAF の各段階の順は書かれているが、Workers がどこに入るかの記載はない） |
+| workers.dev の URL にも効くか | ルールはゾーンに掛ける。workers.dev について書いたページはない | **未確認**（ゾーンの外なので効かないと思われるが、推測） |
+
+- 所見: Free の 1 ルールで「パス `/api/` で始まるもの・IP ごと・10 秒に N 回・10 秒止める」は作れる見込み。ただし「無料枠を守れるか」は、WAF が Worker より先に動き、止めた要求が数えられないことが確かめられないと言えない。Step 4 で入れる場合は、本番で実際に止めて、ダッシュボードの Workers のリクエスト数が増えないかを見て確かめる。
+- workers.dev の URL を止めない場合は、そちらからの要求は WAF を通らない見込み（上の未確認の点）。docs/deploy_and_access.md §7 の workers_dev の判断と合わせて決める。
 
 ---
 
@@ -166,3 +197,4 @@
 - 2 系統は**対応する価値がある**。ただし理由は精度ではなく、(1) 多言語の会議で言語の判定が区切りごとに正しくなり、翻訳が正しく動くこと、(2) 相手側／こちら側が推定でなく確実に分かり、要約で使えること。
 - 会議室の二重記録は「相手側が鳴っているあいだはマイクを止める（雑音で埋める）」で防げる見込みが立った。
 - 優先度: Phase 2 の公開に必要な部分（名前・UX・キーの設定と紹介リンク・規約・連打対策）の次。オン・オフできる選択肢として入れ、今の 1 本の方式も残す。
+- **連打対策の枠を見直す（Step 3 の監査 N-4）:** 2 系統では WebSocket が 2 本になり、トークンの発行回数が約 2 倍（1 人で 1 分に最大 8 回ほど）になる。Step 5 で、wrangler.jsonc の TOKEN_LIMITER の枠（今は 1 分 30 回）を見直す（§4 の「既知の制限」）。
