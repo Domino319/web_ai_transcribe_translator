@@ -20,6 +20,7 @@ npm run deploy          # 型チェック・ビルド・npm test がすべて通
 ```
 
 - `npm run deploy` は、最初にブランチを確かめ、master 以外では止まる（`scripts/check-deploy-branch.mjs`。Phase 2 / Step 3 の監査 N-7）。
+- `npx wrangler deploy` を直接使わない（ブランチの確認・型チェック・テストを飛ばすため）。
 
 - 表示される `https://meeting-translator.<サブドメイン>.workers.dev` が公開 URL。
 - `wrangler.jsonc` の設定:
@@ -132,9 +133,16 @@ Step 4 の手順を作るときに入れる項目。ここに書いた設定は�
 
 バインディング（`TOKEN_LIMITER`）の設定が漏れていると、Worker は制限なしで黙って通す（制限の仕組みが使えないときは通す作りのため）。デプロイのあと、次を確かめる:
 
-1. 同じ接続元から、キーを付けずに `POST https://vertalingo.com/api/elevenlabs/token` を 31 回（枠の 30 回＋1）続けて送る。キーがないので ElevenLabs は呼ばれない。
-2. 30 回目までは 400（`MISSING_API_KEY`）、それ以降のどこかで 429（`RATE_LIMITED`・`Retry-After: 60`）が返ること。
-   - 本番の制限は拠点ごとのおおよそのもので、ちょうど 31 回目に 429 になるとは限らない（docs/phase2_research.md §4 の実測では、設定の何倍も通った）。数十回送っても 429 が 1 回も出なければ、設定漏れを疑う。
+1. **設定されていること（回数に頼らない確認）:** `npm run deploy` の最後の `wrangler deploy` の出力で、バインディングの一覧に次の行があること（wrangler 4.169.1 の `wrangler deploy --dry-run` で表示を確かめた。2026-12-07）:
+   ```
+   Your Worker has access to the following bindings:
+   Binding                                  Resource
+   env.TOKEN_LIMITER (30 requests/60s)      Rate Limit
+   ```
+2. **実際に止まること:** 同じ接続元から、キーを付けずに `POST https://vertalingo.com/api/elevenlabs/token` を **300 回まで**続けて送る。キーがないので ElevenLabs は呼ばれず、Worker のリクエストが数百件増えるだけ。
+   - 429 が出るまでは 400（`MISSING_API_KEY`）が返る。429（`RATE_LIMITED`・`Retry-After: 60`）が **1 回でも**出れば、効いている（そこで止めてよい）。
+   - 300 回送っても 429 が 1 回も出なければ、設定漏れを疑う（1 を確かめ直す）。
+   - 300 回の根拠: 本番の制限は拠点ごとのおおよそのもので、docs/phase2_research.md §4 の実測では枠 5 回でも最初の約 31 回（約 6 倍）がすべて通った。枠 30 回なら 180 回前後まで 429 が出ないことがありうるため、余裕を見て 300 回にした。
 3. 1 分あけてから、アプリで記録を始められること。
 
 ### 7-3. workers.dev の URL（監査 N-8）

@@ -15,33 +15,10 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { ALLOWED_EMAIL, detectSecrets } from './secret-patterns.mjs';
 
 const ROOT = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
 
-/** 形で見分ける秘密情報 */
-const PATTERNS = [
-  ['ElevenLabs の API キー', /\bsk_[A-Za-z0-9]{24,}/g],
-  ['Anthropic の API キー', /\bsk-ant-[A-Za-z0-9_-]{20,}/g],
-  ['OpenAI の API キー', /\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}/g],
-  ['Google の API キー', /\bAIza[0-9A-Za-z_-]{35}\b/g],
-  ['GitHub のトークン', /\bgh[pousr]_[A-Za-z0-9]{36,}\b/g],
-  ['Cloudflare の API トークン（ヘッダー）', /Authorization:\s*Bearer\s+[A-Za-z0-9_-]{30,}/gi],
-  ['Cloudflare の API トークン（環境変数）', /\b(?:CLOUDFLARE|CF)_API_(?:TOKEN|KEY)\s*[=:]\s*["']?[A-Za-z0-9_-]{20,}/g],
-  // xi-api-key ヘッダーの値（'xi-api-key': '…' や curl の -H "xi-api-key: …"）。変数を渡している形（'xi-api-key': apiKey）は除く
-  ['ElevenLabs の API キー（xi-api-key ヘッダー）', /xi-api-key["']?\s*[:=]\s*["']?[A-Za-z0-9_-]{20,}/gi],
-  // api_key・apiKey・token・secret などに、引用符で囲んだ 20 文字以上の値を代入している形
-  // 誤検出を除く: クエリのない URL（'https://…/api-keys' など）と、数字のない英単語を - _ . / でつないだだけの値
-  // （ヘッダー名 'X-ElevenLabs-Api-Key' など）。数字を含む値・クエリ付きの URL（?token=…）は除かない
-  [
-    'キー・トークン・秘密の値の代入',
-    /(?:api[_-]?key|token|secret)\w*["']?\s*[:=]\s*["']([^"'\s]{20,})["']/gi,
-    (value) => /^(?:https?|wss?):\/\/[^?#]*$/i.test(value) || /^[A-Za-z]+(?:[-_./][A-Za-z]+)+$/.test(value),
-  ],
-  ['秘密鍵', /-----BEGIN [A-Z ]*PRIVATE KEY-----/g],
-];
-/** 公開してよいメールアドレス（GitHub の noreply と、コミットの共同作者の表記） */
-const ALLOWED_EMAIL = [/@users\.noreply\.github\.com$/i, /^noreply@anthropic\.com$/i];
-const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 /** 履歴に入ってはいけないファイル */
 const FORBIDDEN_PATH = [/^tests\/real\/keys\//, /(^|\/)\.env(\.|$)/, /(^|\/)\.dev\.vars$/];
 
@@ -91,20 +68,8 @@ for (const c of commits) {
 }
 
 function scanText(commit, where, text) {
-  for (const [kind, re, isBenign] of PATTERNS) {
-    // テスト用の偽の値（'sk-ant-e2e-fake-anthropic-key' など。値そのものに fake・dummy・example を含む）は除く
-    for (const m of text.matchAll(re)) {
-      if (/fake|dummy|example/i.test(m[0])) continue;
-      if (isBenign && isBenign(m[1] ?? '')) continue;
-      report(commit, where, kind);
-    }
-  }
-  for (const m of text.matchAll(EMAIL)) {
-    const e = m[0];
-    // パッケージ名（@scope/name）や例の値は除く
-    if (ALLOWED_EMAIL.some((r) => r.test(e)) || /@(example\.(com|org)|[\w-]+\.(js|ts|mjs|css))$/i.test(e)) continue;
-    report(commit, where, 'メールアドレス');
-  }
+  // パターンと判定は scripts/secret-patterns.mjs（模擬テストからも読む）
+  for (const kind of detectSecrets(text)) report(commit, where, kind);
   for (const [name, v] of localSecrets) if (text.includes(v)) report(commit, where, `ローカルのキーの値（${name}）`);
 }
 
