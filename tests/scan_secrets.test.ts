@@ -36,6 +36,10 @@ check(
   hasAssign(`apiKey: ${q(`${scheme('https')}admin:${rnd(14)}@${host('api.' + 'exam' + 'ple', 'org')}/v1`)}`),
 );
 check('数字入りのランダムな値を検出する', hasAssign(`secret = ${q(rnd(32))}`));
+// 監査 N-b の中心: 偽の値の判定は値にだけ掛ける。変数名にだけ example・fake があっても、値がランダムなら検出する
+// （Step 3 の監査の修正の監査の修正の監査 Nit-2）
+check('変数名にだけ example を含んでも検出する', hasAssign(`token_${'exam' + 'ple'} = ${q(rnd(30))}`));
+check('変数名にだけ fake を含んでも検出する', hasAssign(`apiKey${'Fa' + 'ke'}: ${q(rnd(30))}`));
 check('クエリ付きの URL を検出する', hasAssign(`token: ${q(`${scheme('https')}${host('api.host', 'org')}/v1?token=${rnd(20)}`)}`));
 
 // ---------------------------------------------------------------- 検出しない

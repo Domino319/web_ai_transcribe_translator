@@ -139,9 +139,22 @@ Step 4 の手順を作るときに入れる項目。ここに書いた設定は�
    Binding                                  Resource
    env.TOKEN_LIMITER (30 requests/60s)      Rate Limit
    ```
-2. **実際に止まること:** 同じ接続元から、キーを付けずに `POST https://vertalingo.com/api/elevenlabs/token` を **300 回まで**続けて送る。キーがないので ElevenLabs は呼ばれず、Worker のリクエストが数百件増えるだけ。
-   - 429 が出るまでは 400（`MISSING_API_KEY`）が返る。429（`RATE_LIMITED`・`Retry-After: 60`）が **1 回でも**出れば、効いている（そこで止めてよい）。
-   - 300 回送っても 429 が 1 回も出なければ、設定漏れを疑う（1 を確かめ直す）。
+2. **実際に止まること:** 同じ接続元から、キーを付けずに `POST https://vertalingo.com/api/elevenlabs/token` を、**間をあけずに 300 回まで**送る。キーがないので ElevenLabs は呼ばれず、Worker のリクエストが数百件増えるだけ。
+   - **1 分以内に送り切ること。** 制限の窓は 60 秒で、手で 1 回ずつ送るなど遅いと、窓が切り替わって 429 が出ない（効いているのに設定漏れに見える）。下のコマンドを使う。
+   - Git Bash で実行する（Windows の curl でよい。最初の 429 で止まり、何回目か・掛かった秒数・`Retry-After` を表示する。Step 3 の監査の修正の監査の修正の監査 Nit-1）:
+     ```sh
+     URL=https://vertalingo.com/api/elevenlabs/token
+     H=$(mktemp); SECONDS=0; result="300 回で 429 なし"
+     for i in $(seq 1 300); do
+       c=$(curl -s -o /dev/null -D "$H" -w '%{http_code}' -X POST "$URL")
+       if [ "$c" = 429 ]; then result="429（$i 回目）: 効いている。$(grep -i '^retry-after' "$H" | tr -d '\r')"; break; fi
+       if [ "$c" != 400 ]; then result="想定外の応答 $c（$i 回目）: 中止"; break; fi
+     done
+     echo "$result / ${SECONDS} 秒"; rm -f "$H"
+     ```
+   - 429 が出るまでは 400（`MISSING_API_KEY`）が返る。429（`RATE_LIMITED`・`Retry-After: 60`）が **1 回でも**出れば、効いている。
+   - 「300 回で 429 なし」で、掛かった秒数が **60 秒以内**なら、設定漏れを疑う（1 を確かめ直す）。60 秒を超えていたら判定できないので、回線のよいところでやり直す。
+   - 「想定外の応答」が 302・401・403 なら、まだ Cloudflare Access が掛かっている（Access を外してから確かめる）。
    - 300 回の根拠: 本番の制限は拠点ごとのおおよそのもので、docs/phase2_research.md §4 の実測では枠 5 回でも最初の約 31 回（約 6 倍）がすべて通った。枠 30 回なら 180 回前後まで 429 が出ないことがありうるため、余裕を見て 300 回にした。
 3. 1 分あけてから、アプリで記録を始められること。
 
