@@ -4,6 +4,9 @@
 // W-3: 終了済みの会議の保存先が消えていて、未保存の発言を捨てたときの帯は赤（黄色は翻訳だけの問題に限る）
 // W-A（再監査）: 止められているあいだに記録の開始が失敗しても、ボタンはすぐ戻る。古いタブを閉じたあと、発言のない会議は履歴に残らない
 // N-α（再監査）: 閲覧専用のタブでは、止められた帯の本文が記録・発言に触れない。主タブに変わったら本文を入れ替える
+// 再々監査 Nit-1: 閲覧専用のタブで帯を閉じてから主タブに変わったら、記録の帯が出る
+// 再々監査: 閲覧専用のタブが先に止められ、閉じたあとで主タブが記録を始めると、主タブに onblocked が届かないことがある。
+//          作成を待ちきれなかったら帯を出す。作成が単に遅い（onblocked がない）ときは理由を言い切らない帯を出し、終わったら消す
 // 実行: npm run build → npx wrangler dev --port 8789 → node tests/e2e/step2_audit_ui.mjs
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -67,10 +70,26 @@ IDBDatabase.prototype.transaction = function (stores, mode, ...rest) {
   return window.__origTx.call(this, stores, mode, ...rest);
 };`;
 
+// DB を開く成功の知らせを遅らせる切り替え（作成が単に遅い場面。onblocked は起きない）。
+// ほかのタブで書き込みを続けて遅くすると、同じオリジンのタブはスレッドを共有するため、主タブのタイマーまで止まってしまう
+const SLOW_OPEN_HOOK = `window.__slowOpenMs = 0;
+window.__origOpen = IDBFactory.prototype.open;
+IDBFactory.prototype.open = function (...args) {
+  const req = window.__origOpen.apply(this, args);
+  const ms = window.__slowOpenMs;
+  if (ms > 0) {
+    let handler = null;
+    req.addEventListener('success', (e) => setTimeout(() => handler && handler.call(req, e), ms));
+    Object.defineProperty(req, 'onsuccess', { configurable: true, get: () => handler, set: (h) => { handler = h; } });
+  }
+  return req;
+};`;
+
 let oldTab = null;
 try {
   await cdp('Page.addScriptToEvaluateOnNewDocument', { source: readFileSync(join(HERE, 'record_mock.js'), 'utf8') });
   await cdp('Page.addScriptToEvaluateOnNewDocument', { source: FAIL_RW_HOOK });
+  await cdp('Page.addScriptToEvaluateOnNewDocument', { source: SLOW_OPEN_HOOK });
 
   // ================================================================ W-1
   console.log('\n--- W-1: 古い版のタブが IndexedDB の更新を止めている');
@@ -191,6 +210,117 @@ try {
     await waitFor(`!document.getElementById('btn-settings').disabled`, 15_000, '主タブ（戻す）');
   }
   await oldTab.ev(`window.__v1.close(); true`);
+
+  /** DB を消して、古いタブに版 1 の接続を開いたままにし、このページを主タブとして開き直す（まだ DB を開かない） */
+  const resetBlockedV1 = async () => {
+    await navigate(new URL('/api/health', APP).toString());
+    check('準備: DB を消す', await oldTab.ev(`new Promise((res) => { const r = indexedDB.deleteDatabase('meeting-translator'); r.onsuccess = () => res(true); r.onerror = () => res(false); r.onblocked = () => res(false); })`));
+    check('準備: 古いタブが版 1 の接続を開いたまま', (await oldTab.ev(HOLD_V1)) === 1);
+    await navigate();
+    await waitFor(`!document.getElementById('btn-settings').disabled`, 15_000, '主タブ');
+  };
+  const BLOCKED_BANNER = `(() => { const t = [...document.querySelectorAll('#banners .banner')].filter((x) => x.dataset.key === 'storage-blocked');
+    return t.length ? [t.length, t[0].className.match(/banner-(error|warn|info)/)?.[1] ?? '', t[0].querySelector('.banner-title')?.textContent ?? '', t[0].querySelector('.banner-text')?.textContent ?? ''] : null; })()`;
+  const waitIn = async (tab, expr, label) => {
+    for (let i = 0; i < 80; i++) {
+      if (await tab.ev(expr).catch(() => false)) return true;
+      await sleep(150);
+    }
+    throw new Error(`${label} を待ちきれませんでした`);
+  };
+
+  // ================================================================ 再々監査 Nit-1
+  console.log('\n--- 再々監査 Nit-1: 閲覧専用のタブで帯を閉じてから主タブに変わる');
+  await resetBlockedV1();
+  {
+    const tab3 = await openPage(APP);
+    await waitIn(tab3, `document.getElementById('btn-settings').disabled && [...document.querySelectorAll('#banners .banner-title')].some((x) => x.textContent === '閲覧専用のタブです')`, '3 つ目のタブ: 閲覧専用');
+    await tab3.ev(`document.getElementById('btn-history').click(); true`);
+    await waitIn(tab3, `${BLOCKED_BANNER} !== null`, '3 つ目のタブ: 止められた帯');
+    check('Nit-1: 準備: 閲覧専用のタブの帯は「履歴を読み込めません」', (await tab3.ev(BLOCKED_BANNER))?.[2] === '履歴を読み込めません');
+    await tab3.ev(`document.getElementById('history-dialog').close(); document.querySelector('#banners .banner[data-key="storage-blocked"] .banner-close').click(); true`);
+    check('Nit-1: 準備: 帯を閉じた', (await tab3.ev(BLOCKED_BANNER)) === null);
+    // 主タブを読み込み直す → 3 つ目のタブが主タブになる
+    await navigate();
+    await waitIn(tab3, `!document.getElementById('btn-settings').disabled`, '3 つ目のタブ: 主タブへの切り替え');
+    const p3 = await tab3.ev(BLOCKED_BANNER);
+    check('Nit-1: 閉じていても、主タブに変わったら記録の帯が出る', p3?.[0] === 1 && p3[1] === 'error' && p3[2] === '記録を保存できません' && p3[3].includes('そのタブを閉じると、保存を続けます'), JSON.stringify(p3));
+    await tab3.close();
+    await waitFor(`!document.getElementById('btn-settings').disabled`, 15_000, '主タブ（戻す）');
+  }
+  await oldTab.ev(`window.__v1.close(); true`);
+
+  // ================================================================ 再々監査: 主タブに onblocked が届かない順番
+  console.log('\n--- 再々監査: 閲覧専用のタブが先に止められ、閉じたあとで主タブが記録を始める');
+  await resetBlockedV1();
+  let stalledReproduced = false;
+  {
+    // 1. 古いタブが版 1 の接続を開いている  2. 閲覧専用のタブが先に DB を開こうとして止められる
+    const tab4 = await openPage(APP);
+    await waitIn(tab4, `document.getElementById('btn-settings').disabled && [...document.querySelectorAll('#banners .banner-title')].some((x) => x.textContent === '閲覧専用のタブです')`, '4 つ目のタブ: 閲覧専用');
+    await tab4.ev(`document.getElementById('btn-history').click(); true`);
+    await waitIn(tab4, `${BLOCKED_BANNER} !== null`, '4 つ目のタブ: 止められた帯');
+    // 3. そのタブを閉じる
+    await tab4.close();
+    await sleep(500);
+    check('順番: 準備: 主タブにはまだ帯がない', (await ev(BLOCKED_BANNER)) === null);
+    // 4. 主タブが記録を始める
+    await startRecording();
+    await waitFor(`${BLOCKED_BANNER} !== null`, 10_000, '主タブの帯');
+    const m = await ev(BLOCKED_BANNER);
+    stalledReproduced = m?.[2] === '記録をまだ保存できていません';
+    console.log(`  （主タブの帯: ${m?.[2]}。${stalledReproduced ? 'onblocked は届かず、作成を待ちきれない知らせで出た' : 'onblocked が届いた（Chrome の挙動は再現しなかった）'}）`);
+    check('順番: 主タブに赤い帯が 1 つ出る', m?.[0] === 1 && m[1] === 'error' && (m[2] === '記録をまだ保存できていません' || m[2] === '記録を保存できません'), JSON.stringify(m));
+    check('順番: 記録は続く（発言が画面に出る）', await ev(`window.__fake.say('帯が出ている間の発言です。', 'jpn', 'speaker_0')`));
+    await waitFor(`document.getElementById('timeline-list').textContent.includes('帯が出ている間の発言です。')`, 10_000, '発言の表示');
+    // 古いタブの接続を閉じる → 帯が消え、保存を続ける
+    await oldTab.ev(`window.__v1.close(); true`);
+    await waitFor(`${BLOCKED_BANNER} === null`, 10_000, '帯が消える');
+    check('順番: 古いタブを閉じたら帯が消える', true);
+    await stopRecording();
+    let saved = [];
+    for (let i = 0; i < 40; i++) {
+      saved = await ev(READ_SESSIONS);
+      if (saved.length === 2 && saved[0].blocks.length === 1) break;
+      await sleep(250);
+    }
+    check('順番: 帯が出ている間の発言が保存される', saved[0]?.blocks[0]?.segments[0]?.originalText === '帯が出ている間の発言です。', JSON.stringify(saved.map((s) => [s.sessionId, s.blocks.length])));
+    check('順番: 保存の失敗の帯は出ていない', (await bannerByTitle('ブラウザ内の保存に失敗しました')) === null);
+  }
+
+  // ================================================================ 再々監査: 作成が単に遅いとき（onblocked はない）
+  console.log('\n--- 再々監査: 作成が 2 秒を超えて遅い（DB を開くのが遅い。onblocked はない）');
+  {
+    // このページを開き直して（まだ DB を開いていない）、DB を開く成功を 6 秒遅らせる
+    await navigate();
+    await waitFor(`!document.getElementById('btn-settings').disabled`, 15_000, '主タブ');
+    await ev(`window.__slowOpenMs = 6000; true`);
+    // 記録の開始（文字起こし中になる）を待たずに、押した直後から帯を待つ
+    const ts = Date.now();
+    await ev(`document.getElementById('btn-record').click(); true`);
+    const bannerMs = await waitFor(`${BLOCKED_BANNER} !== null`, 10_000, '待ちきれない帯').catch(() => -1);
+    const s = await ev(BLOCKED_BANNER);
+    console.log(`  （帯が出るまで ${bannerMs}ms）`);
+    await waitFor(`document.getElementById('conn-status').textContent === '${TRANSCRIBING}'`, 30_000, '文字起こしの開始');
+    console.log(`  （記録の開始まで ${Date.now() - ts}ms）`);
+    check('遅い: 作成を待ちきれなかったら、赤い帯が 1 つ出る', s?.[0] === 1 && s[1] === 'error' && s[2] === '記録をまだ保存できていません', JSON.stringify(s));
+    check('遅い: 理由をほかのタブのせいと言い切らない', !(s?.[3] ?? '').includes('開いているため') && (s?.[3] ?? '').includes('文字起こしは続けています'), s?.[3]);
+    check('遅い: 記録は続く（発言が画面に出る）', await ev(`window.__fake.say('遅い間の発言です。', 'jpn', 'speaker_0')`));
+    await waitFor(`document.getElementById('timeline-list').textContent.includes('遅い間の発言です。')`, 10_000, '発言の表示');
+    await waitFor(`${BLOCKED_BANNER} === null`, 15_000, '作成が終わって帯が消える');
+    check('遅い: 作成が終わったら帯が消える', true);
+    await ev(`window.__slowOpenMs = 0; true`);
+    await stopRecording();
+    let saved = [];
+    for (let i = 0; i < 40; i++) {
+      saved = await ev(READ_SESSIONS);
+      if (saved.length === 3 && saved[0].blocks.length === 1) break;
+      await sleep(250);
+    }
+    check('遅い: 遅い間の発言が保存される', saved[0]?.blocks[0]?.segments[0]?.originalText === '遅い間の発言です。', JSON.stringify(saved.map((s) => [s.sessionId, s.blocks.length])));
+  }
+  console.log(`  （報告された順番の再現: ${stalledReproduced ? '再現した' : '再現しなかった。待ちきれない経路は「遅い」の場面で確かめた'}）`);
+
   await oldTab.close();
   oldTab = null;
 

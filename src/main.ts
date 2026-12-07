@@ -143,18 +143,42 @@ const banners = new Banners(el.banners);
 /** 保存先の更新が、ほかのタブの古い版のアプリに止められている */
 let storageBlocked = false;
 /**
- * 止められている間は、赤い帯で知らせる（記録が保存されない問題: §4-C-4。Step 2 監査 W-1）。
+ * 記録の開始で会議の作成を待ちきれず、まだ終わっていない（onblocked が届かない場合の代わり。Step 2 再々監査）。
+ * 作成が終わったら、または onBlocked(false) で false にする
+ */
+let createStalled = false;
+/**
+ * 止められている・作成を待ちきれない間は、赤い帯で知らせる（記録が保存されない問題: §4-C-4。Step 2 監査 W-1）。
+ * どちらも同じ帯（storage-blocked）にして二重に出さず、文は分かっていることに合わせて選ぶ:
+ * onblocked が届いていれば「ほかのタブの古い版」と言い切り、待ちきれなかっただけなら言い切らない。
  * 閲覧専用のタブは記録しないので、履歴を読み込めないことを書く（Step 2 再監査 N-α）
  */
 function showStorageBlocked(): void {
-  if (readOnly) banners.show('storage-blocked', 'error', S.banners.storageBlockedReadOnlyBody, { title: S.banners.storageBlockedReadOnlyTitle });
-  else banners.show('storage-blocked', 'error', S.banners.storageBlockedBody, { title: S.banners.storageBlockedTitle });
+  if (readOnly) {
+    if (storageBlocked) banners.show('storage-blocked', 'error', S.banners.storageBlockedReadOnlyBody, { title: S.banners.storageBlockedReadOnlyTitle });
+  } else if (storageBlocked) {
+    banners.show('storage-blocked', 'error', S.banners.storageBlockedBody, { title: S.banners.storageBlockedTitle });
+  } else if (createStalled) {
+    banners.show('storage-blocked', 'error', S.banners.storageStalledBody, { title: S.banners.storageStalledTitle });
+  }
+}
+/**
+ * 止められている・待ちきれないのどちらでもなくなったら、帯を閉じる（片方だけの解除では閉じない）。
+ * 解除の知らせで、閉じられた帯を出し直さない
+ */
+function clearStorageBlockedIfResolved(): void {
+  if (!storageBlocked && !createStalled) banners.dismiss('storage-blocked');
 }
 const repo = new IndexedDbSessionRepository({
   onBlocked: (blocked) => {
     storageBlocked = blocked;
-    if (blocked) showStorageBlocked();
-    else banners.dismiss('storage-blocked');
+    if (blocked) {
+      showStorageBlocked();
+      return;
+    }
+    // 止めていたタブが閉じたら、待っていた作成もすぐ続くので、待ちきれない知らせも合わせて閉じる
+    createStalled = false;
+    clearStorageBlockedIfResolved();
   },
 });
 const controller = new SessionController(repo, (e) => {
@@ -240,6 +264,9 @@ onSettingsSavedInOtherTab((saved) => {
   updateView();
 });
 
+/** applyTabRole で最後に反映したタブの役目（まだ反映していなければ null） */
+let appliedReadOnly: boolean | null = null;
+
 /** 主タブ／閲覧専用タブに応じて、書き込みを伴う操作を有効・無効にする */
 function applyTabRole(): void {
   updateRecordButtons();
@@ -255,8 +282,11 @@ function applyTabRole(): void {
   } else {
     banners.dismiss('tab');
   }
-  // タブの役目が変わったら、止められている帯の本文を入れ替える（閉じられた帯は出し直さない）
-  if (storageBlocked && banners.has('storage-blocked')) showStorageBlocked();
+  // 閲覧専用から主タブに変わったら、止められている間は記録の帯を出す。閲覧専用のタブで閉じた「履歴を読み込めません」とは
+  // 中身が違うので、閉じられていても出し直す（Step 2 再々監査 Nit-1）。役目が変わらないときは、閉じられた帯を出し直さない
+  const becamePrimary = !readOnly && appliedReadOnly !== false;
+  appliedReadOnly = readOnly;
+  if (storageBlocked && (becamePrimary || banners.has('storage-blocked'))) showStorageBlocked();
 }
 
 /** 翻訳 ON/OFF と 3 モード表示切替の連動（CLAUDE.md §4-4） */
@@ -462,6 +492,11 @@ controller.subscribe((e) => {
       banners.show(`discarded:${e.sessionId}`, 'error', S.banners.discardedBody(e.title, e.segmentCount), {
         title: S.banners.discardedTitle,
       });
+      return;
+    case 'createStalled':
+      createStalled = e.stalled;
+      if (e.stalled) showStorageBlocked();
+      else clearStorageBlockedIfResolved();
       return;
     case 'mode':
     case 'usage':

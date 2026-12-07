@@ -481,6 +481,98 @@ const creates = (repo: MemoryRepo): number => repo.calls.filter((x) => x === 'cr
 // N-α: 閲覧専用のタブの帯は、記録・発言に触れない
 check('N-α: 閲覧専用のタブの「止められた」帯は、記録・発言に触れない', !/記録を保存|発言/.test(S.banners.storageBlockedReadOnlyTitle + S.banners.storageBlockedReadOnlyBody) && S.banners.storageBlockedReadOnlyBody.includes('そのタブを閉じると'));
 
+// ---------------------------------------------------------------- Step 2 の再々監査（作成を待ちきれなかったら知らせる）
+const stalledEvents = (c: SessionController): boolean[] => {
+  const seen: boolean[] = [];
+  c.subscribe((e) => {
+    if (e.type === 'createStalled') seen.push(e.stalled);
+  });
+  return seen;
+};
+// 作成を待ちきれなかったら知らせ、作成が終わったら解除を知らせる
+{
+  const repo = new MemoryRepo();
+  const blocked = gate();
+  repo.createGate = blocked.wait;
+  const c = new SessionController(repo, () => undefined);
+  const seen = stalledEvents(c);
+  await c.startLiveSession('待ちきれない会議', 'ja');
+  check('再々監査: 作成を待ちきれなかったら知らせる', JSON.stringify(seen) === '[true]', JSON.stringify(seen));
+  c.commitSegment(seg('s1', 'speaker_0', 'ja', '待っているあいだの発言', Date.now()));
+  check('再々監査: 知らせても記録・表示は続ける', c.mode === 'live' && c.session?.blocks.length === 1);
+  repo.createGate = null;
+  blocked.open();
+  await tick(10);
+  check('再々監査: 作成が終わったら解除を知らせる（1 回だけ）', JSON.stringify(seen) === '[true,false]', JSON.stringify(seen));
+  await c.flush();
+  check('再々監査: 解除のあと、待っていた発言を保存する', [...repo.sessions.values()][0]?.blocks[0]?.segments[0]?.originalText === '待っているあいだの発言');
+  c.endLiveSession();
+}
+// 作成が失敗して終わったときも解除を知らせる（失敗は保存の失敗の帯で知らせる）
+{
+  const repo = new MemoryRepo();
+  const blocked = gate();
+  const realCreate = repo.createSession.bind(repo);
+  let first = true;
+  repo.createSession = async (title, lang) => {
+    if (first) {
+      first = false;
+      await blocked.wait;
+      throw new Error('模擬: 待たされたあと作成に失敗');
+    }
+    return realCreate(title, lang);
+  };
+  const errors: (Error | null)[] = [];
+  const c = new SessionController(repo, (e) => errors.push(e));
+  const seen = stalledEvents(c);
+  await c.startLiveSession('待たされて失敗する会議', 'ja');
+  blocked.open();
+  await tick(10);
+  check('再々監査: 作成が失敗して終わっても解除を知らせる', JSON.stringify(seen) === '[true,false]', JSON.stringify(seen));
+  check('再々監査: 失敗は保存の失敗として知らせる', errors.some((e) => e !== null));
+  c.endLiveSession();
+  await c.flush();
+}
+// 待ちきれない作成が 2 つ重なったら、すべて終わってから解除を知らせる
+{
+  const repo = new MemoryRepo();
+  const blocked = gate();
+  repo.createGate = blocked.wait;
+  const c = new SessionController(repo, () => undefined);
+  const seen = stalledEvents(c);
+  await c.startLiveSession('1 つ目', 'ja');
+  c.endLiveSession();
+  await c.startLiveSession('2 つ目', 'ja');
+  check('再々監査: 2 つ目の待ちきれなさでは、知らせを重ねない', JSON.stringify(seen) === '[true]', JSON.stringify(seen));
+  repo.createGate = null;
+  blocked.open();
+  await tick(10);
+  check('再々監査: すべて終わってから解除を 1 回知らせる', JSON.stringify(seen) === '[true,false]', JSON.stringify(seen));
+  c.endLiveSession();
+  await c.flush();
+}
+// 2 秒以内に作成できたときは知らせない
+{
+  const repo = new MemoryRepo();
+  const slow = gate();
+  repo.createGate = slow.wait;
+  setTimeout(slow.open, 300);
+  const c = new SessionController(repo, () => undefined);
+  const seen = stalledEvents(c);
+  await c.startLiveSession('すぐ作れる会議', 'ja');
+  await tick(10);
+  check('再々監査: 2 秒以内に作成できたときは知らせない', seen.length === 0 && c.storedSessionId !== null, JSON.stringify(seen));
+  c.endLiveSession();
+  await c.flush();
+}
+// 文言: 待ちきれなかった理由を言い切らない・記録が続くこと・次にすることを書く（§4-C-4）
+check(
+  '再々監査: 待ちきれない帯の文は、ほかのタブのせいと言い切らず、文字起こしが続くことと次にすることを書く',
+  !S.banners.storageStalledBody.includes('開いているため') &&
+    S.banners.storageStalledBody.includes('文字起こしは続けています') &&
+    S.banners.storageStalledBody.includes('閉じてください')
+);
+
 // N-4: 保存の成否を言い切らない
 check('N-4: 再接続・記録の停止の帯で「保存済み」「保存しています」と言い切らない', !/保存済み|保存しています/.test(S.banners.reconnectBody('x') + S.banners.recEndedBody('x')));
 // N-3: 消さずに残るものを書く

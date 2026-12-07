@@ -35,7 +35,13 @@ export type SessionEvent =
   /** 表示中の会議のタイトルが変わった */
   | { type: 'title'; title: string }
   /** 終了済み会議の保存先が消えていたため、未保存の発話を破棄した */
-  | { type: 'discarded'; sessionId: string; title: string; segmentCount: number };
+  | { type: 'discarded'; sessionId: string; title: string; segmentCount: number }
+  /**
+   * 記録の開始で、会議の作成（IndexedDB）を CREATE_WAIT_MS 待ちきれなかった（true）／その作成が終わった（false。成功・失敗とも）。
+   * 待ちきれない作成が複数あるときは、最初の 1 つで true、すべて終わって false を 1 回ずつ知らせる。
+   * 理由（ほかのタブに止められている・単に遅い）は区別しない（Step 2 再々監査）
+   */
+  | { type: 'createStalled'; stalled: boolean };
 
 /** 使用量の IndexedDB 書き込みをまとめる間隔（W4: 翻訳完了ごとの書き込みを間引く） */
 const USAGE_FLUSH_INTERVAL_MS = 2000;
@@ -88,6 +94,8 @@ export class SessionController {
   private listeners = new Set<(e: SessionEvent) => void>();
   /** 保存しない会議（デモ）の sessionId。IndexedDB には作らず、書き込みもしない（CLAUDE.md §4-C-3） */
   private ephemeralId: string | null = null;
+  /** 記録の開始で待ちきれず、まだ終わっていない会議の作成の数（createStalled の知らせに使う） */
+  private stalledCreates = 0;
 
   constructor(
     private readonly repo: SessionRepository,
@@ -304,6 +312,15 @@ export class SessionController {
         // 作成が終わらない（ほかのタブに止められているなど）。記録は先に始め、作成は保存の順番の中で待つ
         creating = pending;
         pending.catch(() => undefined);
+        // 保存が進んでいないことを、ほかのタブの onblocked を待たずに知らせる（Chrome は、ほかのタブの要求の
+        // うしろに並んだ要求に blocked を知らせないことがある。Step 2 再々監査）
+        this.stalledCreates += 1;
+        if (this.stalledCreates === 1) this.emit({ type: 'createStalled', stalled: true });
+        const settled = (): void => {
+          this.stalledCreates -= 1;
+          if (this.stalledCreates === 0) this.emit({ type: 'createStalled', stalled: false });
+        };
+        pending.then(settled, settled);
       }
     } catch (e) {
       // IndexedDB が使えない環境でも文字起こし表示は継続させる（作成は次の保存時に再試行する）
