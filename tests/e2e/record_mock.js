@@ -1,7 +1,7 @@
 // 費用なしの記録テスト用（tests/e2e/record_ui.mjs が addScriptToEvaluateOnNewDocument で入れる）。
 // アプリの記録の経路（main.ts の handleCommitted → IndexedDB 保存・翻訳の書き込み・使用量）はそのまま動かし、
 // 外への通信だけをページの中で差し替える。本物の ElevenLabs・Anthropic には接続しない。
-// - トークン発行（/api/elevenlabs/token）: 偽のトークンを返す
+// - トークン発行（/api/elevenlabs/token）: 偽のトークンを返す。__fake.tokenFail を true にすると、キーの拒否（401）を返す
 // - Scribe の WebSocket: __fake.say() で committed・with_timestamps・diarized を送る偽物
 // - Anthropic: 呼び出しを記録し、決まった訳文と usage を返す。精製は <segment id="N"> ごとの <source> の文を訳文に入れて返す
 //   （「精製: <元の文>」）。__fake.anthFail を入れると、その間はエラーを返す（翻訳の失敗の確認用）
@@ -15,7 +15,7 @@
    *   status: 429・401 など / retryAfter: retry-after ヘッダー（秒） / only: 'haiku' か 'opus' なら、そのモデルの呼び出しだけ失敗させる
    * anthFailures: 失敗を返した回数
    */
-  const F = (window.__fake = { tokenRequests: [], anth: [], sockets: [], sends: 0, anthFail: null, anthFailures: 0 });
+  const F = (window.__fake = { tokenRequests: [], anth: [], sockets: [], sends: 0, anthFail: null, anthFailures: 0, tokenFail: false });
   const ERROR_TYPES = { 401: 'authentication_error', 429: 'rate_limit_error' };
 
   const realFetch = window.fetch.bind(window);
@@ -26,6 +26,7 @@
     if (url.endsWith('/api/elevenlabs/token')) {
       const headers = new Headers(init?.headers);
       F.tokenRequests.push({ hasKey: (headers.get('X-ElevenLabs-Api-Key') ?? '') !== '' });
+      if (F.tokenFail) return jsonResponse({ error: '模擬: キーが拒否されました', code: 'UPSTREAM_AUTH_FAILED' }, 401);
       return jsonResponse({ token: 'fake-token', expiresAtIso: new Date(Date.now() + 900_000).toISOString() });
     }
     if (url.startsWith('https://api.anthropic.com/')) {

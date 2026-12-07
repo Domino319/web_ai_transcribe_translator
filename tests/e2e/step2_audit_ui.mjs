@@ -2,6 +2,8 @@
 // W-1: 版 1 の IndexedDB を開いたままの古いタブ（Phase 1 のビルドの代わり）があると、版 2 への更新が止まる。
 //      そのあいだは赤い帯で知らせ、記録は始められる。古いタブの接続を閉じたら帯が消え、版 2 に上がって保存を続ける
 // W-3: 終了済みの会議の保存先が消えていて、未保存の発言を捨てたときの帯は赤（黄色は翻訳だけの問題に限る）
+// W-A（再監査）: 止められているあいだに記録の開始が失敗しても、ボタンはすぐ戻る。古いタブを閉じたあと、発言のない会議は履歴に残らない
+// N-α（再監査）: 閲覧専用のタブでは、止められた帯の本文が記録・発言に触れない。主タブに変わったら本文を入れ替える
 // 実行: npm run build → npx wrangler dev --port 8789 → node tests/e2e/step2_audit_ui.mjs
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -120,6 +122,75 @@ try {
   check('W-1: 版 2 に上がる', version === 2, String(version));
   check('W-1: 止められている間の発言が保存される（会議は 1 つだけ作る）', sessions.length === 2 && sessions[0].blocks[0]?.segments[0]?.originalText === '止められている間の発言です。' && sessions[1].sessionId === OLD.sessionId, JSON.stringify(sessions.map((s) => [s.sessionId, s.blocks.length])));
   check('W-1: 保存の失敗の帯は出ていない', (await bannerByTitle('ブラウザ内の保存に失敗しました')) === null);
+
+  // ================================================================ W-A（再監査）
+  console.log('\n--- W-A: 止められているあいだに記録の開始が失敗する');
+  // DB を消して、古いタブに版 1 の接続を開いたままにし直す（アプリのページは離れて接続を閉じておく）
+  await navigate(new URL('/api/health', APP).toString());
+  check('準備: DB を消す', await oldTab.ev(`new Promise((res) => { const r = indexedDB.deleteDatabase('meeting-translator'); r.onsuccess = () => res(true); r.onerror = () => res(false); r.onblocked = () => res(false); })`));
+  check('準備: 古いタブが版 1 の接続を開いたまま', (await oldTab.ev(HOLD_V1)) === 1);
+  await navigate();
+  await waitFor(`!document.getElementById('btn-settings').disabled`, 15_000, '主タブ');
+
+  // 文字起こしの開始を失敗させる（トークン発行がキーを拒否する）
+  await ev(`window.__fake.tokenFail = true; true`);
+  const t1 = Date.now();
+  await ev(`document.getElementById('btn-record').click(); true`);
+  await waitFor(`[...document.querySelectorAll('#banners .banner-title')].some((x) => x.textContent === '記録を始められませんでした')`, 15_000, '開始の失敗');
+  await waitFor(`document.getElementById('btn-record').textContent === '● 記録開始' && !document.getElementById('btn-record').disabled`, 5_000, 'ボタンが戻る');
+  check('W-A: 止められていても、開始の失敗のあとボタンはすぐ押せる', true, `${Date.now() - t1}ms`);
+  check('W-A: 止められた帯は出たまま（古いタブはまだ開いている）', (await bannerByTitle('記録を保存できません')) !== null);
+  check('W-A: 記録の前の画面に戻る（発言のない会議を表示しない）', await ev(`document.getElementById('session-bar').hidden && document.getElementById('timeline-wrap').hidden`));
+  // 古いタブの接続を閉じる → 版 2 に上がり、作られた会議を消す
+  await oldTab.ev(`window.__v1.close(); true`);
+  await waitFor(`![...document.querySelectorAll('#banners .banner-title')].some((x) => x.textContent === '記録を保存できません')`, 10_000, '帯が消える');
+  let afterA = [];
+  for (let i = 0; i < 20; i++) {
+    await sleep(250);
+    afterA = await ev(READ_SESSIONS);
+  }
+  check('W-A: 古いタブを閉じたあと、発言のない会議は履歴に残らない', afterA.length === 1 && afterA[0].sessionId === OLD.sessionId, JSON.stringify(afterA.map((s) => [s.sessionId, s.title])));
+  check('W-A: 記録をやり直せる（ボタンが押せる）', await ev(`!document.getElementById('btn-record').disabled`));
+  await ev(`window.__fake.tokenFail = false; true`);
+
+  // ================================================================ N-α（再監査）
+  console.log('\n--- N-α: 閲覧専用のタブの、止められた帯の本文');
+  // W-A と分けて、もう一度 DB を消して版 1 の接続を開いたままにする（2 つ目のタブの開く要求が W-A の場面に残らないように）
+  await navigate(new URL('/api/health', APP).toString());
+  check('準備: DB を消す', await oldTab.ev(`new Promise((res) => { const r = indexedDB.deleteDatabase('meeting-translator'); r.onsuccess = () => res(true); r.onerror = () => res(false); r.onblocked = () => res(false); })`));
+  check('準備: 古いタブが版 1 の接続を開いたまま', (await oldTab.ev(HOLD_V1)) === 1);
+  await navigate();
+  await waitFor(`!document.getElementById('btn-settings').disabled`, 15_000, '主タブ');
+
+  // N-α（再監査）: 閲覧専用のタブでは、止められた帯の本文が記録・発言に触れない。主タブに変わったら本文を入れ替える
+  {
+    const tab2 = await openPage(APP);
+    const waitTab2 = async (expr, label) => {
+      for (let i = 0; i < 80; i++) {
+        if (await tab2.ev(expr).catch(() => false)) return true;
+        await sleep(150);
+      }
+      throw new Error(`2 つ目のタブ: ${label} を待ちきれませんでした`);
+    };
+    const blockedBanner2 = `(() => { const t = [...document.querySelectorAll('#banners .banner')].find((x) => x.dataset.key === 'storage-blocked');
+      return t ? [t.className.match(/banner-(error|warn|info)/)?.[1] ?? '', t.querySelector('.banner-title')?.textContent ?? '', t.querySelector('.banner-text')?.textContent ?? ''] : null; })()`;
+    await waitTab2(`document.getElementById('btn-settings').disabled && [...document.querySelectorAll('#banners .banner-title')].some((x) => x.textContent === '閲覧専用のタブです')`, '閲覧専用');
+    await tab2.ev(`document.getElementById('btn-history').click(); true`);
+    await waitTab2(`${blockedBanner2} !== null`, '止められた帯');
+    const ro = await tab2.ev(blockedBanner2);
+    check('N-α: 閲覧専用のタブでも赤い帯で知らせる', ro?.[0] === 'error', JSON.stringify(ro));
+    check('N-α: 閲覧専用のタブの本文は、記録・発言に触れない', ro?.[1] === '履歴を読み込めません' && !/発言|記録を保存/.test(ro?.[1] + ro?.[2]) && (ro?.[2] ?? '').includes('そのタブを閉じると、履歴を読み込めます'), JSON.stringify(ro));
+    await tab2.ev(`document.getElementById('history-dialog').close(); true`);
+    // 主タブを読み込み直す → ロックが手放され、待っていた 2 つ目のタブが主タブになる → 記録の本文に入れ替わる
+    await navigate();
+    await waitTab2(`!document.getElementById('btn-settings').disabled`, '主タブへの切り替え');
+    const primary2 = await tab2.ev(blockedBanner2);
+    check('N-α: 主タブに変わったら、記録の本文に入れ替わる', primary2?.[0] === 'error' && primary2?.[1] === '記録を保存できません' && primary2[2].includes('そのタブを閉じると、保存を続けます'), JSON.stringify(primary2));
+    // 2 つ目のタブを閉じる → 読み込み直したこのタブが主タブに戻る
+    await tab2.close();
+    await waitFor(`!document.getElementById('btn-settings').disabled`, 15_000, '主タブ（戻す）');
+  }
+  await oldTab.ev(`window.__v1.close(); true`);
   await oldTab.close();
   oldTab = null;
 

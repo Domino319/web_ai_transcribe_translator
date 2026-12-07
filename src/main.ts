@@ -140,10 +140,20 @@ let settings: AppSettings = loadSettings();
  */
 let readOnly = true;
 const banners = new Banners(el.banners);
-// ほかのタブの古い版のアプリが IndexedDB の更新を止めている間は、赤い帯で知らせる（記録が保存されない問題: §4-C-4。Step 2 監査 W-1）
+/** 保存先の更新が、ほかのタブの古い版のアプリに止められている */
+let storageBlocked = false;
+/**
+ * 止められている間は、赤い帯で知らせる（記録が保存されない問題: §4-C-4。Step 2 監査 W-1）。
+ * 閲覧専用のタブは記録しないので、履歴を読み込めないことを書く（Step 2 再監査 N-α）
+ */
+function showStorageBlocked(): void {
+  if (readOnly) banners.show('storage-blocked', 'error', S.banners.storageBlockedReadOnlyBody, { title: S.banners.storageBlockedReadOnlyTitle });
+  else banners.show('storage-blocked', 'error', S.banners.storageBlockedBody, { title: S.banners.storageBlockedTitle });
+}
 const repo = new IndexedDbSessionRepository({
   onBlocked: (blocked) => {
-    if (blocked) banners.show('storage-blocked', 'error', S.banners.storageBlockedBody, { title: S.banners.storageBlockedTitle });
+    storageBlocked = blocked;
+    if (blocked) showStorageBlocked();
     else banners.dismiss('storage-blocked');
   },
 });
@@ -245,6 +255,8 @@ function applyTabRole(): void {
   } else {
     banners.dismiss('tab');
   }
+  // タブの役目が変わったら、止められている帯の本文を入れ替える（閉じられた帯は出し直さない）
+  if (storageBlocked && banners.has('storage-blocked')) showStorageBlocked();
 }
 
 /** 翻訳 ON/OFF と 3 モード表示切替の連動（CLAUDE.md §4-4） */
@@ -708,7 +720,6 @@ async function startRecording(showGuide = false): Promise<void> {
     } catch (e) {
       // 開始に失敗（キーの拒否など）。Recorder は停止済み。発言のない会議は履歴に残さない
       const message = e instanceof Error ? e.message : String(e);
-      const storedId = controller.storedSessionId;
       const empty = countSegments(controller.session?.blocks ?? []) === 0;
       finishRecording(rec);
       setConnStatus('error', message);
@@ -716,10 +727,12 @@ async function startRecording(showGuide = false): Promise<void> {
         title: S.banners.recStartTitle,
         action: { label: S.banners.checkKey, onClick: () => settingsModal.open({ section: 'keys' }) },
       });
-      if (empty && storedId) {
-        await controller.deleteSession(storedId).catch(() => undefined);
-        // 発言のない会議は消したので、記録の前の画面に戻す
-        if (controller.mode === 'viewing' && controller.storedSessionId === storedId) controller.close();
+      if (empty) {
+        // 会議の作成がほかのタブに止められていると、消す処理はそのタブが閉じるまで終わらない。
+        // 完了を待たずにボタンを戻す（作成が終わったら、作られた会議を消す。Step 2 再監査 W-A）
+        void controller.discardEmptyLive(sessionId).catch(() => undefined);
+        // 発言のない会議は保存しないので、記録の前の画面に戻す
+        if (controller.mode === 'viewing' && controller.session?.sessionId === sessionId) controller.close();
       }
     }
   } catch (e) {

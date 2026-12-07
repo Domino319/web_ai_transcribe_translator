@@ -65,6 +65,8 @@ interface SessionSave {
   usage: SessionUsageMetrics | null;
   /** 履歴から削除された（以降は書き込まない） */
   deleted: boolean;
+  /** 発言のない会議として捨てた（discardEmptyLive）。「すべて消す」の失敗で印を戻さない */
+  discarded: boolean;
   /** 記録の開始で待ちきれなかった、作成中の会議（終わったら storedId にする。作り直さない） */
   creating: Promise<MeetingSession> | null;
 }
@@ -96,10 +98,15 @@ export class SessionController {
   get session(): MeetingSession | null {
     return this._session;
   }
-  /** 表示中セッションの IndexedDB 上の ID */
+  /**
+   * 表示中セッションの IndexedDB 上の ID。
+   * このページで記録した会議で、保存先がまだない（作成待ち・作成の失敗）なら null（画面側の仮の ID は返さない。Step 2 再監査 W-A）
+   */
   get storedSessionId(): string | null {
     const id = this._session?.sessionId;
-    return id === undefined ? null : (this.saves.get(id)?.storedId ?? id);
+    if (id === undefined) return null;
+    const save = this.saves.get(id);
+    return save ? save.storedId : id;
   }
   /** 表示中の会議が保存しない会議（デモ）か */
   get isEphemeral(): boolean {
@@ -321,6 +328,7 @@ export class SessionController {
       writes: [],
       usage: null,
       deleted: false,
+      discarded: false,
       creating,
     });
     if (creating) void this.save();
@@ -555,6 +563,8 @@ export class SessionController {
       // 実行中の翻訳が削除後に届いても書き込まないよう、削除の前に印を付ける
       for (const save of this.saves.values()) save.deleted = true;
       const deletedIds = new Set<string>();
+      // 保存状態を取り除く前に、表示中の会議の保存先を覚えておく
+      const shownStoredId = this.storedSessionId;
       try {
         const all = await this.repo.listSessions();
         for (const s of all) {
@@ -566,11 +576,13 @@ export class SessionController {
           if (save.storedId !== null && deletedIds.has(save.storedId)) {
             this.saves.delete(liveId);
             this.pendingUsage.delete(liveId);
-          } else {
+          } else if (!save.discarded) {
             // まだ消していない会議は、印を戻して保存待ちの書き込みを続ける
             save.deleted = false;
           }
         }
+        // 表示中の会議を消し終わっていたら、成功したときと同じく閉じる（消えた会議に書き込まないように。Step 2 再監査 N-β）
+        if (shownStoredId !== null && deletedIds.has(shownStoredId) && this._mode !== 'live') this.close();
         if (this.hasUnsavedSession()) void this.save();
         throw e;
       }
@@ -580,6 +592,47 @@ export class SessionController {
         this.pendingUsage.delete(liveId);
       }
       if (this._mode !== 'live') this.close();
+    });
+  }
+
+  /**
+   * このページで記録を始めた会議を、発言がなければ保存しない（作っていれば消す）。記録の開始に失敗したときに使う（Step 2 再監査 W-A）。
+   * 印はすぐ付けるので、以降に届く翻訳・使用量・タイトルの書き込みで会議を作ったり作り直したりしない。
+   * - 保存先があれば消す。
+   * - 作成待ちなら、作成が終わってから作られた会議を消す（二重に作らない）。
+   * - 作成が失敗済みなら、保存の対象から外すだけ（再試行で作らない）。
+   * 消す処理は保存の順番の中で行う。呼び出し側は完了を待たなくてよい（ほかのタブに止められていると、閉じるまで終わらない）。
+   * 表示は変えない（閉じるのは呼び出し側）。
+   * @returns 消す処理の完了。保存先の削除に失敗したら reject（会議は履歴に残る）
+   */
+  discardEmptyLive(liveId: string): Promise<void> {
+    const save = this.saves.get(liveId);
+    if (!save || save.deleted) return Promise.resolve();
+    // 発言が届いていたら捨てない（呼び出し側の判断との食い違いに備える）
+    const shown = this.shownSession(liveId);
+    if (save.writes.some((w) => w.type === 'segment') || (shown && shown.blocks.length > 0)) return Promise.resolve();
+    save.deleted = true;
+    save.discarded = true;
+    save.writes = [];
+    save.usage = null;
+    this.pendingUsage.delete(liveId);
+    return this.serialized(async () => {
+      try {
+        let storedId = save.storedId;
+        const creating = save.creating;
+        if (storedId === null && creating) {
+          // 作成の終わりを待って、作られた会議を消す（保存の処理がすでに待っていれば storedId に入っている）
+          save.creating = null;
+          storedId = await creating.then(
+            (s) => s.sessionId,
+            () => null
+          );
+          save.storedId = storedId;
+        }
+        if (storedId !== null) await this.repo.deleteSession(storedId);
+      } finally {
+        this.saves.delete(liveId);
+      }
     });
   }
 

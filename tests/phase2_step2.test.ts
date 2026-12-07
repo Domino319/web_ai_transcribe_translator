@@ -339,6 +339,148 @@ const gate = (): { wait: Promise<void>; open: () => void } => {
   check('N-2: もう一度消すと残りも消える', repo.sessions.size === 0 && c.mode === 'empty');
 }
 
+// ---------------------------------------------------------------- Step 2 の再監査の指摘（W-A・N-β）
+const creates = (repo: MemoryRepo): number => repo.calls.filter((x) => x === 'createSession').length;
+
+// W-A 1・2・4: 作成待ちのあいだに記録の開始が失敗した（発言なし）→ 作られた会議を消す。遅れて届く書き込みで作り直さない
+{
+  const repo = new MemoryRepo();
+  const blocked = gate();
+  repo.createGate = blocked.wait;
+  const c = new SessionController(repo, () => undefined);
+  const live = await c.startLiveSession('開始に失敗する会議', 'ja');
+  check('W-A: 作成待ちのあいだ、storedSessionId は仮の ID を返さない', c.storedSessionId === null, String(c.storedSessionId));
+  let settled = false;
+  const discard = c.discardEmptyLive(live.sessionId).then(() => (settled = true));
+  await tick(10);
+  check('W-A: 呼んだ側はすぐ戻る（消す処理は作成を待つ）', !settled);
+  check('W-A: 捨てた会議は保存待ちに数えない（離脱の確認を出さない）', !c.hasPendingWrites());
+  c.endLiveSession();
+  c.close();
+  repo.createGate = null;
+  blocked.open();
+  await discard;
+  check('W-A: 作成が終わったら、作られた会議を消す', repo.sessions.size === 0, [...repo.sessions.keys()].join(','));
+  check('W-A: 作成は 1 回だけ・作られた ID で消す', creates(repo) === 1 && repo.calls.includes('delete:ses_1') && !repo.calls.includes(`delete:${live.sessionId}`), repo.calls.join(' '));
+  // 遅れて翻訳・使用量が届いても作り直さない
+  c.patchTranslation(live.sessionId, 'x', { draftTranslation: '遅れて届いた訳', translationStatus: 'draft_ready' });
+  c.updateUsage(live.sessionId, { ...emptyUsage(), sttAudioSeconds: 3 });
+  await tick(10);
+  await c.flush();
+  check('W-A: 遅れて届いた翻訳・使用量で会議を作り直さない', repo.sessions.size === 0 && creates(repo) === 1 && !c.hasPendingWrites(), repo.calls.join(' '));
+}
+// W-A: 保存の処理が作成を待っている最中に呼んでも同じ（作成が終わる前に保存先の印を付ける）
+{
+  const repo = new MemoryRepo();
+  const blocked = gate();
+  repo.createGate = blocked.wait;
+  const c = new SessionController(repo, () => undefined);
+  const live = await c.startLiveSession('会議', 'ja');
+  await c.renameShown('名前を変えた会議');
+  const discard = c.discardEmptyLive(live.sessionId);
+  repo.createGate = null;
+  blocked.open();
+  await discard;
+  await c.flush();
+  check('W-A: タイトルの変更があっても、会議は残らない', repo.sessions.size === 0 && creates(repo) === 1 && !repo.calls.some((x) => x.startsWith('title:')), repo.calls.join(' '));
+}
+// W-A 4: 作成が終わったら保存先の ID を返す（記録を続けた場合）
+{
+  const repo = new MemoryRepo();
+  const blocked = gate();
+  repo.createGate = blocked.wait;
+  const c = new SessionController(repo, () => undefined);
+  await c.startLiveSession('続ける会議', 'ja');
+  check('W-A: 作成待ちのあいだは null', c.storedSessionId === null);
+  repo.createGate = null;
+  blocked.open();
+  await tick(10);
+  await c.flush();
+  check('W-A: 作成が終わったら保存先の ID を返す', c.storedSessionId === 'ses_1', String(c.storedSessionId));
+  c.endLiveSession();
+}
+// W-A 3: 作成がすぐ失敗した（catch の側）→ 再試行でも作らない
+{
+  const repo = new MemoryRepo();
+  const realCreate = repo.createSession.bind(repo);
+  let failCreate = true;
+  repo.createSession = async (title, lang) => {
+    if (failCreate) {
+      repo.calls.push('createSession:failed');
+      throw new Error('模擬: 作成に失敗');
+    }
+    return realCreate(title, lang);
+  };
+  let storageError: Error | null = null;
+  const c = new SessionController(repo, (e) => (storageError = e));
+  const live = await c.startLiveSession('作成に失敗した会議', 'ja');
+  check('W-A: 準備: 作成の失敗を知らせる', storageError !== null);
+  check('W-A: 作成に失敗したあいだ、storedSessionId は null', c.storedSessionId === null);
+  failCreate = false;
+  await c.discardEmptyLive(live.sessionId);
+  c.patchTranslation(live.sessionId, 'x', { draftTranslation: '遅れて届いた訳', translationStatus: 'draft_ready' });
+  await tick(10);
+  await c.flush();
+  check('W-A: 作成が失敗済みなら、再試行でも会議を作らない', repo.sessions.size === 0 && creates(repo) === 0 && !c.hasPendingWrites(), repo.calls.join(' '));
+  c.endLiveSession();
+}
+// W-A 5: 発言がある会議には影響しない（作成待ちのあいだの発言はこれまでどおり保存する）
+{
+  const repo = new MemoryRepo();
+  const blocked = gate();
+  repo.createGate = blocked.wait;
+  const c = new SessionController(repo, () => undefined);
+  const live = await c.startLiveSession('発言のある会議', 'ja');
+  c.commitSegment(seg('w1', 'speaker_0', 'ja', '作成待ちのあいだの発言', Date.now()));
+  await c.discardEmptyLive(live.sessionId);
+  repo.createGate = null;
+  blocked.open();
+  await tick(10);
+  await c.flush();
+  const stored = [...repo.sessions.values()];
+  check('W-A: 発言がある会議は消さない・発言は保存する', stored.length === 1 && stored[0]?.blocks[0]?.segments[0]?.originalText === '作成待ちのあいだの発言' && !repo.calls.some((x) => x.startsWith('delete:')), repo.calls.join(' '));
+  c.endLiveSession();
+}
+
+// N-β: 「すべて消す」が途中で失敗したとき、表示中の会議を消し終わっていたら閉じる
+{
+  const repo = new MemoryRepo();
+  const c = new SessionController(repo, () => undefined);
+  const a = await c.startLiveSession('A', 'ja');
+  c.endLiveSession();
+  const b = await c.startLiveSession('B', 'ja');
+  c.endLiveSession();
+  await c.flush();
+  // 表示中は A（消し終わる側）。B の削除で失敗させる
+  await c.openSession(a.sessionId);
+  repo.failDeleteFor = b.sessionId;
+  let threw = false;
+  try {
+    await c.deleteAllSessions();
+  } catch {
+    threw = true;
+  }
+  check('N-β: 途中で失敗したら例外を投げる', threw);
+  check('N-β: 表示中の会議を消し終わっていたら閉じる', !repo.sessions.has(a.sessionId) && c.mode === 'empty' && c.session === null, `${c.mode} ${c.session?.sessionId}`);
+  // 表示中が消していない側なら閉じない（B を消し終わり、表示中の D の削除で失敗させる）
+  const d = await c.startLiveSession('D', 'ja');
+  c.endLiveSession();
+  await c.flush();
+  await c.openSession(d.sessionId);
+  repo.failDeleteFor = d.sessionId;
+  let threw2 = false;
+  try {
+    await c.deleteAllSessions();
+  } catch {
+    threw2 = true;
+  }
+  check('N-β: 表示中が消していない側なら閉じない', threw2 && !repo.sessions.has(b.sessionId) && repo.sessions.has(d.sessionId) && c.session?.sessionId === d.sessionId && c.mode === 'viewing', `${[...repo.sessions.keys()].join(',')} ${c.session?.sessionId}`);
+  repo.failDeleteFor = null;
+}
+
+// N-α: 閲覧専用のタブの帯は、記録・発言に触れない
+check('N-α: 閲覧専用のタブの「止められた」帯は、記録・発言に触れない', !/記録を保存|発言/.test(S.banners.storageBlockedReadOnlyTitle + S.banners.storageBlockedReadOnlyBody) && S.banners.storageBlockedReadOnlyBody.includes('そのタブを閉じると'));
+
 // N-4: 保存の成否を言い切らない
 check('N-4: 再接続・記録の停止の帯で「保存済み」「保存しています」と言い切らない', !/保存済み|保存しています/.test(S.banners.reconnectBody('x') + S.banners.recEndedBody('x')));
 // N-3: 消さずに残るものを書く
