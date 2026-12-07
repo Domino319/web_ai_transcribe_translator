@@ -38,7 +38,8 @@ export type SessionEvent =
   | { type: 'discarded'; sessionId: string; title: string; segmentCount: number }
   /**
    * 記録の開始で、会議の作成（IndexedDB）を CREATE_WAIT_MS 待ちきれなかった（true）／その作成が終わった（false。成功・失敗とも）。
-   * 待ちきれない作成が複数あるときは、最初の 1 つで true、すべて終わって false を 1 回ずつ知らせる。
+   * true は待ちきれない作成のたびに知らせる（閉じた帯も、新しい記録では出し直すため。Step 2 再々監査の監査 Nit-1）。
+   * false は、待ちきれない作成がすべて終わったときに 1 回だけ知らせる。
    * 理由（ほかのタブに止められている・単に遅い）は区別しない（Step 2 再々監査）
    */
   | { type: 'createStalled'; stalled: boolean };
@@ -315,7 +316,7 @@ export class SessionController {
         // 保存が進んでいないことを、ほかのタブの onblocked を待たずに知らせる（Chrome は、ほかのタブの要求の
         // うしろに並んだ要求に blocked を知らせないことがある。Step 2 再々監査）
         this.stalledCreates += 1;
-        if (this.stalledCreates === 1) this.emit({ type: 'createStalled', stalled: true });
+        this.emit({ type: 'createStalled', stalled: true });
         const settled = (): void => {
           this.stalledCreates -= 1;
           if (this.stalledCreates === 0) this.emit({ type: 'createStalled', stalled: false });

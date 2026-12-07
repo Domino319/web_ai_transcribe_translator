@@ -270,7 +270,10 @@ try {
     const m = await ev(BLOCKED_BANNER);
     stalledReproduced = m?.[2] === '記録をまだ保存できていません';
     console.log(`  （主タブの帯: ${m?.[2]}。${stalledReproduced ? 'onblocked は届かず、作成を待ちきれない知らせで出た' : 'onblocked が届いた（Chrome の挙動は再現しなかった）'}）`);
-    check('順番: 主タブに赤い帯が 1 つ出る', m?.[0] === 1 && m[1] === 'error' && (m[2] === '記録をまだ保存できていません' || m[2] === '記録を保存できません'), JSON.stringify(m));
+    check('順番: 主タブに赤い帯が 1 つ出る', m?.[0] === 1 && m[1] === 'error', JSON.stringify(m));
+    // 再々監査の監査 Nit-3: 待ちきれない知らせの経路を通ったことまで確かめる（落ちたら、Chrome がこの順番でも onblocked を
+    // 届けるように変わった可能性がある。そのときはアプリは正しく動いているので、この確認を見直す）
+    check('順番: onblocked は届かず、待ちきれない知らせで帯が出る', stalledReproduced, JSON.stringify(m));
     check('順番: 記録は続く（発言が画面に出る）', await ev(`window.__fake.say('帯が出ている間の発言です。', 'jpn', 'speaker_0')`));
     await waitFor(`document.getElementById('timeline-list').textContent.includes('帯が出ている間の発言です。')`, 10_000, '発言の表示');
     // 古いタブの接続を閉じる → 帯が消え、保存を続ける
@@ -304,7 +307,7 @@ try {
     await waitFor(`document.getElementById('conn-status').textContent === '${TRANSCRIBING}'`, 30_000, '文字起こしの開始');
     console.log(`  （記録の開始まで ${Date.now() - ts}ms）`);
     check('遅い: 作成を待ちきれなかったら、赤い帯が 1 つ出る', s?.[0] === 1 && s[1] === 'error' && s[2] === '記録をまだ保存できていません', JSON.stringify(s));
-    check('遅い: 理由をほかのタブのせいと言い切らない', !(s?.[3] ?? '').includes('開いているため') && (s?.[3] ?? '').includes('文字起こしは続けています'), s?.[3]);
+    check('遅い: 理由をほかのタブのせいと言い切らない', !(s?.[3] ?? '').includes('開いているため') && (s?.[3] ?? '').includes('文字起こしは止まらず'), s?.[3]);
     check('遅い: 記録は続く（発言が画面に出る）', await ev(`window.__fake.say('遅い間の発言です。', 'jpn', 'speaker_0')`));
     await waitFor(`document.getElementById('timeline-list').textContent.includes('遅い間の発言です。')`, 10_000, '発言の表示');
     await waitFor(`${BLOCKED_BANNER} === null`, 15_000, '作成が終わって帯が消える');
@@ -319,7 +322,6 @@ try {
     }
     check('遅い: 遅い間の発言が保存される', saved[0]?.blocks[0]?.segments[0]?.originalText === '遅い間の発言です。', JSON.stringify(saved.map((s) => [s.sessionId, s.blocks.length])));
   }
-  console.log(`  （報告された順番の再現: ${stalledReproduced ? '再現した' : '再現しなかった。待ちきれない経路は「遅い」の場面で確かめた'}）`);
 
   await oldTab.close();
   oldTab = null;

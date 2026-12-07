@@ -543,11 +543,11 @@ const stalledEvents = (c: SessionController): boolean[] => {
   await c.startLiveSession('1 つ目', 'ja');
   c.endLiveSession();
   await c.startLiveSession('2 つ目', 'ja');
-  check('再々監査: 2 つ目の待ちきれなさでは、知らせを重ねない', JSON.stringify(seen) === '[true]', JSON.stringify(seen));
+  check('再々監査の監査 Nit-1: 2 つ目の待ちきれなさでも知らせる（閉じた帯を新しい記録で出し直すため）', JSON.stringify(seen) === '[true,true]', JSON.stringify(seen));
   repo.createGate = null;
   blocked.open();
   await tick(10);
-  check('再々監査: すべて終わってから解除を 1 回知らせる', JSON.stringify(seen) === '[true,false]', JSON.stringify(seen));
+  check('再々監査: すべて終わってから解除を 1 回知らせる', JSON.stringify(seen) === '[true,true,false]', JSON.stringify(seen));
   c.endLiveSession();
   await c.flush();
 }
@@ -569,7 +569,7 @@ const stalledEvents = (c: SessionController): boolean[] => {
 check(
   '再々監査: 待ちきれない帯の文は、ほかのタブのせいと言い切らず、文字起こしが続くことと次にすることを書く',
   !S.banners.storageStalledBody.includes('開いているため') &&
-    S.banners.storageStalledBody.includes('文字起こしは続けています') &&
+    S.banners.storageStalledBody.includes('文字起こしは止まらず') &&
     S.banners.storageStalledBody.includes('閉じてください')
 );
 
