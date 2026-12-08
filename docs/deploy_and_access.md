@@ -285,6 +285,8 @@ npm run deploy      # master でだけ動く（§1）
 
 ### 8-8. vertalingo.app を vertalingo.com へ転送する（人間）
 
+2026-12-08 に済み: DNS（AAAA `@`・`www` → `100::`、Proxied）と Redirect Rules 2 つ（`app-to-com`・`www-app-to-com`）。保存のとき「This rule may not apply to your traffic（http が proxied でない）」と出るが、`http*://` の「http」をホスト名と取り違えた警告なので **Ignore and deploy rule anyway** で進める（Create a new proxied DNS record は選ばない）。確かめる: 4 通り（https・www とクエリ・http・パスと複数のクエリ）とも 301 で vertalingo.com の同じパスとクエリへ。
+
 ゾーン vertalingo.app で:
 1. **DNS** に、行き先のないプロキシ用のレコードを 2 つ作る: 名前 `@` と `www`、種類 `AAAA`、内容 `100::`、**Proxied**（オレンジの雲）。転送のルールは、プロキシされたレコードがないと動かない。
 2. **Rules → Redirect Rules（Single Redirects）** でルールを 2 つ作る（Free は 1 ゾーン 10 ルールまで）:
@@ -314,6 +316,8 @@ curl -sI "https://www.vertalingo.app/?a=1" | grep -i '^location'       # https:/
 出典: [Redirect all requests to a different hostname](https://developers.cloudflare.com/rules/url-forwarding/examples/redirect-all-different-hostname/)、[Redirects](https://developers.cloudflare.com/rules/url-forwarding/)、プロキシ用のレコードの内容は [Custom Domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)
 
 ### 8-9. 公開のあとの確認
+
+2026-12-08（エージェントの分は済み）: セキュリティヘッダーは `public/_headers` の 5 つがすべて付いている（`/terms.html` は `/terms` への 307）。`E2E_APP=https://vertalingo.com/` で tests/e2e の 6 本がすべて ALL PASS。人間の分（ログインなしでの自分のマイク・会議アプリ、スマートフォン）は未。
 
 エージェントがする（curl・ヘッドレスブラウザ。キーは使わない）:
 - `https://vertalingo.com` の応答に CSP などのセキュリティヘッダー（§5）が付いている。
