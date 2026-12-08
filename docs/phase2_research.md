@@ -16,6 +16,7 @@
 - **ほかの名前:** GitHub のユーザー名 vertalingo は未使用。npm・PyPI のパッケージ名も未使用。X のアカウント名は未確認（ログインが必要）。
 - **ドメイン取得済み（2026-12-06）:** vertalingo.com と vertalingo.app（Cloudflare Registrar・期限 2027-12-06・自動更新 OFF）。登録者情報は Cloudflare の RDAP で「DATA REDACTED」（名前・住所・郵便番号）。地域の「Tokyo」だけ表示され、電話・メールは Cloudflare の窓口のもの。
 - **公開前にすること:** J-PlatPat と EUIPO で「VERTALINGO」を検索（第 9 類・第 42 類）。
+- **再確認（2026-12-08、ウェブ検索での簡易確認）:** 「Vertalingo」「ヴェルタリンゴ」で、同じ名前の製品・商標は見つからず。VERLINGO（米国 99131267）は、集計サイトの 1 つ（trademarkdir.com）では 2025-12-02 に登録（No. 8048123）、対象は AI の音声応答エージェントの SaaS（電話・ウェブ）。Justia は出願中のままで、内容も食い違う。公式の登録簿では未確認。違いは「ta」の 1 音節で、「-lingo」はほかの商標にも多い語尾。J-PlatPat と EUIPO は検索画面が動的で、ウェブ検索からは引けないため、未確認のまま。
 
 ### 検討した候補（2026-12-06）
 - 短い英語・造語（Talklog、Hearlog、Talko、Kotoa、Uttera、Captio、Tolko など）: ほぼすべてのドメインが登録済み、または似た名前の製品あり。
