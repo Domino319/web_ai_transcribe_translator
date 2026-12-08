@@ -563,3 +563,45 @@ Phase 2 で検討する翻訳方式（ブラウザ内蔵翻訳・OpenAI・Gemini
   - 目的: 中継を使って上流（ElevenLabs）に要求を大量に送ること（他人のキーを試すなど）を減らす。**Workers の無料枠は守れない**（429 を返した要求も Worker のリクエストに数えられる）。共有 IP・IPv6 の既知の制限と、WAF のレート制限ルールの調査は docs/phase2_research.md §4。
   - 429 には `Retry-After: 60`（窓の長さ）を付ける（Step 3 の監査 N-1）。
 - **独自ドメイン:** `"routes": [{ "pattern": "vertalingo.com", "custom_domain": true }]`。形は同じ `config-schema.json` の `CustomDomainRoute`（`pattern`・`custom_domain` が必須、ほかに `enabled`・`previews_enabled`）で確認。デプロイしたときに、DNS と証明書が作られる（公開は Step 4）。
+
+### 6.6 Step 7 の前の調査（2026-12-09・Role 1: Researcher）
+目的: OpenAI・Gemini を、利用者のブラウザから利用者のキーで直接呼べるかを確かめる（§6.4 の 5）。**キー付きの本物の呼び出しは、まだ OpenAI・Gemini のキーがないため未実施。** 確認用のスクリプト `tests/real/translation_providers_probe.mjs`（ヘッドレス Chrome の `fetch`。localhost の空のページから呼ぶ。`tests/real/keys/oa_key.txt`・`gm_key.txt` があれば本物のキーでも呼ぶ。キーは出力しない）を置いた。
+
+#### 6.6.1 実測: 偽のキーでブラウザから呼んだとき（2026-12-09）
+| 宛先 | ブラウザで見えるもの | 補足（curl で見た応答） |
+|---|---|---|
+| `POST https://api.openai.com/v1/responses` | **`TypeError: Failed to fetch`**（状態コードも本文も読めない） | 401。本文は `{"error":{"type":"invalid_request_error","code":"invalid_api_key",…}}` だが、**`Access-Control-Allow-Origin` が付かない**。キーを付けない 401 には付く（`*`）。`/v1/chat/completions` も同じく付かない |
+| `GET https://api.openai.com/v1/models` | 401 と本文が読める（`code: "invalid_api_key"`） | `Access-Control-Allow-Origin: *` が付く |
+| `POST …/v1beta/interactions` | 400 と本文が読める | 本文は **配列で包まれた** `[{"error":{"code":400,"status":"INVALID_ARGUMENT","details":[{"reason":"API_KEY_INVALID",…}]}}]`。§6.3 の公式の記載（401 `authentication`）とは違う |
+| `POST …/v1beta/models/{model}:generateContent` | 400 と本文が読める | 本文は配列なしの `{"error":{…"reason":"API_KEY_INVALID"…}}` |
+
+**設計への影響:**
+- OpenAI は、翻訳の呼び出しでキーが違うと、ブラウザでは**通信エラーと区別できない**。→ キーの確認（設定パネルの「確認」）は `GET /v1/models` で行い、401 をキーの誤りとして示す。翻訳中の `Failed to fetch` は「通信エラーかキーの誤り」として扱い、再試行のあと、キーの確認を案内する。残高不足（429）など、ほかのエラーに CORS のヘッダーが付くかは本物のキーで確かめる。
+- Gemini は、キーの誤りが 401 ではなく **400 + `reason: API_KEY_INVALID`** で返る。状態コードだけで分類せず、`details[].reason` を見る。Interactions API は本文が配列のことがあるので、両方の形を読む。
+
+#### 6.6.2 OpenAI（公式ページの読み直し）
+出典: https://developers.openai.com/api/docs/models 、 https://developers.openai.com/api/docs/pricing 、 https://developers.openai.com/api/reference/resources/responses/methods/create 、 https://developers.openai.com/api/docs/guides/error-codes 、 https://developers.openai.com/api/reference/resources/models/methods/list （いずれも更新日の表示なし）
+- **モデルと料金:** §6.2 の表の 4 つ（`gpt-6-luna`・`gpt-6.1-terra`・`gpt-6.2-sol`・`gpt-6.2-astra`）と値段は変わっていない（短いコンテキスト＝入力 272K トークンまで）。公式のおすすめは「迷ったら GPT-6.2 Astra、バランスは GPT-6.2 Sol、コスト重視の大量処理は GPT-6 Luna」。
+- **推論（reasoning.effort）:** 値は `none`・`minimal`・`low`・`medium`・`high`・`xhigh`・`max`。モデルの一覧では、`gpt-6-luna`・`gpt-6.1-terra` は `none` を含み、`gpt-6.2-sol`・`gpt-6.2-astra` は `low` から（`none`・`minimal` なし）。「Not all reasoning models support every value.」→ 仮訳（Luna）は `none` で速くできる見込み。仕上げに Astra を使うと推論のトークンが出力の料金に乗る。実測で確かめる。
+- **出力:** `output[]` の `type: "message"` の `content[]` の `type: "output_text"` の `text`。
+- **`store`:** 要約の読み取りでは既定は `true`（応答を後で取り出せるよう保存する）。**原文の確認が必要。** 会議の文を送るので、実装では `store: false` を明示し、プライバシーポリシーに OpenAI の扱いを書く。
+- **`GET /v1/models`:** `{ "object": "list", "data": [{ id, created, object, owned_by, … }] }`。特別な権限の記載はない（エラーのページには、権限のないキーで 401 になりうるとある）。権限を絞ったキー（Responses だけを許すなど）で `/v1/models` が通るかは、本物のキーで確かめる。
+- **エラー:** 401「Incorrect API key provided」。429 は `credit_balance_exhausted`（前払いの残高なし）・レート制限（`Retry-After` に従う）・`slow_down`・各種の支出上限。「Retrying billing, spend, or quota errors won't restore API access.」。403 は対応していない国・地域。
+- ブラウザからの利用・CORS・データの保持期間は、読んだページには書かれていない（データの扱いは https://developers.openai.com/api/docs/guides/your-data 。未読）。
+
+#### 6.6.3 Gemini（公式ページの読み直し）
+出典: https://aistudio.google.com/docs/api-key 、 https://aistudio.google.com/docs/models 、 https://aistudio.google.com/docs/pricing 、 https://aistudio.google.com/api-reference （Interactions・generateContent・create-token を含む。いずれも更新日の表示なし）
+- **キーの種類:** standard key は「Google Cloud のプロジェクトに課金・割り当てを結びつける」だけで呼び出し元を示さない。auth key は「サービスアカウントに結びつき、既定で Gemini API に限られる」。「Starting May 28, 2026, all new API keys created in Google AI Studio are automatically created as auth keys.」「The Gemini API rejects requests from unrestricted standard keys.」制限付きの standard key は引き続き使える。2026-05-07 から、長く使われていない制限なしのキーは止められる。
+- **制限の種類:** 「Application restrictions」で IP アドレスなどを選ぶ手順が書かれている。**Web サイト（HTTP リファラー）の制限があるかは書かれていない。** auth key をブラウザの JavaScript から `x-goog-api-key` で使えるかも書かれていない。→ **本物の auth key で確かめるまで不明のまま。**
+- **ブラウザにキーを置くことへの公式の注意:** §6.3 のとおり（「Never expose keys client-side in production」「run a backend proxy server」）。
+- **一時トークン（ephemeral token）:** `POST …/auth_tokens`（ページの見出しは `v1beta`、API の一覧は `v1alpha` で食い違う）。説明は「Live API（BidiGenerateContent）のセッションのため」。**generateContent・Interactions に使えるとは書かれていない。** 発行にはキーが要るので、使うなら中継が必要になり、Zero-Knowledge（CLAUDE.md §3-1）に反する。→ 採用しない。
+- **モデルと料金（100 万トークンあたり、有料の Standard）:** §6.3 の表と同じ値。`gemini-3.5-flash-lite`・`gemini-3.8-flash` は「Stable」の印がある。Gemini 4（`gemini-4-carbon`・`gemini-4-hydrogen` など）には Stable・Preview の印がない。`gemini-3.8-flash` は 2027-01-01 に値上げ（入力 $0.75→$1.50、出力 $3.75→$7.50）。`gemini-4-carbon` は無料枠なし。
+- **無料枠のデータ:** 無料は「Content used to improve our products」、有料は「Content **not** used to improve our products」（§6.3 と同じ）。
+- **Interactions API:** 本文は `model`・`input`・`system_instruction`・`generation_config`（`max_output_tokens`・`thinking_level` など）・`store` ほか。出力は `steps[]` の `type: "model_output"` の `content[]` の `type: "text"` の `text`（SDK は `output_text`）。例のヘッダーに `Api-Revision: 2026-05-20`。ストリームでないときのエラーの形は書かれていない（実測は 6.6.1）。
+- **generateContent（旧来の入口。新規は Interactions を推奨）:** 本文は `contents`（必須）・`systemInstruction`（テキストのみ）・`generationConfig`（`maxOutputTokens`・`thinkingConfig` など）。`temperature`・`topP`・`topK` は Gemini 3.6 Flash 以降で無視される。出力は `candidates[].content.parts[].text`。
+
+#### 6.6.4 本物のキーで確かめること（残り）
+1. OpenAI: `POST /v1/responses`（`gpt-6-luna`・`reasoning.effort: "none"`・`store: false`）が通り、所要時間・`usage` の形（`input_tokens_details.cached_tokens`）を確かめる。`gpt-6.2-astra` の仕上げの時間と推論のトークン。429 などの成功以外の応答に CORS のヘッダーが付くか。
+2. OpenAI: 権限を絞ったキー（Restricted key）で `/v1/models` と `/v1/responses` が通るか（キーの取り方の案内に使う）。
+3. Gemini: AI Studio で作った auth key で、ブラウザから Interactions・generateContent が通るか。制限なしの auth key が拒まれるか。拒まれるなら、どの制限なら通るか（Web サイトの制限がないなら、ブラウザから使えない可能性がある）。
+4. Gemini: 無料枠のキーで通るか、エラーの形（429 `quota_exceeded` など）。
