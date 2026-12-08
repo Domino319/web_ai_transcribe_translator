@@ -22,9 +22,9 @@ npm run deploy          # 型チェック・ビルド・npm test がすべて通
 - `npm run deploy` は、最初にブランチを確かめ、master 以外では止まる（`scripts/check-deploy-branch.mjs`。Phase 2 / Step 3 の監査 N-7）。
 - `npx wrangler deploy` を直接使わない（ブランチの確認・型チェック・テストを飛ばすため）。
 
-- 表示される `https://meeting-translator.<サブドメイン>.workers.dev` が公開 URL。
+- 表示される `https://meeting-translator.<サブドメイン>.workers.dev` が公開 URL。（Phase 1 の時点。Phase 2 / Step 4 で `workers_dev: false` にしたので、公開 URL は vertalingo.com: §7-3・§8）
 - `wrangler.jsonc` の設定:
-  - `workers_dev: true`: workers.dev で公開する。
+  - `workers_dev: true`: workers.dev で公開する。（Phase 1 の時点の設定。Phase 2 / Step 4 で `workers_dev: false` にした。公開の入口は vertalingo.com: §7-3・§8）
   - `preview_urls: false`: デプロイごとの Version URL を作らない（有効だと公開 URL になるため）。
   - `observability.enabled: false`: Workers Logs を使わない。
 - **デプロイの直後は誰でも開ける状態なので、続けて 2 の Access を設定する。** その間に開けるのは画面とトークンの中継だけで、中継には呼び出す人自身の ElevenLabs キーが要る。そのため、他人に使われても自分の費用や情報には影響しない。それでも気になる場合は、先に 2-B（アカウントの全 Worker を守る）を設定してからデプロイする。
@@ -156,7 +156,7 @@ Step 4 の手順を作るときに入れる項目。ここに書いた設定は�
    - 429 が出るまでは 400（`MISSING_API_KEY`）が返る。429（`RATE_LIMITED`・`Retry-After: 60`）が **1 回でも**出れば、効いている。
    - 「300 回で 429 なし」で、掛かった秒数が **60 秒以内**なら、設定漏れを疑う（1 を確かめ直す）。60 秒を超えていたら判定できないので、回線のよいところでやり直す。
    - 「想定外の応答」が 302・401・403 なら、まだ Cloudflare Access が掛かっている（Access を外してから確かめる）。
-   - 「想定外の応答 000」なら、Worker まで届いていない（名前解決か接続の失敗）。カスタムドメインと DNS の設定が反映されているかを確かめてから、やり直す（同 Nit-B）。
+   - 「想定外の応答 000」なら、Worker まで届いていない（名前解決・接続・TLS のいずれかの失敗。タイムアウトでも出る。独自ドメインを作った直後で、証明書がまだできていない場合など）。原因を見るには `curl -sS -o /dev/null -X POST "$URL"` を 1 回実行する（エラーの内容が出る）。カスタムドメインと DNS・証明書の設定が反映されているかを確かめてから、やり直す（同 Nit-B・Step 4 の監査 N-4）。
    - 300 回の根拠: 本番の制限は拠点ごとのおおよそのもので、docs/phase2_research.md §4 の実測では枠 5 回でも最初の約 31 回（約 6 倍）がすべて通った。枠 30 回なら 180 回前後まで 429 が出ないことがありうるため、余裕を見て 300 回にした。
 3. 1 分あけてから、アプリで記録を始められること。
 
@@ -194,9 +194,10 @@ Step 4 の手順を作るときに入れる項目。ここに書いた設定は�
 
 ### 8-1. 始める前の条件（すべて満たすこと）
 
-1. Phase 1 の本番での確認（§4）が済んでいる（2026-12-07 時点でまだ）。
+1. Phase 1 の本番での確認（§4）: 1〜3 は確認済み（2026-12-08）。4（翻訳）と 5（CSP の違反）は、Phase 2 のコードに対して 8-5 の 3・4 で確かめる。
 2. 商標の確認（J-PlatPat・USPTO・EUIPO）が済み、Vertalingo の名前で問題がない（2026-12-07 時点でまだ。結果は docs/phase2_research.md §1 に書く）。
-3. Phase 2 の Step 1〜4 の監査が通り、人間が master への取り込みと公開の日を承認している。公開の日は 8-3〜8-8 を実行する日にする（規約の「制定」の日付になる）。
+3. docs/legal_drafts.md §4 の専門家（または雛形サービス）の確認（利用規約の第 8 条と第 11 条）が済んでいる（2026-12-08 時点でまだ）。
+4. Phase 2 の Step 1〜4 の監査が通り、人間が master への取り込みと公開の日を承認している。公開の日は 8-3〜8-8 を実行する日にする（規約の「制定」の日付になる）。
 
 ### 8-2. Phase 1 の記録を書き出す（人間）
 
@@ -224,6 +225,7 @@ npm run deploy      # master でだけ動く（§1）
   - 独自ドメインは、デプロイのときに Cloudflare が DNS のレコードと証明書を作る。同じ名前に CNAME のレコードがあると作れない。エラーになったら、ゾーン vertalingo.com の **DNS** で、その名前のレコードを消してからやり直す。
 - ログインしていないブラウザ（シークレットウィンドウ）で `https://vertalingo.com` を開くと、Cloudflare Access のログイン画面になる。Worker 単位の Access は、Worker の独自ドメイン・workers.dev・プレビューをまとめて守る（Cloudflare docs）。
   - ログインなしで開けた場合: 開けるのは公開予定の画面とトークンの中継だけで、自分の費用や情報には届かない（§1 と同じ理由）。そのまま 8-5〜8-7 を同じ日に済ませる。
+- wrangler の出力のバインディングの一覧に `env.TOKEN_LIMITER (30 requests/60s)` の行がある（§7-2 の 1。出力はこのときしか手元にないので、ここで見る）。
 - workers.dev の URL でアプリが開かない（`workers_dev: false` で再デプロイすると無効になる。返る応答はドキュメントに書かれていないので、アプリが出ないことだけを確かめる）。
 
 出典: [Custom Domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)、[workers.dev](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/)、[Cloudflare Access（Workers）](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)
@@ -233,8 +235,8 @@ npm run deploy      # master でだけ動く（§1）
 `https://vertalingo.com` にログインして:
 1. キーが未設定なので、ようこそ画面が出る。デモが再生できる。
 2. キーの設定パネルで ElevenLabs のキーを入れ、短い会議（またはブラウザで流した音声）で文字起こしが動く。
-3. 翻訳 ON（Anthropic のキー）で訳文が出る。
-4. 開発者ツールのコンソールに CSP の違反が出ていない。
+3. 翻訳 ON（Anthropic のキー）で訳文が出る（§4-4 を兼ねる）。
+4. 開発者ツールのコンソールに CSP の違反が出ていない（§4-5 を兼ねる）。
 5. 利用規約・プライバシーポリシーが開き、「制定」の日付が入っている。
 
 ### 8-6. リポジトリを公開する（人間）
@@ -252,13 +254,13 @@ npm run deploy      # master でだけ動く（§1）
 ### 8-7. Access を外す（人間。ここで一般公開になる）
 
 1. **Workers & Pages** → `meeting-translator` → **Access** タブで、この Worker の Access のルールを無効にする。
-2. **Zero Trust → Access → Applications** で、この Worker を守っていたアプリを消す（ルールの無効化とアプリの削除は別の操作として書かれている）。
+2. **Zero Trust → Access → Applications** で、この Worker を守っていたアプリを消す（ルールの無効化とアプリの削除は別の操作として書かれている）。出典にはホスト名単位のアプリについてしか書かれていないので、Worker 単位のアプリがこの一覧に出るかは画面で確かめる。
 3. **Workers & Pages** の一覧で **Protect all Workers**（アカウント全体の Access）が有効になっていない。Worker 単位の Access を外すと、アカウント全体の Access が下から現れることがある（Cloudflare docs）。
 
 確かめる（エージェントにもできる）:
 - ログインしていないブラウザで `https://vertalingo.com` が開き、ようこそ画面が出る。
 - `curl -s https://vertalingo.com/api/health` が `{"ok":true}` を返す。
-- §7-2 の連打対策の確認。
+- §7-2 の 2 の連打対策の確認（§7-2 の 1 は 8-4 で確かめた）。
 
 出典: [Cloudflare Access（Workers）の Disable Access](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)
 
@@ -280,6 +282,8 @@ npm run deploy      # master でだけ動く（§1）
 curl -sI https://vertalingo.app/terms.html | grep -i '^location'       # https://vertalingo.com/terms.html
 curl -sI "https://www.vertalingo.app/?a=1" | grep -i '^location'       # https://vertalingo.com/?a=1
 ```
+
+- curl が失敗する（何も出ない・証明書のエラー）ときは、vertalingo.app の証明書がまだできていない見込み。時間をおいてやり直す（Step 4 の監査 N-4）。
 
 - `www.vertalingo.com` は作らない（今は開けない。必要になったら同じ形で転送を足す）。
 
@@ -306,6 +310,6 @@ curl -sI "https://www.vertalingo.app/?a=1" | grep -i '^location'       # https:/
    - **戻す先は Phase 2 の版に限る。** Phase 1 の版に戻すと、Phase 2 を開いたブラウザで保存と履歴が全部失敗する（§6）。Phase 1 に戻す必要があるときは、先に §6-3 のどれにするかを決める。
    - 戻しても、独自ドメインや `workers_dev` の設定がどうなるかはドキュメントに書かれていない。戻したあと、8-4 と 8-7 の「確かめる」をやり直す。
 4. **.app の転送を止める:** ゾーン vertalingo.app の Redirect Rules で 2 つのルールを無効にする。
-5. **独自ドメインを外す:** **Workers & Pages → meeting-translator → Settings → Domains & Routes** で vertalingo.com を消す。証明書は残るので、**SSL/TLS → Edge Certificates** で消す。`wrangler.jsonc` の `routes` も消さないと、次のデプロイでまた作られる。
+5. **独自ドメインを外す:** **Workers & Pages → meeting-translator → Settings → Domains & Routes** で vertalingo.com を消す。証明書は残るので、**SSL/TLS → Edge Certificates** で消す。`wrangler.jsonc` の `routes` も消さないと、次のデプロイでまた作られる見込み（ドキュメントには書かれていない）。
 
 出典: [Rollbacks](https://developers.cloudflare.com/workers/configuration/versions-and-deployments/rollbacks/)、[Custom Domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)

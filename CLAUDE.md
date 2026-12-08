@@ -2,7 +2,7 @@
 
 > **運用メモ:** Claude Code は本ファイル（`CLAUDE.md`）を自動読み込みします。Antigravity を併用する場合は、同内容で `AGENTS.md`（または `Agent.md`）をシンボリックリンク／コピーして参照させてください。
 >
-> **ブランチの運用（2026-12-06 決定）:** Phase 1 の本番での確認（`docs/deploy_and_access.md` §4）が終わるまで、**master と本番の Worker（meeting-translator）には触らない。** Phase 2 の作業は `phase2` ブランチで行い、確認はローカル（`wrangler dev`・ヘッドレスブラウザ・実 API）で行う。Phase 1 の確認が終わり、人間が承認したら master に取り込む。Phase 1 の憲法は master の CLAUDE.md に残っている。
+> **ブランチの運用（2026-12-06 決定）:** Phase 1 の本番での確認（`docs/deploy_and_access.md` §4）が終わるまで、**master と本番の Worker（meeting-translator）には触らない。** Phase 2 の作業は `phase2` ブランチで行い、確認はローカル（`wrangler dev`・ヘッドレスブラウザ・実 API）で行う。Phase 1 の確認が終わり、人間が承認したら master に取り込む。Phase 1 の憲法は master の CLAUDE.md に残っている。2026-12-08 に、Phase 1 の本番での確認は済みとした（§4 の 1〜3 を確認。4・5 は Phase 2 のコードに対して §8-5 で確かめる）。
 
 ---
 

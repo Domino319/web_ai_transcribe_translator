@@ -153,7 +153,7 @@ Workers の無料枠を守る手段の候補として、Cloudflare の WAF の�
 | workers.dev の URL にも効くか | ルールはゾーンに掛ける。workers.dev について書いたページはない | **未確認**（ゾーンの外なので効かないと思われるが、推測） |
 
 - 所見: Free の 1 ルールで「パス `/api/` で始まるもの・IP ごと・10 秒に N 回・10 秒止める」は作れる見込み。ただし「無料枠を守れるか」は、WAF が Worker より先に動き、止めた要求が数えられないことが確かめられないと言えない。Step 4 で入れる場合は、本番で実際に止めて、ダッシュボードの Workers のリクエスト数が増えないかを見て確かめる。
-- workers.dev の URL を止めない場合は、そちらからの要求は WAF を通らない見込み（上の未確認の点）。docs/deploy_and_access.md §7 の workers_dev の判断と合わせて決める。
+- workers.dev の URL を止めない場合は、そちらからの要求は WAF を通らない見込み（上の未確認の点）。docs/deploy_and_access.md §7 の workers_dev の判断と合わせて決める。→ 止めると決めた（2026-12-07。docs/deploy_and_access.md §7-3・§8）。
 
 ---
 

@@ -16,7 +16,7 @@
   "workers_dev": false,
   "preview_urls": false,
   // Phase 2 / Step 3: 独自ドメイン。デプロイすると vertalingo.com がこの Worker につながる（DNS と TLS 証明書は Cloudflare が作る）。
-  // デプロイは Step 4（Phase 1 の本番での確認が終わり、master に取り込んだあと）。vertalingo.app の転送はダッシュボードで行う（§8-7）。
+  // デプロイは Step 4（Phase 1 の本番での確認が終わり、master に取り込んだあと）。vertalingo.app の転送はダッシュボードで行う（§8-8）。
   "routes": [{ "pattern": "vertalingo.com", "custom_domain": true }],
   // Phase 2 / Step 3: トークン発行の連打対策（接続元の IP ごと・1 分 30 回。拠点ごとのおおよその制限: docs/phase2_research.md §4）。
   // 目的は、この中継を使って ElevenLabs に要求を大量に送ること（他人のキーが使えるかを試すなど）を減らすこと。
