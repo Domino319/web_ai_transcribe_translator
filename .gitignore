@@ -6,3 +6,6 @@ dist/
 
 # 本物の API の確認用キー（Git に入れない）
 /tests/real/keys/
+
+# Claude Code の個人設定（Git に入れない）
+/.claude/settings.local.json
