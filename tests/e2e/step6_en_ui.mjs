@@ -8,7 +8,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { READ_SESSIONS, SETTINGS_KEY, baseSettings, createChecker, openBrowser, sleep } from './browser.mjs';
+import { APP, READ_SESSIONS, SETTINGS_KEY, baseSettings, createChecker, openBrowser, sleep } from './browser.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const { check, fail, finish } = createChecker();
@@ -74,7 +74,7 @@ try {
     await ev(`!!document.querySelector('#welcome a[href="https://elevenlabs.io/terms-of-use"]') && !!document.querySelector('#welcome a[href="https://elevenlabs.io/pricing/api"]')`)
   );
   check('ようこそ画面: 商標の帰属表示（英文のまま）', (await text('#welcome .attribution')).includes('ElevenLabs Creator Affiliate Program'));
-  check('ようこそ画面: 規約・ポリシーへのリンクは日本語のページ（6-A）で、そう書く', JSON.stringify(await ev(`[...document.querySelectorAll('#welcome .legal-links a')].map((a) => a.textContent + '|' + a.getAttribute('href'))`)) === JSON.stringify(['Terms of Use (Japanese)|/terms', 'Privacy Policy (Japanese)|/privacy']));
+  check('ようこそ画面: 規約・ポリシーへのリンクは英語版（6-B）', JSON.stringify(await ev(`[...document.querySelectorAll('#welcome .legal-links a')].map((a) => [a.textContent, a.getAttribute('href'), a.target].join('|'))`)) === JSON.stringify(['Terms of Use|/en/terms|_blank', 'Privacy Policy|/en/privacy|_blank']));
   check('ようこそ画面: 下に表示の言語の切り替え（auto）', (await ev(`document.getElementById('welcome-ui-language').value`)) === 'auto' && (await text('.welcome-language')).includes('Language'));
   check('ようこそ画面: 切り替えの選択肢は各言語の名前', JSON.stringify(await ev(`[...document.querySelectorAll('#welcome-ui-language option')].map((o) => o.textContent)`)) === JSON.stringify(['Match the browser', '日本語', 'English']));
   const welcomeJa = await japaneseLines('#welcome');
@@ -223,6 +223,28 @@ try {
   check('ようこそ画面の切り替えの名前は両方の言語', (await text('.welcome-language')).includes('表示の言語 / Language'));
 
   check('CSP の違反なし', (await ev(`window.__csp.length`)) === 0, JSON.stringify(await ev(`window.__csp`)));
+
+  // ================================================================ 規約・ポリシーの英語版（Step 6-B）
+  for (const [path, title, other, jaPath] of [
+    ['/en/terms', 'Terms of Use', '/en/privacy', '/terms'],
+    ['/en/privacy', 'Privacy Policy', '/en/terms', '/privacy'],
+  ]) {
+    console.log(`
+--- ${path}`);
+    await navigate(new URL(path, APP).href);
+    await waitFor(`document.readyState === 'complete'`, 10_000, path);
+    check(`${path}: 配信される（タイトル・見出し・lang）`, (await ev(`document.title`)) === `${title} | Vertalingo` && (await text('h1')) === title && (await ev(`document.documentElement.lang`)) === 'en', await ev(`document.title`));
+    check(`${path}: スタイルが効いている（CSP で止められていない）`, (await ev(`getComputedStyle(document.body).backgroundColor`)) === 'rgb(17, 19, 24)');
+    check(`${path}: CSP の違反なし`, (await ev(`window.__csp.length`)) === 0, JSON.stringify(await ev(`window.__csp`)));
+    check(`${path}: 日本語版が正本と書く`, (await text('.lang-note')).includes('the Japanese version prevails'));
+    check(`${path}: 日本語版・アプリ・もう一方の英語版へのリンク`, await ev(`!!document.querySelector('.legal-head a.lang-alt[href="${jaPath}"]') && !!document.querySelector('.legal-foot a[href="/"]') && !!document.querySelector('.legal-foot a[href="${other}"]')`));
+    check(`${path}: 商標の帰属表示`, (await text('.legal-foot')).includes('ElevenLabs Creator Affiliate Program'));
+    check(`${path}: 横にはみ出さない`, await ev(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
+    await navigate(new URL(jaPath, APP).href);
+    await waitFor(`document.readyState === 'complete'`, 10_000, jaPath);
+    check(`${jaPath}: 日本語版から英語版へのリンク`, await ev(`!!document.querySelector('.legal-head a.lang-alt[href="${path}"]')`));
+    check(`${jaPath}: CSP の違反なし`, (await ev(`window.__csp.length`)) === 0, JSON.stringify(await ev(`window.__csp`)));
+  }
   check('ページの例外なし', exceptions.length === 0, JSON.stringify(exceptions));
 } catch (e) {
   fail(e instanceof Error ? e.message : String(e));

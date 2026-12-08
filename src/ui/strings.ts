@@ -65,7 +65,7 @@ const jaDuration = (ms: number): string => (ms >= 60_000 && ms % 60_000 === 0 ? 
 const JA = {
   appName: 'Vertalingo',
 
-  /** 利用規約・プライバシーポリシーへのリンク（別の URL。記録を止めないよう新しいタブで開く。Phase 2 / Step 3。英語版は 6-B） */
+  /** 利用規約・プライバシーポリシーへのリンク（別の URL。記録を止めないよう新しいタブで開く。Phase 2 / Step 3。英語版は /en/terms・/en/privacy: Step 6-B） */
   legal: {
     label: '規約とポリシー',
     terms: '利用規約',
@@ -710,13 +710,13 @@ const MONTHS_EN = ['January', 'February', 'March', 'April', 'May', 'June', 'July
 const EN: Strings = {
   appName: 'Vertalingo',
 
-  // 6-A では日本語のページのまま（英語版は 6-B で作って向け直す）。日本語のページであることをリンクの文に書く
+  // 英語版のページ（日本語版の英訳。日本語版が正本: Phase 2 / Step 6-B）
   legal: {
     label: 'Terms and policies',
-    terms: 'Terms of Use (Japanese)',
-    termsHref: '/terms',
-    privacy: 'Privacy Policy (Japanese)',
-    privacyHref: '/privacy',
+    terms: 'Terms of Use',
+    termsHref: '/en/terms',
+    privacy: 'Privacy Policy',
+    privacyHref: '/en/privacy',
   },
 
   uiLanguage: {

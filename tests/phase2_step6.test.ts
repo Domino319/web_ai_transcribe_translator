@@ -247,6 +247,47 @@ check('デモ（英語）: 両方の台本にある中国語の発言も、英�
 const draftJa = await provider.translateDraft({ apiKey: '', text: zhLine, sourceLanguage: 'zh', targetLanguage: 'ja', keyterms: [], meetingContext: '', recentContext: [] });
 check('デモ（日本語）: 同じ発言で翻訳先が ja なら今までどおり日本語', JAPANESE.test(draftJa.translatedText), draftJa.translatedText);
 
+// ---------------------------------------------------------------- Step 6-B: 規約・ポリシーの英語版
+const ATTRIBUTION_TEXT = 'ElevenLabs and the ElevenLabs logo are registered trademarks or trademarks of ElevenLabs, Inc. Used with permission. Vertalingo is not sponsored by, endorsed by, or affiliated with ElevenLabs except as an independent participant in the ElevenLabs Creator Affiliate Program.';
+const count = (html: string, re: RegExp): number => (html.match(re) ?? []).length;
+const externalHrefs = (html: string): string[] => [...html.matchAll(/href="(https?:[^"]*)"/g)].map((m) => m[1] ?? '').sort();
+for (const [page, jaPath, enPath, other] of [
+  ['terms', 'public/terms.html', 'public/en/terms.html', 'privacy'],
+  ['privacy', 'public/privacy.html', 'public/en/privacy.html', 'terms'],
+] as const) {
+  const ja = read(jaPath);
+  const en = read(enPath);
+  const enBody = en.replace(/<!--[\s\S]*?-->/g, '');
+  check(`6-B ${page}: 英語のページ（lang="en"）`, en.includes('<html lang="en">'));
+  check(`6-B ${page}: 日本語版が正本と書く`, /The Japanese version is the authoritative text; if the two differ, the Japanese version prevails\./.test(en));
+  check(`6-B ${page}: 英語版 → 日本語版のリンク`, en.includes(`href="/${page}" hreflang="ja"`) && en.includes(`<link rel="alternate" hreflang="ja" href="/${page}" />`));
+  check(`6-B ${page}: 日本語版 → 英語版のリンク`, ja.includes(`href="/en/${page}" hreflang="en"`) && ja.includes(`<link rel="alternate" hreflang="en" href="/en/${page}" />`));
+  check(`6-B ${page}: もう一方の英語版のページへのリンク`, en.includes(`href="/en/${other}"`));
+  check(`6-B ${page}: 見出し・項目・表の行の数が日本語版と同じ（訳し漏れがない）`,
+    ['<h2>', '<li>', '<tr>', '<p'].every((t) => count(ja, new RegExp(t, 'g')) + (t === '<p' ? 1 : 0) === count(en, new RegExp(t, 'g'))),
+    ['<h2>', '<li>', '<tr>', '<p'].map((t) => `${t} ${count(ja, new RegExp(t, 'g'))}/${count(en, new RegExp(t, 'g'))}`).join(', '));
+  check(`6-B ${page}: 外部へのリンク先が日本語版と同じ`, JSON.stringify(externalHrefs(ja)) === JSON.stringify(externalHrefs(en)), JSON.stringify(externalHrefs(en)));
+  check(`6-B ${page}: 外部のリンクは新しいタブで、参照元を渡さない`, [...en.matchAll(/<a [^>]*href="https?:[^"]*"[^>]*>/g)].every((m) => m[0].includes('target="_blank"') && m[0].includes('rel="noopener noreferrer"')));
+  check(`6-B ${page}: インラインのスクリプト・スタイルがなく、外部のファイルを読まない（CSP で動く）`, !/<script|<style|\sstyle="/.test(en) && !/<(link|script|img)[^>]+(href|src)="https?:/.test(en));
+  check(`6-B ${page}: 商標の帰属表示（英文のまま）`, en.includes(ATTRIBUTION_TEXT));
+  const withoutAttribution = enBody.replace(ATTRIBUTION_TEXT, '');
+  check(`6-B ${page}: 「公式」「提携」「認定」と読める語がない（§4-B-5）`, !/\b(official|partner|partnership|certified|endorsed|approved)\b/i.test(withoutAttribution));
+  check(`6-B ${page}: 日本語は日本語版へのリンクの「日本語」だけ`, !JAPANESE.test(withoutAttribution.replace('>日本語</a>', '></a>')));
+  check(`6-B ${page}: 問い合わせ先は GitHub の Issues・制定日は日本語版と同じ`, en.includes('/issues') && ja.includes('制定: 2026年12月8日') && en.includes('Established: December 8, 2026'));
+}
+const termsEn = read('public/en/terms.html');
+check('6-B 利用規約: 無料プランの記載に、非商用の事実・時点・規約へのリンク（§4-B-6）', termsEn.includes('non-commercial') && termsEn.includes('as of December 2026') && termsEn.includes('https://elevenlabs.io/terms-of-use'));
+check('6-B 利用規約: ライセンスを付けない（All rights reserved）', termsEn.includes('All rights reserved'));
+const art8En = /Article 8 \(Limitation of liability\)<\/h2>([\s\S]*?)<h2>/.exec(termsEn)?.[1] ?? '';
+check('6-B 利用規約 第 8 条: 故意・重過失は制限せず、軽過失に限って範囲を限る', art8En.includes('intentional misconduct or gross negligence') && art8En.includes('Only where such damage is caused by the Operator’s minor negligence') && !/not (be )?liable/i.test(art8En), art8En);
+const privacyEn = read('public/en/privacy.html');
+check('6-B プライバシーポリシー: 送信先と運営者のサーバー、IP の回数の制限、Cookie、PartnerStack', ['ElevenLabs, Inc.', 'Anthropic, PBC', 'Cloudflare', 'IP address you connect from is used to limit', 'does not use cookies or tracking', 'PartnerStack'].every((t) => privacyEn.includes(t)));
+check('6-B プライバシーポリシー: 紹介リンクの印は英語の画面と同じ Ad', privacyEn.includes('marked “Ad”') && EN.keyPanel.prLabel === 'Ad');
+check('6-B プライバシーポリシー: 消し方のボタン名が英語の画面と同じ', [EN.settings.keys.clear, EN.history.delete, EN.settings.data.deleteAll].every((t) => privacyEn.includes(`“${t}”`)));
+check('6-B アプリ: 英語の画面の規約へのリンクは英語版', EN.legal.termsHref === '/en/terms' && EN.legal.privacyHref === '/en/privacy' && !/Japanese/.test(EN.legal.terms + EN.legal.privacy));
+check('6-B アプリ: 日本語の画面の規約へのリンクは日本語版のまま', JA.legal.termsHref === '/terms' && JA.legal.privacyHref === '/privacy');
+check('6-B CSP: 英語版のページにも効く（_headers の /*）', /^\/\*\s*$/m.test(read('public/_headers')));
+
 // ---------------------------------------------------------------- 辞書の外の日本語（機械的な点検）
 
 /** コメントを空白にする（文字列の中の // などは残す） */

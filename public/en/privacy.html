@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Privacy Policy | Vertalingo</title>
+    <meta name="description" content="Privacy Policy for Vertalingo" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect width=%2216%22 height=%2216%22 rx=%223%22 fill=%22%232f6fdb%22/%3E%3C/svg%3E" />
+    <link rel="alternate" hreflang="ja" href="/privacy" />
+    <link rel="stylesheet" href="/legal.css" />
+  </head>
+  <body>
+    <!-- public/privacy.html（正本）の英訳（Phase 2 / Step 6-B）。送信先を増やすときは、日本語版・この英語版・CSP（public/_headers）を同時に直す（CLAUDE.md §3-8） -->
+    <header class="legal-head"><a href="/">Vertalingo</a><a class="lang-alt" href="/privacy" hreflang="ja" lang="ja">日本語</a></header>
+    <main>
+      <h1>Privacy Policy</h1>
+      <p class="lead">This policy explains where Vertalingo (the “Service”) keeps your information and where it sends it.</p>
+      <p class="lang-note">This is an English translation of the <a href="/privacy" hreflang="ja">Japanese version</a>. The Japanese version is the authoritative text; if the two differ, the Japanese version prevails.</p>
+
+      <h2>1. Basic approach</h2>
+      <p>The Service is designed not to store your API keys, meeting audio or recordings on the operator’s servers. There is no account registration.</p>
+
+      <h2>2. What is stored on your device</h2>
+      <table>
+        <thead>
+          <tr><th>Content</th><th>Where it is stored</th><th>How to delete it</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>API keys (ElevenLabs, Anthropic)</td><td>Your browser’s localStorage</td><td>“Clear” in Settings, or deleting the site data in your browser</td></tr>
+          <tr><td>Target language, glossary, meeting notes, display settings, etc.</td><td>Your browser’s localStorage</td><td>Same as above</td></tr>
+          <tr><td>Meeting recordings (meeting title, transcripts, translations, detected languages, times, speaker numbers, estimated cost)</td><td>Your browser’s IndexedDB</td><td>“Delete” in History, or “Delete all keys and recordings” in Settings</td></tr>
+        </tbody>
+      </table>
+      <p>None of this is sent to the operator. Demo conversations are not saved.</p>
+
+      <h2>3. What is sent directly to external services</h2>
+      <p>The Service sends data directly from your browser to the following businesses. It does not pass through the operator’s servers (except for issuing an ElevenLabs temporary token; see 4). How each business handles the data is governed by its own privacy policy.</p>
+      <ul>
+        <li><strong>ElevenLabs, Inc.</strong>: meeting audio (in Settings, you can choose not to send audio during silence), glossary, temporary token. Purpose: transcription. <a href="https://elevenlabs.io/privacy-policy" target="_blank" rel="noopener noreferrer">ElevenLabs privacy policy</a></li>
+        <li><strong>Anthropic, PBC</strong> (only if you use translation): transcribed text, meeting notes, glossary, your Anthropic API key. Purpose: translation. <a href="https://www.anthropic.com/legal/privacy" target="_blank" rel="noopener noreferrer">Anthropic privacy policy</a></li>
+      </ul>
+
+      <h2>4. What the operator’s server handles</h2>
+      <ul>
+        <li>When an ElevenLabs temporary token is issued, your ElevenLabs API key passes through the operator’s server (Cloudflare Workers). The server only passes the key to ElevenLabs, receives a token and returns it to you; it does not record or store the key.</li>
+        <li>To prevent a large number of requests in a short time, the IP address you connect from is used to limit how many tokens can be issued. The limit is applied by Cloudflare’s mechanism, and the operator does not record or store IP addresses.</li>
+        <li>The operator does not use the feature that records the contents of requests (Workers Logs).</li>
+        <li>Cloudflare, Inc., which runs the server, may handle access information (such as IP addresses) in the course of communication. <a href="https://www.cloudflare.com/privacypolicy/" target="_blank" rel="noopener noreferrer">Cloudflare privacy policy</a></li>
+      </ul>
+
+      <h2>5. Analytics and cookies</h2>
+      <p>The Service does not use cookies or tracking for analytics or advertising.</p>
+      <p>If you press the referral link marked “Ad”, you go to the website of ElevenLabs (and of PartnerStack, which provides the affiliate system). There, the referral is recorded with cookies or similar means. How your data is handled there is governed by each company’s policy (<a href="https://partnerstack.com/legal/privacy-policy" target="_blank" rel="noopener noreferrer">PartnerStack privacy policy</a>). The author of the Service is an independent ElevenLabs affiliate and may earn a commission if you sign up or make a purchase through the referral link.</p>
+
+      <h2>6. Contact</h2>
+      <p>We accept inquiries through <a href="https://github.com/Domino319/web_ai_transcribe_translator/issues" target="_blank" rel="noopener noreferrer">GitHub Issues</a>. Issues can be read by anyone, so please do not include API keys or meeting content.</p>
+
+      <h2>7. Changes</h2>
+      <p>If this policy is changed, the change will be posted on the Service.</p>
+
+      <p class="date">Operator: the Vertalingo operator<br />Established: December 8, 2026</p>
+
+      <footer class="legal-foot">
+        <nav><a href="/">Back to the app</a><a href="/en/terms">Terms of Use</a></nav>
+        <p>ElevenLabs and the ElevenLabs logo are registered trademarks or trademarks of ElevenLabs, Inc. Used with permission. Vertalingo is not sponsored by, endorsed by, or affiliated with ElevenLabs except as an independent participant in the ElevenLabs Creator Affiliate Program.</p>
+      </footer>
+    </main>
+  </body>
+</html>
