@@ -121,8 +121,8 @@
 ### Role 1: Researcher（調査役）
 - **責務:** 実装着手前に一次情報（公式ドキュメント）と実測で確かめ、`docs/api_spec_verified.md` / `docs/phase2_research.md` に記録する。
 - **制約:** アプリケーションコードは一切書かない。
-- **Phase 2 の調査（済）:** キーの権限と Free プラン（§3）、Workers Rate Limiting（§4）、Chrome Translator・OpenAI・Gemini（api_spec §6）、名前とドメイン（§1）、音声 2 系統（§5）。
-- **未了:** 商標（JP・EU）の確認（公開直前）。OpenAI・Gemini のキー付きの呼び出しと、Gemini の auth key がブラウザから使えるか（Step 7 の前）。
+- **Phase 2 の調査（済）:** キーの権限と Free プラン（§3）、Workers Rate Limiting（§4）、Chrome Translator・OpenAI・Gemini（api_spec §6）、名前とドメイン（§1）、音声 2 系統（§5）、商標（JP・EU は 0 件。2026-12-08。§1）。
+- **未了:** OpenAI・Gemini のキー付きの呼び出しと、Gemini の auth key がブラウザから使えるか（Step 7 の前）。
 
 ### Role 2: Builder（実装役）
 - **責務:** 本ファイル・`src/types/contracts.ts`・`docs/api_spec_verified.md` に従い、以下の Step を **1 つずつ順番に実装**する。
