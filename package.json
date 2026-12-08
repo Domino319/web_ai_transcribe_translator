@@ -11,7 +11,7 @@
     "scan:secrets": "node scripts/scan-secrets.mjs",
     "dev:worker": "vite build && wrangler dev",
     "deploy": "node scripts/check-deploy-branch.mjs && npm run build && npm test && wrangler deploy",
-    "test:e2e": "node tests/e2e/demo_ui.mjs && node tests/e2e/error_ui.mjs && node tests/e2e/record_ui.mjs && node tests/e2e/step2_ui.mjs && node tests/e2e/step2_audit_ui.mjs && node tests/e2e/step3_ui.mjs && node tests/e2e/step6_en_ui.mjs"
+    "test:e2e": "node tests/e2e/demo_ui.mjs && node tests/e2e/error_ui.mjs && node tests/e2e/record_ui.mjs && node tests/e2e/step2_ui.mjs && node tests/e2e/step2_audit_ui.mjs && node tests/e2e/step3_ui.mjs && node tests/e2e/step6_en_ui.mjs && node tests/e2e/step6_layout_ui.mjs"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261129.1",
