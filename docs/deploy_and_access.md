@@ -160,6 +160,9 @@ Step 4 の手順を作るときに入れる項目。ここに書いた設定は�
    - 300 回の根拠: 本番の制限は拠点ごとのおおよそのもので、docs/phase2_research.md §4 の実測では枠 5 回でも最初の約 31 回（約 6 倍）がすべて通った。枠 30 回なら 180 回前後まで 429 が出ないことがありうるため、余裕を見て 300 回にした。
 3. 1 分あけてから、アプリで記録を始められること。
 
+結果（2026-12-08、8-7 のあと。Claude が実行）: 上のコマンドは 1 回 約 0.45 秒で、300 回に 137 秒かかり判定できなかった。同じ接続元から 10 本並べて送り直した（`seq 1 300 | xargs -P 10 -I{} curl -s -o /dev/null -w '%{http_code}
+' -X POST "$URL" | sort | uniq -c`）。17 秒で 400 が 237 回、429 が 63 回。続く 1 回も 429・`Retry-After: 60`。連打対策は効いている。回線が遅いときは、この並べて送る形を使う。
+
 ### 7-3. workers.dev の URL（監査 N-8）
 
 - 公開後も `workers_dev: true` のままだと、`https://meeting-translator.<サブドメイン>.workers.dev` が 2 つ目の公開の入口になる（Access を外したあと）。独自ドメインに掛けた WAF のルール（7-5）も、こちらには効かない見込み（docs/phase2_research.md §4 で未確認とした点）。
@@ -253,6 +256,8 @@ npm run deploy      # master でだけ動く（§1）
 
 ### 8-6. リポジトリを公開する（人間）
 
+2026-12-08 に済み: §7-1 の点検（秘密情報なし・GitHub 側だけの参照なし）。master に取り込み済みの古いブランチ 2 つを GitHub から消し、`gh repo edit --visibility public` で公開（ユーザーの承認のうえで Claude が実行）。Issues は有効、リポジトリと Issues はログインなしで 200。
+
 1. §7-1 の点検をする（`npm run scan:secrets`・GitHub 側にしかない参照）。
 2. GitHub のリポジトリの **Settings → General → Danger Zone → Change repository visibility** で Public にする。
 3. **Settings → General → Features** で **Issues** が有効になっている。
@@ -264,6 +269,8 @@ npm run deploy      # master でだけ動く（§1）
 出典: [Setting repository visibility](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/setting-repository-visibility)（画面の名前は出典で確かめる）
 
 ### 8-7. Access を外す（人間。ここで一般公開になる）
+
+2026-12-08 に済み: 1 は Worker の Access の編集画面の **Remove Worker-specific Access**。2 は、そのあと Zero Trust → Access → Applications にアプリは残っていなかった。確かめる: ログインなしで 200・タイトル Vertalingo・`/api/health` が `{"ok":true}`・解析のスクリプトなし・§7-2 の 2（下の結果）。
 
 1. **Workers & Pages** → `meeting-translator` → **Access** タブで、この Worker の Access のルールを無効にする。
 2. **Zero Trust → Access → Applications** で、この Worker を守っていたアプリを消す（ルールの無効化とアプリの削除は別の操作として書かれている）。出典（Cloudflare Access（Workers）の Disable Access）は、Worker を守るアプリを消すことは書いているが、どの画面で消すかは書いていない（Zero Trust → Access → Applications の道筋は、ホスト名単位のアプリを作る説明にしか出てこない）。そのため、Worker 単位のアプリがこの一覧に出るかは画面で確かめる（Step 4 の修正の監査 N-b）。
