@@ -2,7 +2,7 @@
  * AppSettings の localStorage 永続化
  * @security API キーはこの localStorage 以外へ保存・送信・ログ出力しないこと（CLAUDE.md §3-1）。
  */
-import type { AppSettings, DisplayMode, FontSize, TranslationMode, UiLanguage } from '../types/contracts';
+import type { AppSettings, DisplayMode, FontSize, TranslationMode, UiLanguage, UiLanguagePreference } from '../types/contracts';
 import { browserLanguages, resolveUiLanguage, UI_LANGUAGE_PREFERENCES } from './uiLanguage';
 
 const SETTINGS_KEY = 'meeting-translator.settings.v1';
@@ -127,6 +127,30 @@ export function normalizeSettings(raw: unknown): AppSettings {
 /** 保存された設定がないときの既定値（翻訳先はブラウザの言語から決めた表示の言語に合わせる。計画 §2 の 4） */
 function firstRunSettings(): AppSettings {
   return createDefaultSettings(resolveUiLanguage('auto', browserLanguages()));
+}
+
+/** 設定が一度でも保存されているか（読めないときは保存されていないとみなす） */
+export function hasSavedSettings(): boolean {
+  try {
+    return localStorage.getItem(SETTINGS_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 表示の言語を変えた設定を返す（ようこそ画面の切り替え。Phase 2 / Step 6）。
+ * 保存された設定がない（firstRun）ときは、翻訳先も新しい表示の言語に合わせる（計画 §2 の 4。Step 6-A の監査 W-1:
+ * ブラウザの言語で決めた翻訳先のまま保存しないため）。すでに保存した設定がある人の翻訳先は変えない
+ */
+export function withUiLanguage(
+  settings: AppSettings,
+  language: UiLanguagePreference,
+  firstRun: boolean,
+  browserLangs: readonly string[]
+): AppSettings {
+  const next: AppSettings = { ...settings, ui: { ...settings.ui, language } };
+  return firstRun ? { ...next, targetLanguage: resolveUiLanguage(language, browserLangs) } : next;
 }
 
 export function loadSettings(): AppSettings {

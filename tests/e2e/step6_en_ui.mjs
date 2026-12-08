@@ -218,6 +218,8 @@ try {
   await waitFor(`!document.getElementById('welcome').hidden`, 15_000, 'ようこそ画面（日本語）');
   check('ようこそ画面から切り替え: 日本語の画面になる', (await ev(`document.documentElement.lang`)) === 'ja' && (await text('.welcome-title')).startsWith('会議の声を'), await text('.welcome-title'));
   check('ようこそ画面から切り替え: 選択は ja のまま', (await ev(`document.getElementById('welcome-ui-language').value`)) === 'ja');
+  // Step 6-A の監査 W-1: 初めて開いた（設定を保存していない）英語のブラウザで日本語を選んだら、翻訳先も ja
+  check('ようこそ画面から切り替え: 初めて開いたときは翻訳先も ja', (await savedSettings())?.targetLanguage === 'ja', JSON.stringify((await savedSettings())?.targetLanguage));
   check('ようこそ画面の切り替えの名前は両方の言語', (await text('.welcome-language')).includes('表示の言語 / Language'));
 
   check('CSP の違反なし', (await ev(`window.__csp.length`)) === 0, JSON.stringify(await ev(`window.__csp`)));

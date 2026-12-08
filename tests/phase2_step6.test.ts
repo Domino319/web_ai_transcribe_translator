@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import type { MeetingSession } from '../src/types/contracts';
 import { DUMMY_SCRIPT, DUMMY_SCRIPT_EN, demoScript } from '../src/mock/dummyScript';
 import { MockTranslationProvider } from '../src/mock/mockTranslation';
-import { createDefaultSettings, normalizeSettings } from '../src/settings/settingsStore';
+import { createDefaultSettings, normalizeSettings, withUiLanguage } from '../src/settings/settingsStore';
 import { resolveUiLanguage } from '../src/settings/uiLanguage';
 import { toExportJson, toMarkdown } from '../src/storage/exporters';
 import { fetchScribeToken, TokenError, tokenErrorMessage } from '../src/stt/tokenClient';
@@ -129,6 +129,15 @@ check(
   '設定: すでに使っている人の翻訳先は変えない（保存された値のまま。翻訳先がない古い設定は ja）',
   normalizeSettings({ ...saved, targetLanguage: 'de' }).targetLanguage === 'de' && normalizeSettings({ ui: {} }).targetLanguage === 'ja'
 );
+// Step 6-A の監査 W-1: 初めて開いたときにようこそ画面で選んだ表示の言語に、翻訳先も合わせる
+const firstEn = createDefaultSettings('en');
+const toJa = withUiLanguage(firstEn, 'ja', true, ['en-US']);
+check('W-1: 初めて開いた英語のブラウザで「日本語」を選ぶと、翻訳先も ja', toJa.ui.language === 'ja' && toJa.targetLanguage === 'ja', toJa.targetLanguage);
+const toEn = withUiLanguage(createDefaultSettings('ja'), 'en', true, ['ja-JP']);
+check('W-1: 初めて開いた日本語のブラウザで English を選ぶと、翻訳先も en', toEn.ui.language === 'en' && toEn.targetLanguage === 'en', toEn.targetLanguage);
+check('W-1: 初めて開いたときに auto を選ぶと、翻訳先はブラウザの言語', withUiLanguage(createDefaultSettings('ja'), 'auto', true, ['en-GB']).targetLanguage === 'en');
+const kept = withUiLanguage({ ...createDefaultSettings('en'), targetLanguage: 'de' }, 'ja', false, ['en-US']);
+check('W-1: 保存した設定がある人は、言語を変えても翻訳先は変えない', kept.ui.language === 'ja' && kept.targetLanguage === 'de', kept.targetLanguage);
 
 // ---------------------------------------------------------------- Worker（文を作らない）
 const workerSrc = read('src/worker/index.ts');

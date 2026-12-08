@@ -31,6 +31,7 @@ import {
   effectiveDisplayMode,
   FONT_SIZES,
   hasAnthropicKey,
+  hasSavedSettings,
   isTranslationEffective,
   loadLastOnMode,
   loadSettings,
@@ -38,6 +39,7 @@ import {
   onSettingsSavedInOtherTab,
   saveLastOnMode,
   saveSettings,
+  withUiLanguage,
 } from './settings/settingsStore';
 import { copySessionMarkdown, downloadAllSessionsJson, downloadSessionJson, downloadSessionMarkdown } from './storage/exporters';
 import { createEmptyUsage, IndexedDbSessionRepository } from './storage/indexedDbSessionRepository';
@@ -955,7 +957,8 @@ const welcome = initWelcome({
   getLanguage: () => settings.ui.language,
   onLanguageChange: (language) => {
     if (!canChangeUiLanguage()) return false;
-    const next: AppSettings = { ...settings, ui: { ...settings.ui, language } };
+    // 初めて開いた（保存された設定がない）ときは、翻訳先も選んだ表示の言語に合わせる（Step 6-A の監査 W-1）
+    const next = withUiLanguage(settings, language, !hasSavedSettings(), browserLanguages());
     if (!saveSettings(next)) {
       banners.show('settings', 'error', S.uiLanguage.saveFailed, { title: S.banners.settingsTitle });
       return false;
