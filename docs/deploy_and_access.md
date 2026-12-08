@@ -154,7 +154,7 @@ Step 4 の手順を作るときに入れる項目。ここに書いた設定は�
      ```
    - 途中で Ctrl+C で止めたときは、最後の行が実行されず一時ファイル（応答ヘッダーだけ。キーは入らない）が残るので、`rm -f "$H"` を実行して消す（Step 3 の監査の修正の監査の修正の監査の修正の監査 Nit-A）。
    - 429 が出るまでは 400（`MISSING_API_KEY`）が返る。429（`RATE_LIMITED`・`Retry-After: 60`）が **1 回でも**出れば、効いている。
-   - 「300 回で 429 なし」で、掛かった秒数が **60 秒以内**なら、設定漏れを疑う。8-4 で保存した wrangler の出力（`~/vertalingo-deploy-output.txt`）で、§7-2 の 1 の行を見直す。見当たらなければ `wrangler.jsonc` の `ratelimits` を確かめて直し、§8-10 の 2 の手順で出し直す（`npx wrangler deploy --dry-run` でもバインディングの一覧は出るが、これは設定ファイルの確認で、デプロイ済みの Worker の確認ではない。Step 4 の修正の監査 W-b）。60 秒を超えていたら判定できないので、回線のよいところでやり直す。
+   - 「300 回で 429 なし」で、掛かった秒数が **60 秒以内**なら、設定漏れを疑う。8-4 で wrangler の出力から写して保存したもの（例: `~/vertalingo-deploy-output.txt`）で、§7-2 の 1 の行を見直す。見当たらなければ `wrangler.jsonc` の `ratelimits` を確かめて直し、§8-10 の 2 の手順で出し直す（`npx wrangler deploy --dry-run` でもバインディングの一覧は出るが、これは設定ファイルの確認で、デプロイ済みの Worker の確認ではない。Step 4 の修正の監査 W-b）。60 秒を超えていたら判定できないので、回線のよいところでやり直す。
    - 「想定外の応答」が 302・401・403 なら、まだ Cloudflare Access が掛かっている（Access を外してから確かめる）。
    - 「想定外の応答 000」なら、応答を受け取れていない見込み（名前解決・接続・TLS の失敗など。タイムアウトでも出る。独自ドメインを作った直後で、証明書がまだできていない場合など）。原因を見るには `curl -sS -o /dev/null -X POST "$URL"` を 1 回実行する（エラーの内容が出る。上のスクリプトと同じ窓で実行する。別の窓では `$URL` が空になる。Step 4 の修正の監査 N-a）。カスタムドメインと DNS・証明書の設定が反映されているかを確かめてから、やり直す（同 Nit-B・Step 4 の監査 N-4）。
    - 300 回の根拠: 本番の制限は拠点ごとのおおよそのもので、docs/phase2_research.md §4 の実測では枠 5 回でも最初の約 31 回（約 6 倍）がすべて通った。枠 30 回なら 180 回前後まで 429 が出ないことがありうるため、余裕を見て 300 回にした。
@@ -217,16 +217,18 @@ Step 4 の手順を作るときに入れる項目。ここに書いた設定は�
 ### 8-4. デプロイする（Access は掛けたまま）
 
 ```sh
-npm run deploy 2>&1 | tee ~/vertalingo-deploy-output.txt      # master でだけ動く（§1）。出力をリポジトリの外に残す（下の 3 つ目）
+npm run deploy      # master でだけ動く（§1）
 ```
+
+- `| tee` やリダイレクト（`>`）を付けない。標準出力が端末でないと、wrangler は対話できないと判断し、独自ドメインの DNS のレコードの上書きなどの確認を出さずに「はい」で進む（wrangler 4.169.1 の cli.js で確かめた。Step 4 の修正の修正の監査 W-α）。出力は下の「確かめる」の 3 つ目の形で残す。
 
 確かめる:
 - wrangler の出力に `vertalingo.com (custom domain)` が出て、`workers.dev` の URL が出ない。
-  - 独自ドメインは、デプロイのときに Cloudflare が DNS のレコードと証明書を作る。同じ名前に CNAME のレコードがあると作れない。エラーになったら、ゾーン vertalingo.com の **DNS** で、その名前のレコードを消してからやり直す。
+  - 独自ドメインは、デプロイのときに Cloudflare が DNS のレコードと証明書を作る。同じ名前にほかのレコード（CNAME など）があると、wrangler が「You already have DNS records that conflict …」と上書きしてよいか尋ねる。**n（いいえ）** と答えて止め、ゾーン vertalingo.com の **DNS** でそのレコードが何かを確かめ、要らなければ消してからやり直す。
 - ログインしていないブラウザ（シークレットウィンドウ）で `https://vertalingo.com` を開くと、Cloudflare Access のログイン画面になる。Worker 単位の Access は、Worker の独自ドメイン・workers.dev・プレビューをまとめて守る（Cloudflare docs）。
   - ログインなしで開けた場合: 開けるのは公開予定の画面とトークンの中継だけで、自分の費用や情報には届かない（§1 と同じ理由）。そのまま 8-5〜8-7 を同じ日に済ませる。
 - wrangler の出力のバインディングの一覧に `env.TOKEN_LIMITER (30 requests/60s)` の行がある（§7-2 の 1。ここで見る）。
-  - wrangler の出力をファイルに保存しておく（8-7 で連打対策が効かないときに見直すため）。上のコマンドは Git Bash で、出力を画面に出しつつホームフォルダの `vertalingo-deploy-output.txt` に書く（リポジトリの外なので Git に入らない）。中身はバインディングの一覧・URL・版の ID などで、この Worker にはシークレットがないためキーは入らない（念のため開いて確かめる）。（Step 4 の修正の監査 W-b）
+  - デプロイが終わったら、画面に出たバインディングの一覧（`Your Worker has access to the following bindings:` から `env.TOKEN_LIMITER …` の行まで）と、`vertalingo.com (custom domain)` の行をコピーし、リポジトリの外のテキストファイル（例: ホームフォルダの `vertalingo-deploy-output.txt`。Git に入らない）に貼って保存する。8-7 で連打対策が効かないときに見直すため。中身はバインディングの一覧と URL で、この Worker にはシークレットがないためキーは入らない（念のため貼ったものを見て確かめる）。（Step 4 の修正の監査 W-b・修正の修正の監査 W-α）
 - workers.dev の URL でアプリが開かない（`workers_dev: false` で再デプロイすると無効になる。返る応答はドキュメントに書かれていないので、アプリが出ないことだけを確かめる）。
 
 出典: [Custom Domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)、[workers.dev](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/)、[Cloudflare Access（Workers）](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)
@@ -285,7 +287,10 @@ curl -sI "https://www.vertalingo.app/?a=1" | grep -i '^location'       # https:/
 ```
 
 - 何も出ないときは、grep を付けずに `curl -sSI https://vertalingo.app/terms.html` を 1 回実行する（上のコマンドは `-s` でエラーの文が消えるため。`-S` を足すとエラーの文が出る。Step 4 の監査 N-4・Step 4 の修正の監査 W-a）。
-  - curl のエラー（例: `curl: (35)`・`curl: (60)` など）が出たら、vertalingo.app の証明書がまだできていない見込み。時間をおいてやり直す。
+  - curl のエラーが出たら、番号で見分ける（意味は [curl の man page の EXIT CODES](https://curl.se/docs/manpage.html)。Step 4 の修正の修正の監査 Nit-2）:
+    - `curl: (35)`（SSL connect error）・`curl: (60)`（証明書を確かめられない）: vertalingo.app の証明書がまだできていない見込み。時間をおいてやり直す。
+    - `curl: (6)`（Could not resolve host）: DNS のレコードがない見込み。8-8 の 1 のレコードを見直す。
+    - `curl: (7)`（Failed to connect to host）・`curl: (28)`（Operation timeout）: 回線か、8-8 の 1 のプロキシ用のレコード（Proxied になっているか）を見直す。
   - 応答（`HTTP/…` の行）が出て `location` がなければ、Redirect Rules の設定（受ける URL・転送先・状態コード）とプロキシ用の DNS のレコードを見直す。
 
 - `www.vertalingo.com` は作らない（今は開けない。必要になったら同じ形で転送を足す）。
@@ -308,7 +313,7 @@ curl -sI "https://www.vertalingo.app/?a=1" | grep -i '^location'       # https:/
 上から順に検討する。
 
 1. **閉じる（いちばん早い）:** §2-A の手順で Access を掛け直す。新しい人は開けなくなり、すでに使っている人のデータ（そのブラウザの IndexedDB）はそのまま残る。リポジトリの公開と .app の転送は、そのままでよい。
-2. **Phase 2 の上で直す:** 直したものを phase2 → master に取り込み、`npm run deploy` する（§6-3 の C）。
+2. **Phase 2 の上で直す:** 直したものを phase2 → master に取り込み、`npm run deploy` する（§6-3 の C）。8-4 と同じく `| tee` などは付けない。出し直したら、その出力でも §7-2 の 1 の行（`env.TOKEN_LIMITER (30 requests/60s)`）を確かめ、8-4 の形で保存し直す（保存したものが古いままにならないように。§7-2 の 2 からここに来たときも同じ。Step 4 の修正の修正の監査 Nit-3）。
 3. **前の版に戻す:** ダッシュボードの **Workers & Pages → meeting-translator → Deployments** で戻したい版の **⋯ → Rollback**、または `npx wrangler rollback`。戻せるのは直近 100 版まで。バインディングの先のリソースは変わらない（Cloudflare docs）。
    - **戻す先は Phase 2 の版に限る。** Phase 1 の版に戻すと、Phase 2 を開いたブラウザで保存と履歴が全部失敗する（§6）。Phase 1 に戻す必要があるときは、先に §6-3 のどれにするかを決める。
    - 戻しても、独自ドメインや `workers_dev` の設定がどうなるかはドキュメントに書かれていない。戻したあと、8-4 と 8-7 の「確かめる」をやり直す。
