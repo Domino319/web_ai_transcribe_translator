@@ -221,14 +221,16 @@ npm run deploy      # master でだけ動く（§1）
 ```
 
 - `| tee` やリダイレクト（`>`）を付けない。標準出力が端末でないと、wrangler は対話できないと判断し、独自ドメインの DNS のレコードの上書きなどの確認を出さずに「はい」で進む（wrangler 4.169.1 の cli.js で確かめた。Step 4 の修正の修正の監査 W-α）。出力は下の「確かめる」の 3 つ目の形で残す。
+- 環境変数 `CI` などを入れずに実行する。入っていると、端末で実行しても確認を出さずに「はい」になる（cli.js の `confirm()` は `isNonInteractiveOrCI()`＝`!isInteractive() || isCI` が真なら fallbackValue の true を返す。18375・35918〜35922 行。Step 4 の修正の修正の修正の監査 Nit-c）。
 
 確かめる:
 - wrangler の出力に `vertalingo.com (custom domain)` が出て、`workers.dev` の URL が出ない。
-  - 独自ドメインは、デプロイのときに Cloudflare が DNS のレコードと証明書を作る。同じ名前にほかのレコード（CNAME など）があると、wrangler が「You already have DNS records that conflict …」と上書きしてよいか尋ねる。**n（いいえ）** と答えて止め、ゾーン vertalingo.com の **DNS** でそのレコードが何かを確かめ、要らなければ消してからやり直す。
+  - 独自ドメインは、デプロイのときに Cloudflare が DNS のレコードと証明書を作る。wrangler が上書きしてよいかを尋ねるのは 2 つ: 同じ名前にほかのレコード（CNAME など）がある「You already have DNS records that conflict …」と、ほかの Worker がそのドメインを使っている「Custom Domains already exist for these domains: … Update them to point to this script instead?」。どちらも **n（いいえ）** と答えて止め、何が衝突しているかを確かめる。レコードならゾーン vertalingo.com の **DNS** で、ほかの Worker なら **Workers & Pages** でそのドメインを使っている Worker を確かめ、要らなければ外してからやり直す（cli.js 60527〜60532 行。Step 4 の修正の修正の修正の監査 Nit-b）。
+  - n で止めても、Worker の新しいコードと workers.dev の停止はもう反映されている（wrangler はコードを上げてから、workers.dev の設定→独自ドメインの順に進み、n では独自ドメインだけが飛ばされる。cli.js 70845・60898・60956・60513〜60517 行）。vertalingo.com はまだつながっていないので、片付けたらすぐ `npm run deploy` をやり直す（Step 4 の修正の修正の修正の監査 Nit-a）。
 - ログインしていないブラウザ（シークレットウィンドウ）で `https://vertalingo.com` を開くと、Cloudflare Access のログイン画面になる。Worker 単位の Access は、Worker の独自ドメイン・workers.dev・プレビューをまとめて守る（Cloudflare docs）。
   - ログインなしで開けた場合: 開けるのは公開予定の画面とトークンの中継だけで、自分の費用や情報には届かない（§1 と同じ理由）。そのまま 8-5〜8-7 を同じ日に済ませる。
 - wrangler の出力のバインディングの一覧に `env.TOKEN_LIMITER (30 requests/60s)` の行がある（§7-2 の 1。ここで見る）。
-  - デプロイが終わったら、画面に出たバインディングの一覧（`Your Worker has access to the following bindings:` から `env.TOKEN_LIMITER …` の行まで）と、`vertalingo.com (custom domain)` の行をコピーし、リポジトリの外のテキストファイル（例: ホームフォルダの `vertalingo-deploy-output.txt`。Git に入らない）に貼って保存する。8-7 で連打対策が効かないときに見直すため。中身はバインディングの一覧と URL で、この Worker にはシークレットがないためキーは入らない（念のため貼ったものを見て確かめる）。（Step 4 の修正の監査 W-b・修正の修正の監査 W-α）
+  - デプロイが終わったら、画面に出たバインディングの一覧（`Your Worker has access to the following bindings:` から一覧の終わりまで。`env.TOKEN_LIMITER …` の次の `env.ASSETS` の行も含める。Step 4 の修正の修正の修正の監査 Nit-d）と、`vertalingo.com (custom domain)` の行をコピーし、リポジトリの外のテキストファイル（例: ホームフォルダの `vertalingo-deploy-output.txt`。Git に入らない）に貼って保存する。8-7 で連打対策が効かないときに見直すため。中身はバインディングの一覧と URL で、この Worker にはシークレットがないためキーは入らない（念のため貼ったものを見て確かめる）。（Step 4 の修正の監査 W-b・修正の修正の監査 W-α）
 - workers.dev の URL でアプリが開かない（`workers_dev: false` で再デプロイすると無効になる。返る応答はドキュメントに書かれていないので、アプリが出ないことだけを確かめる）。
 
 出典: [Custom Domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)、[workers.dev](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/)、[Cloudflare Access（Workers）](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)
