@@ -220,15 +220,15 @@ Step 4 の手順を作るときに入れる項目。ここに書いた設定は�
 npm run deploy      # master でだけ動く（§1）
 ```
 
-- `| tee` やリダイレクト（`>`）を付けない。標準出力が端末でないと、wrangler は対話できないと判断し、独自ドメインの DNS のレコードの上書きなどの確認を出さずに「はい」で進む（wrangler 4.169.1 の cli.js で確かめた。Step 4 の修正の修正の監査 W-α）。出力は下の「確かめる」の 3 つ目の形で残す。
+- `| tee` やリダイレクト（`>`）を付けない。標準出力が端末でないと、wrangler は対話できないと判断し、独自ドメインの DNS のレコードの上書きなどの確認を出さずに「はい」で進む（wrangler 4.169.1 の cli.js 60518〜60520 行。Step 4 の修正の修正の監査 W-α、修正の修正の修正の修正の修正の監査 Nit-β）。出力は下の「確かめる」の 3 つ目の形で残す。
 - 環境変数 `CI` などを入れずに実行する。入っていると、端末で実行しても確認を出さずに「はい」になる（cli.js の `confirm()` は `isNonInteractiveOrCI()`＝`!isInteractive() || isCI` が真なら fallbackValue の true を返す。wrangler 4.169.1 の cli.js 18375・35919〜35923 行。Step 4 の修正の修正の修正の監査 Nit-c、修正の修正の修正の修正の監査 Nit-2）。
 
 確かめる:
 - wrangler の出力に `vertalingo.com (custom domain)` が出て、`workers.dev` の URL が出ない。
-  - 独自ドメインは、デプロイのときに Cloudflare が DNS のレコードと証明書を作る。wrangler は次の 2 つのときに、上書きしてよいかを尋ねる（wrangler 4.169.1 の cli.js 60522〜60538 行。Step 4 の修正の修正の修正の監査 Nit-b、修正の修正の修正の修正の監査 Nit-1・Nit-4）。
-    - 同じ名前にほかのレコード（CNAME など）がある: 「You already have DNS records that conflict …」
+  - 独自ドメインは、デプロイのときに Cloudflare が DNS のレコードと証明書を作る。wrangler は次の 2 つのときに、この順で、上書きしてよいかを尋ねる（wrangler 4.169.1 の cli.js 60522〜60538 行。Step 4 の修正の修正の修正の監査 Nit-b、修正の修正の修正の修正の監査 Nit-1・Nit-4、修正の修正の修正の修正の修正の監査 Nit-α）。
     - ほかの Worker がそのドメインを使っている: 「Custom Domains already exist for these domains: …」
-  - どちらも **n（いいえ）** と答えて止める。レコードならゾーン vertalingo.com の **DNS** で、ほかの Worker なら **Workers & Pages** で、何が衝突しているかを確かめる。要らなければ外してからやり直す。
+    - 同じ名前にほかのレコード（CNAME など）がある: 「You already have DNS records that conflict …」
+  - どちらも **n（いいえ）** と答えて止める。ほかの Worker なら **Workers & Pages** で、レコードならゾーン vertalingo.com の **DNS** で、何が衝突しているかを確かめる。要らなければ外してからやり直す。
   - n で止めても、Worker の新しいコードと workers.dev の停止はもう反映されている。wrangler はコードを上げてから、workers.dev の設定→独自ドメインの順に進み、n では独自ドメインだけが飛ばされる（wrangler 4.169.1 の cli.js 70784・60898・60956 行、飛ばすのは 60528・60536 行から 60511〜60517 行。Step 4 の修正の修正の修正の監査 Nit-a、修正の修正の修正の修正の監査 Nit-2）。vertalingo.com はまだつながっていないので、片付けたらすぐ `npm run deploy` をやり直す。
 - ログインしていないブラウザ（シークレットウィンドウ）で `https://vertalingo.com` を開くと、Cloudflare Access のログイン画面になる。Worker 単位の Access は、Worker の独自ドメイン・workers.dev・プレビューをまとめて守る（Cloudflare docs）。
   - ログインなしで開けた場合: 開けるのは公開予定の画面とトークンの中継だけで、自分の費用や情報には届かない（§1 と同じ理由）。そのまま 8-5〜8-7 を同じ日に済ませる。
