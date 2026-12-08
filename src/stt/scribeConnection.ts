@@ -20,6 +20,7 @@ import type { ConnectionStatus, PartialUtterance, UtteranceSegment } from '../ty
 import { diag } from './diag';
 import { ElevenLabsScribeAdapter, SCRIBE_SAMPLE_RATE, ScribeSessionError } from './elevenLabsScribeAdapter';
 import { fetchScribeToken, TokenError } from './tokenClient';
+import { S } from '../ui/strings';
 
 const BUFFER_MAX_SECONDS = 30;
 const BACKOFF_MIN_MS = 1000;
@@ -163,11 +164,7 @@ export class ScribeConnection {
     diag('buffer_discarded', { samples: discardedSamples, reason });
     // 0.1 秒未満でも「0.0 秒」と出さないよう切り上げる
     const seconds = (Math.ceil((discardedSamples / SCRIBE_SAMPLE_RATE) * 10) / 10).toFixed(1);
-    const when =
-      reason === 'stop'
-        ? '記録の停止時に文字起こしサーバーへ接続できていなかったため'
-        : '文字起こしサーバーへの再接続を諦めたため';
-    this.opts.callbacks.onDiscarded(`${when}、最後の音声 ${seconds} 秒分を文字起こしできませんでした。`);
+    this.opts.callbacks.onDiscarded(S.stt.discarded(reason, seconds));
   }
 
   private enqueue(pcm: Int16Array): void {
@@ -184,9 +181,7 @@ export class ScribeConnection {
     this.droppedSamples += droppedNow;
     // 新しく破棄が起きたときだけ警告する（再接続で警告を消した後に、過去の累計でまた出さない。N-1）
     if (droppedNow > 0) {
-      this.opts.callbacks.onNotice(
-        `文字起こしサーバーに接続できない間の音声が ${BUFFER_MAX_SECONDS} 秒を超えたため、古い音声 ${(this.droppedSamples / SCRIBE_SAMPLE_RATE).toFixed(1)} 秒分を破棄しました。`
-      );
+      this.opts.callbacks.onNotice(S.stt.bufferDropped(BUFFER_MAX_SECONDS, (this.droppedSamples / SCRIBE_SAMPLE_RATE).toFixed(1)));
     }
   }
 
@@ -301,7 +296,7 @@ export class ScribeConnection {
   /** session_started の後の無音による切断でだけ呼ぶ（W-2） */
   private enterStandby(reason: string): void {
     this.state = 'standby';
-    this.opts.callbacks.onStatus('idle', `${reason}。発話を検知すると再接続します。`);
+    this.opts.callbacks.onStatus('idle', S.stt.standby(reason));
     // 待機に入る前にためていた音声があれば、すぐ接続し直す（停止処理の中では connect() が何もしない）
     if (this.buffer.length > 0) void this.connect();
   }
@@ -316,7 +311,7 @@ export class ScribeConnection {
     }
     this.failures++;
     if (fatal || this.failures >= MAX_CONSECUTIVE_FAILURES) {
-      const msg = fatal ? message : `${message}（再接続に ${this.failures} 回続けて失敗しました）`;
+      const msg = fatal ? message : S.stt.giveUp(message, this.failures);
       this.state = 'stopped';
       // この後の stop() は何もしないため、ここで送れなかった音声を知らせる
       // （最初の接続での失敗は、開始できなかったことを呼び出し側が知らせる）
@@ -328,7 +323,7 @@ export class ScribeConnection {
     }
     const delay = Math.min(BACKOFF_MIN_MS * 2 ** (this.failures - 1), BACKOFF_MAX_MS);
     this.state = 'waiting_retry';
-    this.opts.callbacks.onStatus('reconnecting', `${message}。${Math.round(delay / 1000)} 秒後に再接続します。`);
+    this.opts.callbacks.onStatus('reconnecting', S.stt.retryIn(message, Math.round(delay / 1000)));
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
       this.state = 'idle';

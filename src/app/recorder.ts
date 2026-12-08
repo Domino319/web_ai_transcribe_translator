@@ -9,6 +9,7 @@ import { AudioPipeline, PCM_SAMPLE_RATE } from '../audio/audioPipeline';
 import { captureMeetingAudio, captureMic, stopStream, type MeetingAudioCapture } from '../audio/displayCapture';
 import { diag } from '../stt/diag';
 import { ScribeConnection } from '../stt/scribeConnection';
+import { S } from '../ui/strings';
 
 /** 送信音声の秒数をまとめて通知する間隔 */
 const USAGE_REPORT_INTERVAL_MS = 1000;
@@ -34,9 +35,9 @@ export interface RecorderCallbacks {
 }
 
 function micErrorMessage(e: unknown): string {
-  if (e instanceof DOMException && e.name === 'NotAllowedError') return 'マイクの使用が許可されませんでした';
-  if (e instanceof DOMException && e.name === 'NotFoundError') return 'マイクが見つかりませんでした';
-  return `マイクを取得できませんでした（${e instanceof Error ? e.name : 'unknown'}）`;
+  if (e instanceof DOMException && e.name === 'NotAllowedError') return S.recording.micNotAllowed;
+  if (e instanceof DOMException && e.name === 'NotFoundError') return S.recording.micNotFound;
+  return S.recording.micFailed(e instanceof Error ? e.name : 'unknown');
 }
 
 /**
@@ -77,10 +78,10 @@ export class Recorder {
   private stopping: Promise<void> | null = null;
   private micAcquiring = false;
   private readonly onMeetingEnded = (): void => {
-    void this.end('会議音声の共有が終了したため、記録を停止しました。');
+    void this.end(S.recording.meetingEnded);
   };
   private readonly onMicEnded = (): void => {
-    this.callbacks.onWarning('mic', 'マイクが切断されました。会議音声の記録は続けています。');
+    this.callbacks.onWarning('mic', S.recording.micEnded);
   };
 
   constructor(
@@ -100,7 +101,7 @@ export class Recorder {
   async start(): Promise<void> {
     for (const t of this.sources.meeting.stream.getAudioTracks()) t.addEventListener('ended', this.onMeetingEnded);
     this.watchMic(this.mic);
-    if (this.sources.micError) this.callbacks.onWarning('mic', `${this.sources.micError}。会議音声だけで記録します。`);
+    if (this.sources.micError) this.callbacks.onWarning('mic', S.recording.micFallback(this.sources.micError));
 
     const connection = new ScribeConnection({
       getApiKey: this.opts.getApiKey,
@@ -112,7 +113,7 @@ export class Recorder {
         onAudioSent: (samples) => {
           this.pendingSamples += samples;
         },
-        onFatal: (message) => void this.end(`文字起こしを続けられないため、記録を停止しました: ${message}`),
+        onFatal: (message) => void this.end(S.recording.sttFatal(message)),
         // どちらも記録の終了後も残す（次の記録開始で消す）。W-4・再監査 Nit-5
         onNotice: (message) => this.callbacks.onWarning('stt-buffer', message),
         onDiscarded: (message) => this.callbacks.onWarning('stt-discarded', message),
@@ -171,7 +172,7 @@ export class Recorder {
       this.pipeline?.setMic(mic);
       this.callbacks.onWarning('mic', null);
     } catch (e) {
-      this.callbacks.onWarning('mic', `${micErrorMessage(e)}。会議音声だけで記録します。`);
+      this.callbacks.onWarning('mic', S.recording.micFallback(micErrorMessage(e)));
     } finally {
       this.micAcquiring = false;
     }

@@ -1,6 +1,7 @@
 /** ヘッダーの音量メーター（会議音声／マイク）と発話検知ランプ */
 import type { AudioMonitorState } from '../types/contracts';
 import { byId } from './dom';
+import { S } from './strings';
 
 export class AudioMonitorView {
   private readonly tab = byId('meter-tab', HTMLSpanElement);
@@ -12,6 +13,6 @@ export class AudioMonitorView {
     this.mic.style.width = `${Math.round(state.micLevel * 100)}%`;
     this.tab.parentElement?.classList.toggle('no-track', recording && !state.hasTabAudioTrack);
     this.lamp.classList.toggle('on', state.isSpeechActive);
-    this.lamp.title = state.isSpeechActive ? '発話検知: 送信中' : '発話検知: 無音（送信していません）';
+    this.lamp.title = state.isSpeechActive ? S.header.vadActive : S.header.vadIdle;
   }
 }

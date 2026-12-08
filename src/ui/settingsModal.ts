@@ -1,6 +1,6 @@
 /**
  * 設定（UX 案の画面 5）。ページを移動せず、アプリの上に開く（CLAUDE.md §4-C-2）。
- * 項目: API キー・翻訳・用語集と会議の説明・音声・データ（表示の言語は Step 6 で足す）。
+ * 項目: API キー・翻訳・用語集と会議の説明・音声・表示（表示の言語。Phase 2 / Step 6）・データ。
  * ElevenLabs の名前を出すので、商標の帰属表示を置く（CLAUDE.md §4-B-4。Step 1 の監査 W-4）。
  * API キーのページへのリンクは紹介リンクではないことを書く（§4-B-2）。紹介リンクは置かない（キーの設定パネルの 1 か所だけ）。
  * @security 入力された API キーは localStorage への保存と、確かめるためのトークン発行（自分の Worker 経由）以外に使わない。
@@ -19,12 +19,13 @@ import {
 import { fetchScribeToken, TokenError } from '../stt/tokenClient';
 import { byId, externalLink, h } from './dom';
 import { looksLikeElevenLabsKey, revealButton, secretInput } from './keyPanel';
+import { languageSelect, selectedLanguage } from './languageSelect';
 import { legalLinks } from './legalLinks';
 import { ATTRIBUTION, LINKS, S } from './strings';
 
 const T = S.settings;
 
-/** 翻訳先の言語（表示は各言語での名前。コードは Anthropic への指示と同じもの） */
+/** 翻訳先の言語（表示は各言語での名前で、表示の言語によらず同じ。コードは Anthropic への指示と同じもの） */
 const TARGET_LANGUAGES: readonly (readonly [string, string])[] = [
   ['ja', '日本語 (ja)'],
   ['en', 'English (en)'],
@@ -40,7 +41,7 @@ const TARGET_LANGUAGES: readonly (readonly [string, string])[] = [
   ['id', 'Bahasa Indonesia (id)'],
 ];
 
-export type SettingsSection = 'keys' | 'translation' | 'terms' | 'audio' | 'data';
+export type SettingsSection = 'keys' | 'translation' | 'terms' | 'audio' | 'display' | 'data';
 
 export interface SettingsModal {
   open(opts?: { section?: SettingsSection; focus?: 'anthropic' }): void;
@@ -60,6 +61,8 @@ export function initSettingsModal(opts: {
   countSessions: () => Promise<number | null>;
   /** すべて消せるか（記録中・デモの再生中・閲覧専用のタブでは消さない） */
   canDeleteAll: () => boolean;
+  /** 表示の言語を変えられるか（記録中は変えない: 読み込み直すと記録が止まるため。Phase 2 / Step 6） */
+  canChangeLanguage: () => boolean;
   onExportAll: () => Promise<void>;
   onDeleteAll: () => Promise<void>;
 }): SettingsModal {
@@ -101,6 +104,8 @@ export function initSettingsModal(opts: {
   const threshold = num('set-threshold', AUDIO_LIMITS.thresholdDb, 1);
   const preRoll = num('set-preroll', AUDIO_LIMITS.preRollMs, 50);
   const hangover = num('set-hangover', AUDIO_LIMITS.hangoverMs, 50);
+  const uiLanguage = languageSelect('set-ui-language');
+  const uiLanguageDisabled = h('p', { class: 'hint', attrs: { id: 'set-ui-language-disabled' } });
   const dataLead = h('p', { class: 'note', attrs: { id: 'set-data-lead' } });
   const exportAll = smallBtn(T.data.exportAll, 'set-export-all');
   const deleteAll = smallBtn(T.data.deleteAll, 'set-delete-all', 'btn-danger');
@@ -168,9 +173,16 @@ export function initSettingsModal(opts: {
         field(T.audio.hangover, hangover)
       )
     ),
+    display: section(
+      'display',
+      T.display.title,
+      field(S.uiLanguage.label, uiLanguage),
+      h('p', { class: 'hint', text: S.uiLanguage.note }),
+      uiLanguageDisabled
+    ),
     data: section('data', T.data.title, dataLead, h('div', { class: 'set-data-actions' }, exportAll, deleteAll), dataStatus),
   };
-  const order: SettingsSection[] = ['keys', 'translation', 'terms', 'audio', 'data'];
+  const order: SettingsSection[] = ['keys', 'translation', 'terms', 'audio', 'display', 'data'];
   const content = h('div', { class: 'set-content' }, ...order.map((k) => sections[k]));
   const nav = h(
     'nav',
@@ -326,6 +338,8 @@ export function initSettingsModal(opts: {
         preRollMs: clamp(Number(preRoll.value || current.audio.preRollMs), AUDIO_LIMITS.preRollMs),
         hangoverMs: clamp(Number(hangover.value || current.audio.hangoverMs), AUDIO_LIMITS.hangoverMs),
       },
+      // 変えられないとき（記録中）は今の値のまま。変わったら呼び出し側が読み込み直す
+      ui: { ...current.ui, language: uiLanguage.disabled ? current.ui.language : selectedLanguage(uiLanguage) },
     };
     if (!opts.onSave(next, chosen)) {
       saveStatus.textContent = T.saveFailed;
@@ -364,6 +378,10 @@ export function initSettingsModal(opts: {
       threshold.value = String(s.audio.thresholdDb);
       preRoll.value = String(s.audio.preRollMs);
       hangover.value = String(s.audio.hangoverMs);
+      uiLanguage.value = s.ui.language;
+      uiLanguage.disabled = !opts.canChangeLanguage();
+      uiLanguage.title = uiLanguage.disabled ? S.uiLanguage.recordingDisabled : '';
+      uiLanguageDisabled.textContent = uiLanguage.disabled ? S.uiLanguage.recordingDisabled : '';
       saveStatus.textContent = '';
       setDataStatus('');
       updateCounter();

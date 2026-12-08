@@ -9,6 +9,7 @@ import type {
   SpeakerTurnBlock,
   UtteranceSegment,
 } from '../types/contracts';
+import { S } from '../ui/strings';
 
 /** 翻訳結果パッチ（contracts.ts の SessionRepository.updateSegmentTranslation から導出） */
 export type SegmentTranslationPatch = Parameters<SessionRepository['updateSegmentTranslation']>[2];
@@ -72,7 +73,7 @@ export function settleInterruptedTranslations(blocks: SpeakerTurnBlock[]): void 
   for (const segment of blocks.flatMap((b) => b.segments)) {
     if (segment.translationStatus === 'draft_pending') {
       segment.translationStatus = 'error';
-      segment.translationError = '翻訳が完了する前にページが閉じられました';
+      segment.translationError = S.translationEngine.interrupted;
     } else if (segment.translationStatus === 'refining') {
       segment.translationStatus = 'draft_ready';
     }

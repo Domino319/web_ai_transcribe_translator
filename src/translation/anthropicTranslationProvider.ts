@@ -12,6 +12,7 @@
  */
 import type { TranslationProviderAdapter, TranslationResult } from '../types/contracts';
 import { AnthropicError, createMessage, HAIKU_MODEL, OPUS_MODEL, type SystemBlock } from './anthropicClient';
+import { S } from '../ui/strings';
 
 type DraftParams = Parameters<TranslationProviderAdapter['translateDraft']>[0];
 type RefineParams = Parameters<TranslationProviderAdapter['refineSegments']>[0];
@@ -133,7 +134,7 @@ export class AnthropicTranslationProvider implements TranslationProviderAdapter 
     const translatedText = res.text.trim();
     // 空の応答も課金されるため、使用量を付けて投げる（W-3）
     if (!translatedText) {
-      throw new AnthropicError('unusable', 'Haiku の応答に訳文がありませんでした', null, null, { model: res.model, usage: res.usage });
+      throw new AnthropicError('unusable', S.anthropic.noDraft, null, null, { model: res.model, usage: res.usage });
     }
     return {
       translatedText,

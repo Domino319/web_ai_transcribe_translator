@@ -143,7 +143,8 @@ try {
   const KEY_ID = 'b'.repeat(64);
   const idRes = await fetch(new URL('/api/elevenlabs/token', APP), { method: 'POST', headers: { 'X-ElevenLabs-Api-Key': KEY_ID } });
   const idBody = await idRes.text();
-  check('Worker: キーの ID を送ると、キーの ID だと分かるエラー（本物の ElevenLabs の応答で）', idRes.status === 401 && idBody.includes('キーの ID') && !idBody.includes(KEY_ID), `${idRes.status} ${idBody}`);
+  // Phase 2 / Step 6: Worker は文を作らず種類（detail）だけを返す。文は画面の側が辞書から選ぶ
+  check('Worker: キーの ID を送ると、キーの ID だと分かるエラー（本物の ElevenLabs の応答で）', idRes.status === 401 && idBody.includes('"detail":"KEY_ID_USED_AS_KEY"') && !idBody.includes(KEY_ID), `${idRes.status} ${idBody}`);
   check('キーの確認は自分の Worker 経由（ElevenLabs に直接送らない）', requests.some((u) => u.endsWith('/api/elevenlabs/token')) && !requests.some((u) => u.startsWith('https://api.elevenlabs.io')));
 
   await ev(`document.getElementById('key-save').click(); true`);

@@ -452,6 +452,9 @@ a { color: var(--accent); }
   .welcome-facts dt { margin-top: 0; }
 }
 .attribution { margin: 8px 0 0; color: var(--muted); font-size: 10px; line-height: 1.5; }
+/* ようこそ画面の下の表示の言語の切り替え（Phase 2 / Step 6） */
+.welcome-language { margin: 12px 0 0; font-size: 13px; color: var(--muted); }
+.welcome-language .select { width: auto; }
 .legal-links { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 10px 0 0; font-size: 12px; }
 
 .demo-bar {
@@ -631,7 +634,7 @@ button.session-title:disabled { cursor: default; opacity: 1; }
 @media (min-width: 768px) {
   .set-layout { grid-template-columns: 10em 1fr; }
   .set-nav { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding-top: 12px; }
-  .set-nav-link { text-decoration: none; color: var(--text); }
+  .set-nav-link { text-decoration: none; color: var(--text); text-align: left; }
   .set-nav-link:hover { color: var(--accent); }
   .set-grid { grid-template-columns: 1fr 1fr; }
 }
@@ -701,7 +704,8 @@ button.session-title:disabled { cursor: default; opacity: 1; }
 /* 狭い画面（< 768px）: ヘッダーを詰める（UX 案の画面 11） */
 @media (max-width: 767.98px) {
   .app-header { gap: 6px 8px; padding: 6px 8px; }
-  .hdr-right { margin-left: 0; }
+  /* 英語の画面ではボタンの文が長いので、狭い画面では右のまとまりも折り返す（Phase 2 / Step 6） */
+  .hdr-right { margin-left: 0; flex-wrap: wrap; }
   .ready { padding: 20px 12px; }
   .session-title-input { min-width: 0; width: 100%; }
 }

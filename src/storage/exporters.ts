@@ -1,6 +1,7 @@
 /** ローカルエクスポート（JSON / Markdown）。ファイルはブラウザ内で生成し、外部送信しない。 */
 import type { AllSessionsExportJson, MeetingSession, SessionExportJson, UtteranceSegment } from '../types/contracts';
 import { formatClock, formatDateTime, formatFileStamp, languageBadge, speakerLabel } from '../utils/format';
+import { S, type Strings } from '../ui/strings';
 
 export function toExportJson(session: MeetingSession): SessionExportJson {
   return {
@@ -33,18 +34,19 @@ function oneLine(text: string): string {
 /**
  * `[HH:MM:SS] Speaker 1 (EN): 原文 / 確定訳` 形式（docs/meeting_translator_plan.md §3.6）。
  * セッション内に訳文が 1 件もなければ原文のみの形式にする。
+ * 見出し・項目名は書き出すときの表示の言語（T。既定は今の画面の辞書。Phase 2 / Step 6）。JSON の形は変えない。
  */
-export function toMarkdown(session: MeetingSession): string {
+export function toMarkdown(session: MeetingSession, T: Strings['exportMd'] = S.exportMd): string {
   const segments = session.blocks.flatMap((b) => b.segments);
   const hasAnyTranslation = segments.some((s) => bestTranslation(s) !== undefined);
   const lines: string[] = [
     `# ${session.title}`,
     '',
-    `- 開始: ${formatDateTime(session.createdAtMs)}`,
-    `- 最終更新: ${formatDateTime(session.updatedAtMs)}`,
-    `- 発言数: ${segments.length}`,
+    `- ${T.started}: ${formatDateTime(session.createdAtMs)}`,
+    `- ${T.updated}: ${formatDateTime(session.updatedAtMs)}`,
+    `- ${T.segments}: ${segments.length}`,
   ];
-  if (hasAnyTranslation) lines.push(`- 翻訳先言語: ${session.targetLanguage}`);
+  if (hasAnyTranslation) lines.push(`- ${T.target}: ${session.targetLanguage}`);
   lines.push('');
 
   for (const block of session.blocks) {

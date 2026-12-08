@@ -1,8 +1,14 @@
 /**
- * Phase 2 で足す UI の文言（CLAUDE.md §6: Step 6 の英語対応で移しやすいよう 1 か所にまとめる）。
+ * 画面の文言の辞書（日本語・英語。Phase 2 / Step 6 で 2 つにした。docs/phase2_step6_plan.md §3-1）。
+ * - 日本語の辞書（JA）から型（Strings）を作り、英語の辞書（EN）をその型で宣言する。英語に抜け・型の違いがあれば typecheck で止まる。
+ * - 起動時に表示の言語を 1 回決め（UI_LANG）、その言語の辞書を S として返す。切り替えはページの読み込み直しなので、実行中に S は変わらない。
+ * - LINKS・ELEVENLABS_REFERRAL_URL・ATTRIBUTION（英文のまま）は言語で変えない。
  * 料金・無料枠の記載には時点を添え、公式ページへリンクする（CLAUDE.md §4-B-5・6）。
  * 根拠: docs/affiliate_terms_notes.md「ElevenLabs の料金」、docs/phase2_research.md §2・§3。
  */
+import type { UiLanguage } from '../types/contracts';
+import { loadSettings } from '../settings/settingsStore';
+import { browserLanguages, resolveUiLanguage } from '../settings/uiLanguage';
 
 /** 文中のリンク。紹介リンク（affiliate）は使わない（紹介リンクは keyPanel の 1 か所だけ） */
 export interface RichLink {
@@ -37,6 +43,13 @@ export const ELEVENLABS_REFERRAL_URL = 'https://try.elevenlabs.io/vertalingo-app
 export const ATTRIBUTION =
   'ElevenLabs and the ElevenLabs logo are registered trademarks or trademarks of ElevenLabs, Inc. Used with permission. Vertalingo is not sponsored by, endorsed by, or affiliated with ElevenLabs except as an independent participant in the ElevenLabs Creator Affiliate Program.';
 
+/** 言語の名前（各言語での名前。表示の言語の選択肢に使う。どちらの画面でも同じ文字にする） */
+export const LANGUAGE_ENDONYMS: Readonly<Record<UiLanguage, string>> = { ja: '日本語', en: 'English' };
+
+// ============================================================================
+// 日本語の辞書（型の元）
+// ============================================================================
+
 /** 料金・無料枠を確かめた時点 */
 const AS_OF = '2026 年 12 月時点';
 
@@ -46,16 +59,30 @@ const FREE_PLAN_CONDITION: RichText = [
   ' で確かめてください。',
 ];
 
-export const S = {
+/** 一時停止の時間など（60000 → 「1 分」、30000 → 「30 秒」） */
+const jaDuration = (ms: number): string => (ms >= 60_000 && ms % 60_000 === 0 ? `${ms / 60_000} 分` : `${Math.ceil(ms / 1000)} 秒`);
+
+const JA = {
   appName: 'Vertalingo',
 
-  /** 利用規約・プライバシーポリシーへのリンク（別の URL。記録を止めないよう新しいタブで開く。Phase 2 / Step 3） */
+  /** 利用規約・プライバシーポリシーへのリンク（別の URL。記録を止めないよう新しいタブで開く。Phase 2 / Step 3。英語版は 6-B） */
   legal: {
     label: '規約とポリシー',
     terms: '利用規約',
     termsHref: '/terms',
     privacy: 'プライバシーポリシー',
     privacyHref: '/privacy',
+  },
+
+  /** 表示の言語の切り替え（Phase 2 / Step 6。設定画面とようこそ画面の下） */
+  uiLanguage: {
+    label: '表示の言語',
+    /** ようこそ画面の下の切り替え（日本語が読めない人にも分かるよう、英語を並べる） */
+    welcomeLabel: '表示の言語 / Language',
+    auto: 'ブラウザに合わせる',
+    note: '変えると、設定を保存してページを読み込み直します。',
+    recordingDisabled: '記録中は変えられません（読み込み直すと記録が止まるため）',
+    saveFailed: '表示の言語を保存できませんでした。',
   },
 
   welcome: {
@@ -164,11 +191,26 @@ export const S = {
     saveFailed: 'キーを localStorage に保存できませんでした。',
   },
 
-  /** トークン発行の Worker が返すエラー（src/worker/index.ts。キーの値は決して入れない: CLAUDE.md §3-1） */
-  worker: {
+  /**
+   * トークン発行のエラー（画面の側の文。Phase 2 / Step 6 で Worker から移した: Step 1 の再監査 N-a）。
+   * Worker は種類（code・detail・upstreamStatus）だけを返し、src/stt/tokenClient.ts がここから文を選ぶ。キーの値は決して入れない（CLAUDE.md §3-1）
+   */
+  token: {
+    /** 画面の側でキーが空だった（Worker に送らない） */
+    noKey: 'ElevenLabs API キーが設定されていません。',
+    /** Worker に届かなかった（通信のエラー） */
+    unreachable: 'トークン発行 API に接続できませんでした。',
+    /** Worker の応答が読めない・種類が分からない */
+    failed: (status: number): string => `トークン発行に失敗しました（HTTP ${status}）。`,
+    missingKey: 'ElevenLabs API キーが指定されていません。',
     /** キーの一覧に出る ID を貼り付けた（ElevenLabs の api_key_id_used_as_api_key。docs/phase2_research.md §3） */
     keyIdUsedAsKey:
       'ElevenLabs が値を拒否しました: これは API キーではなく、キーの ID です。キーを作ったときに一度だけ表示される「sk_」で始まる値を設定してください。',
+    authFailed: (status: number | null): string => `ElevenLabs が API キーを拒否しました${status === null ? '' : `（HTTP ${status}）`}。`,
+    upstreamUnreachable: 'ElevenLabs に接続できませんでした。',
+    upstreamFailed: (status: number | null): string => `ElevenLabs のトークン発行に失敗しました${status === null ? '' : `（HTTP ${status}）`}。`,
+    upstreamUnreadable: 'ElevenLabs の応答を読み取れませんでした。',
+    upstreamNoToken: 'ElevenLabs の応答にトークンがありませんでした。',
     /** 同じ接続元からのトークン発行が多すぎる（連打対策。Phase 2 / Step 3） */
     rateLimited: '接続の要求が短い時間に多すぎます。少し待ってから、もう一度試してください。',
   },
@@ -194,8 +236,37 @@ export const S = {
     settings: '設定',
     /** 記録中に出る音量の表示のまとまり（読み上げ用の名前） */
     audioGroup: '音量',
+    metersTitle: '音量（会議音声／マイク）',
+    meterMeeting: '会議',
+    meterMic: 'マイク',
+    vadLampTitle: '発話検知（送信中に点灯）',
+    vadActive: '発話検知: 送信中',
+    vadIdle: '発話検知: 無音（送信していません）',
     mic: (on: boolean): string => `マイク: ${on ? 'ON' : 'OFF'}`,
     micTitle: '自分のマイク音声を記録に含める',
+    translation: (on: boolean): string => `翻訳: ${on ? 'ON' : 'OFF'}`,
+    translationDemo: '翻訳: ON（デモ）',
+    translationDemoTitle: 'デモではダミーの翻訳を表示しています',
+    translationModeTitle: { haiku_opus: '翻訳モード: Haiku → Opus 2 段階', haiku_only: '翻訳モード: Haiku 単段', off: '翻訳モード: OFF' },
+    translationNoKeyTitle: 'Anthropic API キー未設定（クリックで設定を開く）',
+    displayModeGroup: '表示モード',
+    displayModes: { dual: '原文+翻訳', translation_only: '翻訳のみ', original_only: '原文のみ' },
+    follow: '⏸ 追従停止',
+    resume: '▶ 追従再開',
+    followTitle: '自動スクロール追従の停止／再開',
+  },
+
+  /** 接続の状態（ヘッダーの左） */
+  status: {
+    title: '接続ステータス',
+    idle: '○ 待機中',
+    connecting: '◌ 接続中…',
+    connected: '● 文字起こし中',
+    reconnecting: '◌ 再接続中…',
+    error: '× エラー',
+    demoPlaying: '● 再生中（デモ）',
+    /** 記録中の idle は、無音が続いて切断され、次の発話を待っている状態 */
+    standby: '○ 無音待機中',
   },
 
   /** 記録 */
@@ -210,6 +281,97 @@ export const S = {
       '共有に音声が含まれていませんでした。ブラウザ版の会議は「タブ」を選んで「タブの音声も共有する」を、デスクトップアプリの会議は「画面全体」を選んで「システムの音声も共有する」をオンにしてください（「ウィンドウ」を選ぶと音声を共有できない場合があります）。Chrome / Edge 以外のブラウザでは、会議の音声を取れないことがあります。',
     sttStartFailed: (message: string): string => `文字起こしを開始できませんでした: ${message}`,
     startFailed: (message: string): string => `記録を開始できませんでした: ${message}`,
+    /** 音声を捨てた警告に、どの記録についてかを付ける（記録の終了後も残るため。再々監査 N-e） */
+    warningFor: (title: string, message: string): string => `「${title}」: ${message}`,
+    meetingEnded: '会議音声の共有が終了したため、記録を停止しました。',
+    sttFatal: (message: string): string => `文字起こしを続けられないため、記録を停止しました: ${message}`,
+    micNotAllowed: 'マイクの使用が許可されませんでした',
+    micNotFound: 'マイクが見つかりませんでした',
+    micFailed: (errorName: string): string => `マイクを取得できませんでした（${errorName}）`,
+    micEnded: 'マイクが切断されました。会議音声の記録は続けています。',
+    /** マイクが使えないので会議の音声だけで続ける（reason は上の mic* の文） */
+    micFallback: (reason: string): string => `${reason}。会議音声だけで記録します。`,
+  },
+
+  /** 会議の音声の取得（src/audio/displayCapture.ts の CaptureError の文） */
+  captureErrors: {
+    unsupported: 'このブラウザは画面共有（getDisplayMedia）に対応していません。Chrome または Edge を使ってください。',
+    cancelled: '共有がキャンセルされました。',
+    failed: (errorName: string): string => `画面共有を開始できませんでした（${errorName}）。`,
+    noAudio: '共有に音声が含まれていません。',
+  },
+
+  /** 文字起こし（ElevenLabs Scribe）の接続の文（src/stt/。再接続の方針は層の中のまま、文だけをここから選ぶ） */
+  stt: {
+    /** サーバーからのエラーの種類ごとの文（docs/api_spec_verified.md §2.4。種類は elevenLabsScribeAdapter の表と同じ） */
+    events: {
+      auth_error: '認証に失敗しました（API キー・トークンを確認してください）',
+      quota_exceeded: 'ElevenLabs の利用枠を超えました',
+      unaccepted_terms: 'ElevenLabs で Scribe の利用規約に同意してください',
+      invalid_request: '接続パラメータが拒否されました',
+      input_error: '音声データの形式が拒否されました',
+      chunk_size_exceeded: '音声チャンクが大きすぎます',
+      commit_throttled: 'コミットが多すぎます',
+      rate_limited: 'レート制限されました',
+      queue_overflow: 'サーバーが混雑しています',
+      resource_exhausted: 'サーバーのリソースが不足しています',
+      session_time_limit_exceeded: 'セッションの最大時間に達しました',
+      insufficient_audio_activity: '音声のない状態が続いたため切断されました',
+      transcriber_error: '文字起こしサーバーでエラーが発生しました',
+      error: 'エラーが発生しました',
+    },
+    aborted: '接続を中止しました',
+    wsCreateFailed: 'WebSocket を作成できませんでした',
+    idleClose: '無音が続いたため切断されました',
+    closed: (code: number): string => `接続が切断されました（code ${code}）`,
+    /** 送れなかった音声を捨てた（stop: 停止時に接続できていなかった / give_up: 再接続を諦めた） */
+    discarded: (reason: 'stop' | 'give_up', seconds: string): string =>
+      `${reason === 'stop' ? '記録の停止時に文字起こしサーバーへ接続できていなかったため' : '文字起こしサーバーへの再接続を諦めたため'}、最後の音声 ${seconds} 秒分を文字起こしできませんでした。`,
+    bufferDropped: (maxSeconds: number, seconds: string): string =>
+      `文字起こしサーバーに接続できない間の音声が ${maxSeconds} 秒を超えたため、古い音声 ${seconds} 秒分を破棄しました。`,
+    standby: (reason: string): string => `${reason}。発話を検知すると再接続します。`,
+    giveUp: (message: string, failures: number): string => `${message}（再接続に ${failures} 回続けて失敗しました）`,
+    retryIn: (message: string, seconds: number): string => `${message}。${seconds} 秒後に再接続します。`,
+  },
+
+  /** 翻訳（Anthropic）のエラーの文（src/translation/。止める・再試行するの判断は層の中のまま、文だけをここから選ぶ） */
+  anthropic: {
+    /** 区切り（サーバーの文を後ろに付ける） */
+    detail: (serverMessage: string): string => `: ${serverMessage}`,
+    corsOrg: 'この Anthropic の組織はブラウザからの利用が許可されていません（ゼロデータ保持の組織など）。キーは有効でも翻訳できません',
+    http400: (detail: string): string => `リクエストが拒否されました${detail}。支出上限に達した可能性があります。Anthropic のコンソールで確認できます`,
+    http401: (detail: string): string => `Anthropic API キーが無効です${detail}。API キーを確認してください`,
+    http402: (detail: string): string => `Anthropic の支払い情報に問題があります（残高不足など）${detail}。Anthropic のコンソールで残高を確認してください`,
+    http403: (detail: string): string => `Anthropic API の権限がありません${detail}。API キーを確認してください`,
+    http404: (detail: string): string => `Anthropic API の対象が見つかりません${detail}`,
+    http413: (detail: string): string => `翻訳リクエストが大きすぎます${detail}`,
+    http429: (detail: string): string => `Anthropic API のレート制限です${detail}`,
+    http529: (detail: string): string => `Anthropic API が過負荷です${detail}`,
+    httpOther: (status: number, errorType: string | null, detail: string): string =>
+      `Anthropic API エラー（HTTP ${status}${errorType ? ` ${errorType}` : ''}）${detail}`,
+    timeout: (seconds: number): string => `Anthropic API の応答が ${seconds} 秒以内にありませんでした`,
+    network: 'Anthropic API に接続できませんでした（ネットワークエラー）',
+    unreadable: 'Anthropic API の応答を読めませんでした',
+    refusal: 'Claude が翻訳を拒否しました（refusal）',
+    maxTokens: '訳文が出力の上限（max_tokens）で途切れました',
+    noDraft: 'Haiku の応答に訳文がありませんでした',
+  },
+
+  /** 翻訳エンジンの文（src/translation/translationEngine.ts。一時停止・再開の動きは変えない） */
+  translationEngine: {
+    refineFailed: (message: string): string => `精製に失敗したため仮訳を表示しています: ${message}`,
+    missingInRefine: '精製の結果にこの発言が含まれていなかったため、仮訳を表示しています',
+    paused: (message: string, note: string): string => `翻訳を一時停止中（${message}）。${note}`,
+    /** キーなどの問題で止めた（同じキーでは直らない）。every は「1 分ごとに確認」 */
+    every: (pauseMs: number): string => `${jaDuration(pauseMs)}ごとに確認`,
+    checking: (every: string): string => `${every}しています`,
+    stopped: (message: string, every: string): string => `${message}。翻訳を止めています（${every}）`,
+    resumeAfter: (retryAfterMs: number): string => `${jaDuration(retryAfterMs)}後に自動で再開します`,
+    spendLimit: (pauseMs: number): string =>
+      `支出上限に達した可能性があります。解除されるまで翻訳は止まります（${jaDuration(pauseMs)}ごとに確認）。上限は Anthropic のコンソールで確認できます`,
+    withNote: (message: string, note: string): string => `${message}。${note}`,
+    /** 翻訳の途中でページが閉じられた発言（保存した記録に残る） */
+    interrupted: '翻訳が完了する前にページが閉じられました',
   },
 
   /** 会議の情報の行（UX 案の画面 4） */
@@ -219,6 +381,8 @@ export const S = {
     segments: (n: number): string => `発言 ${n} 件`,
     cost: (usd: number): string => (usd === 0 ? '推定費用 $0' : usd < 0.01 ? '推定費用 $0.01 未満' : `推定費用 $${usd.toFixed(2)}`),
     costTitle: (sttTime: string, usd: number): string => `文字起こし ${sttTime}・推定費用 $${usd.toFixed(4)}（各サービスの料金から計算した目安）`,
+    /** 発言数・費用などを並べる区切り */
+    separator: ' ・ ',
     translationOn: (lang: string, mode: string): string => `翻訳: ${lang}へ（${mode}）`,
     modeShort: { haiku_only: 'Haiku のみ', haiku_opus: 'Haiku → Opus' },
     translationOff: '翻訳: OFF（文字起こしのみ）',
@@ -233,6 +397,22 @@ export const S = {
   /** 記録の表示 */
   timeline: {
     waiting: '会議の音声を待っています。話し始めると、ここに文字が出ます。',
+    colOriginal: '原文 (Original)',
+    colTranslation: '翻訳 (Translation)',
+    newBadge: '↓ 新着の発言があります',
+    newCount: (n: number): string => `↓ 新着の発言が ${n} 件あります`,
+    backToLatest: '↓ 最新の発言へ戻る（追従再開）',
+    speaking: '発話中…',
+    afterCommit: '（確定後に翻訳）',
+    originalCollapsed: '原文 ▸',
+    originalExpanded: '原文 ▾',
+    sameLanguage: '＝原文（同一言語）',
+    translating: '翻訳中…',
+    refining: '精製中',
+    refiningTitle: 'Opus で精製中（Haiku 仮訳を表示中）',
+    failed: '⚠ 翻訳失敗',
+    modelDraft: (model: string): string => `仮訳: ${model}`,
+    modelRefine: (model: string): string => `精製: ${model}`,
   },
 
   /** 記録の前（キー設定済み・会議を表示していない。UX 案の画面 3） */
@@ -251,7 +431,8 @@ export const S = {
     addTranslationKey: '翻訳のキーを追加する',
     note: '記録は自動でこのブラウザに保存されます。終わったら「書き出し」から Markdown で取り出せます。',
     cannotRecordTitle: 'この端末では記録できません',
-    cannotRecord: 'スマートフォンでは記録できません（会議の音声を取れないため）。過去の記録を見る・書き出すことはできます。',
+    // 記録は端末ごとで同期しないので、スマートフォンの履歴は常に空。「過去の記録を見る」とは書かない（2026-12-08 の決定）
+    cannotRecord: 'スマートフォンでは記録できません（会議の音声を取れないため）。記録はパソコンの Chrome / Edge で行ってください。',
     openHistory: '履歴を開く',
   },
 
@@ -263,9 +444,10 @@ export const S = {
     translationTitle: '翻訳のエラー',
     translationBody: (label: string, message: string): string =>
       `${label}: ${message} — 文字起こしと保存は継続しています（失敗した発言は原文のみ、または仮訳のまま保存されます）。`,
-    draftLabel: '仮訳（Haiku）',
-    refineLabel: '精製（Opus）',
+    draftLabel: '翻訳（Haiku 仮訳）のエラー',
+    refineLabel: '翻訳の精製（Opus）のエラー',
     openSettings: '設定を開く',
+    sttError: (message: string): string => `文字起こしエラー: ${message}`,
     reconnectTitle: '文字起こしが切れました',
     // 保存の成否は言い切らない（保存が失敗中・待ち中でも出るため。Step 2 監査 N-4）
     reconnectBody: (detail: string): string =>
@@ -301,12 +483,14 @@ export const S = {
     readOnlyBody:
       'このアプリは別のタブで開かれています。このタブは閲覧専用です（履歴の閲覧・エクスポートのみ）。別のタブで記録中の会議は、開いた時点の内容です（翻訳中の発言は更新されません）。別のタブを閉じると、このタブで記録・設定ができるようになります。',
     unsupportedTitle: 'このブラウザでは記録できません',
-    unsupported:
-      '会議の音声を取るには、パソコンの Chrome か Edge が必要です。スマートフォンでは、過去の記録を見ること・書き出すことだけできます。',
+    // スマートフォンの履歴は常に空なので、「過去の記録を見る」とは書かない（2026-12-08 の決定）
+    unsupported: '会議の音声を取るには、パソコンの Chrome か Edge が必要です。',
     unexpectedTitle: '予期しないエラー',
     unexpectedBody: (message: string): string => `予期しないエラーが発生しました: ${message}`,
     historyTitle: '履歴の操作に失敗しました',
     settingsTitle: '設定',
+    settleFailed: (message: string): string =>
+      `翻訳状態の表示の更新に失敗しました。「閲覧を閉じる」を押してから、履歴でこの会議を開き直してください: ${message}`,
     discardedTitle: '保存できなかった発言があります',
     discardedBody: (title: string, count: number): string =>
       `「${title}」の保存先が IndexedDB から消えていたため、未保存の発言 ${count} 件を保存できませんでした。この会議を表示中であれば、「書き出し」から取り出せます。`,
@@ -377,7 +561,7 @@ export const S = {
     noise: '会議以外の音（通知音・動画など）も文字起こしされます。スピーカーで聞くと相手の声がマイクにも入り、二重に記録されることがあります。',
   },
 
-  /** 設定（UX 案の画面 5。表示の言語は Step 6 で足す） */
+  /** 設定（UX 案の画面 5。表示の言語は Step 6 で足した） */
   settings: {
     title: '設定',
     close: '閉じる',
@@ -434,6 +618,9 @@ export const S = {
       preRoll: '語頭の欠けを防ぐ長さ（ミリ秒、300〜500）',
       hangover: '語尾の欠けを防ぐ長さ（ミリ秒、500〜1000）',
     },
+    display: {
+      title: '表示',
+    },
     data: {
       title: 'データ',
       lead: (n: number | null): string =>
@@ -452,6 +639,14 @@ export const S = {
     saveFailed: '設定を localStorage に保存できませんでした。',
   },
 
+  /** 書き出し（Markdown）の見出し・項目名（書き出すときの表示の言語。JSON の形は変えない） */
+  exportMd: {
+    started: '開始',
+    updated: '最終更新',
+    segments: '発言数',
+    target: '翻訳先言語',
+  },
+
   demo: {
     label: 'デモ',
     text: '用意された会話を再生しています。録音も API キーも使っていません。表示の切り替えは試せます。デモの会話は保存しません。',
@@ -461,5 +656,627 @@ export const S = {
     sessionTitle: 'デモ（保存しません）',
     speed: 'デモの再生速度',
     startFailed: (message: string): string => `デモを開始できませんでした: ${message}`,
+    /** 接続の状態に添える説明 */
+    statusDetail: 'ダミー会話を再生中',
   },
 } as const;
+
+// ============================================================================
+// 辞書の型（日本語の辞書から作る。英語の辞書はこの型で宣言する）
+// ============================================================================
+
+/**
+ * 文字列の値を string に広げた型（関数はそのままの引数で戻り値を広げる）。
+ * - 文字列だけの並び（手順など）は readonly string[]（英語で項目の数が変わってもよい）
+ * - リンクを含む文（RichText）は RichText（英語で文とリンクの並びが変わってもよい）
+ */
+type Widen<T> = T extends string
+  ? string
+  : T extends number | boolean
+    ? T
+    : T extends (...args: infer A) => infer R
+      ? (...args: A) => Widen<R>
+      : T extends readonly string[]
+        ? readonly string[]
+        : T extends RichText
+          ? RichText
+          : T extends readonly (infer E)[]
+            ? readonly Widen<E>[]
+            : T extends object
+              ? { readonly [K in keyof T]: Widen<T[K]> }
+              : T;
+
+export type Strings = Widen<typeof JA>;
+
+// ============================================================================
+// 英語の辞書（Phase 2 / Step 6）。CLAUDE.md §4-B を英語の画面でも守る:
+// PR 表記は docs/legal_drafts.md §3.1 の英文、紹介でないリンクにはそう書く、料金・無料枠には時点・非商用の条件・
+// 規約と料金ページへのリンクを付ける、「公式」「提携」と読める語（official・partner など）を使わない
+// ============================================================================
+
+const EN_AS_OF = 'as of December 2026';
+
+const enDuration = (ms: number): string => {
+  if (ms >= 60_000 && ms % 60_000 === 0) {
+    const min = ms / 60_000;
+    return `${min} ${min === 1 ? 'minute' : 'minutes'}`;
+  }
+  const sec = Math.ceil(ms / 1000);
+  return `${sec} ${sec === 1 ? 'second' : 'seconds'}`;
+};
+const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
+const MONTHS_EN = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+const EN: Strings = {
+  appName: 'Vertalingo',
+
+  // 6-A では日本語のページのまま（英語版は 6-B で作って向け直す）。日本語のページであることをリンクの文に書く
+  legal: {
+    label: 'Terms and policies',
+    terms: 'Terms of Use (Japanese)',
+    termsHref: '/terms',
+    privacy: 'Privacy Policy (Japanese)',
+    privacyHref: '/privacy',
+  },
+
+  uiLanguage: {
+    label: 'Display language',
+    welcomeLabel: 'Language / 表示の言語',
+    auto: 'Match the browser',
+    note: 'Changing it saves your settings and reloads the page.',
+    recordingDisabled: 'You cannot change this while recording (reloading would stop the recording).',
+    saveFailed: 'Could not save the display language.',
+  },
+
+  welcome: {
+    title: 'Turn meeting speech into text as it happens, in any language. Add translation if you need it.',
+    lead: 'Transcribes your own voice and the other participants’ voices in web meetings, separated by speaker. It runs on your own API keys, and neither your keys nor your meeting transcripts are stored on the operator’s servers (the audio for transcription goes straight from your browser to ElevenLabs).',
+    steps: [
+      {
+        title: 'Set your transcription key',
+        body: [
+          `This app uses an ElevenLabs API key. Creating a key is free, and the free plan includes about 2.5 hours of real-time transcription per month (${EN_AS_OF}; see the `,
+          { text: 'pricing page', href: LINKS.elevenLabsPricing },
+          '). The next screen shows how to get an API key. The free plan is limited to non-commercial use (see the ',
+          { text: 'terms of use', href: LINKS.elevenLabsTerms },
+          ').',
+        ],
+      },
+      {
+        title: 'Choose the meeting audio and start recording',
+        body: ['You share the meeting tab with its audio. We will show you how when you start recording.'],
+      },
+      {
+        title: 'Add translation (optional)',
+        body: ['Translates the transcribed speech. Add an Anthropic (Claude) key and translations appear next to each line. You can set this up later.'],
+      },
+    ],
+    setKey: 'Set your key',
+    readOnlyNote: 'This app is open in another tab, so this tab is view-only',
+    demoLead: 'Want to see how it looks first? Play the demo. It uses no key and no recording; a prepared conversation plays on this screen.',
+    demo: '▶ Play the demo',
+    facts: [
+      {
+        title: 'Where your keys and transcripts are kept',
+        body: [
+          'Both are stored in this browser, not on the operator’s servers. The operator’s server only issues a temporary token for the transcription connection (your key passes through it once for this, but it is not recorded). Audio goes to ElevenLabs and the speech to be translated goes to Anthropic, directly from your browser (how they handle it follows each company’s policy).',
+        ],
+      },
+      {
+        title: 'Cost',
+        body: [
+          `The app is free. You pay each service directly for transcription and translation. Beyond the free allowance, transcription costs about $0.22 per hour (pay-as-you-go, ${EN_AS_OF}; see the `,
+          { text: 'pricing page', href: LINKS.elevenLabsPricing },
+          '). An estimate is shown while recording.',
+        ],
+      },
+      {
+        title: 'Where it works',
+        body: ['Chrome or Edge on a computer. Meetings in a browser work on any OS; meetings in a desktop app work on Windows only.'],
+      },
+    ],
+  },
+
+  keyPanel: {
+    title: 'Set your transcription key',
+    close: 'Close',
+    intro: 'Transcription uses an ElevenLabs API key. The key is stored only in this browser.',
+    noAccount: 'I don’t have an ElevenLabs account',
+    noAccountSteps: [
+      'Create an account',
+      'Create a key on the API keys page (for safety, turn on “Restrict Key” and give access only to “Speech to Text”)',
+      'Paste it into the field below',
+    ],
+    freeTitle: 'You can start for free',
+    freeFacts: [
+      ['Creating an account and an API key is free, and no credit card is required'],
+      [
+        `Even on the free plan, you get about 2.5 hours of real-time transcription per month (${EN_AS_OF}; see the `,
+        { text: 'pricing page', href: LINKS.elevenLabsPricing },
+        ')',
+      ],
+      ['The free allowance resets with each monthly billing cycle (unused time does not carry over)'],
+      ['If it is not enough, you can switch to a paid plan'],
+    ],
+    freeConditionLabel: 'Free plan condition: ',
+    freeCondition: [
+      'Under the ElevenLabs terms of use, the free plan is limited to non-commercial purposes. Please check the ',
+      { text: 'ElevenLabs terms of use', href: LINKS.elevenLabsTerms },
+      ' to see whether your use qualifies.',
+    ],
+    asOf: [
+      `Based on the ElevenLabs pricing page ${EN_AS_OF}. Check the `,
+      { text: 'pricing page', href: LINKS.elevenLabsPricing },
+      ' for the latest details.',
+    ],
+    // docs/legal_drafts.md §3.1 の英文
+    prLabel: 'Ad',
+    prText: 'The next button is a referral link. The author of this app is an independent ElevenLabs affiliate and may earn a commission if you sign up or make a purchase through it.',
+    referralButton: 'Create an ElevenLabs account (referral link, new tab)',
+    homeLink: 'Open the ElevenLabs website (new tab)',
+    homeLinkNote: ' and create an account there. This is not a referral link.',
+    hasAccount: 'I have an account',
+    apiKeysLink: 'Open the API keys page (new tab)',
+    apiKeysNote: ', create a key, and paste it into the field below. This is not a referral link.',
+    keyLabel: 'ElevenLabs API key',
+    reveal: 'Show',
+    hide: 'Hide',
+    check: 'Check',
+    checking: 'Checking…',
+    checkOk: 'Key checked (it can be used to connect for transcription).',
+    checkFailed: (message: string): string => `Transcription could not be started with this key: ${message}`,
+    checkUnavailable: (message: string): string => `The key could not be checked right now: ${message}`,
+    empty: 'Please paste your key.',
+    notSk: 'ElevenLabs API keys start with “sk_”. Paste the value that was shown only once when you created the key, not the key’s name or ID.',
+    translationTitle: 'Add translation (optional; you can do this later)',
+    translationBody: 'Translation works on the transcribed speech, so the transcription key above is needed first. Enter an Anthropic (Claude) API key and translations appear next to each line.',
+    anthropicLabel: 'Anthropic API key (optional)',
+    later: 'Later',
+    save: 'Save and get ready to record',
+    saveFailed: 'Could not save the keys to localStorage.',
+  },
+
+  token: {
+    noKey: 'No ElevenLabs API key is set.',
+    unreachable: 'Could not reach the token service.',
+    failed: (status: number): string => `Could not get a token (HTTP ${status}).`,
+    missingKey: 'No ElevenLabs API key was provided.',
+    keyIdUsedAsKey:
+      'ElevenLabs rejected the value: this is a key ID, not an API key. Set the value starting with “sk_” that was shown only once when you created the key.',
+    authFailed: (status: number | null): string => `ElevenLabs rejected the API key${status === null ? '' : ` (HTTP ${status})`}.`,
+    upstreamUnreachable: 'Could not connect to ElevenLabs.',
+    upstreamFailed: (status: number | null): string => `ElevenLabs could not issue a token${status === null ? '' : ` (HTTP ${status})`}.`,
+    upstreamUnreadable: 'Could not read the response from ElevenLabs.',
+    upstreamNoToken: 'The response from ElevenLabs contained no token.',
+    rateLimited: 'Too many connection requests in a short time. Please wait a moment and try again.',
+  },
+
+  header: {
+    record: '● Record',
+    stop: '■ Stop',
+    stopping: '■ Stopping…',
+    recordTitle: 'Transcribe and record the meeting audio and your microphone',
+    cannotRecordTitle: 'Recording is not possible on this device or browser (the meeting audio cannot be captured)',
+    elapsedTitle: 'Recording time',
+    exportMenu: 'Export ▾',
+    exportMd: 'Download Markdown',
+    copyMd: 'Copy Markdown',
+    copied: 'Copied',
+    copyFailed: 'Could not copy to the clipboard.',
+    exportJson: 'Download JSON',
+    viewMenu: 'View ▾',
+    fontSize: 'Text size',
+    fontLabels: { sm: 'S', md: 'M', lg: 'L' },
+    history: 'History',
+    settings: 'Settings',
+    audioGroup: 'Audio levels',
+    metersTitle: 'Audio levels (meeting audio / microphone)',
+    meterMeeting: 'Meeting',
+    meterMic: 'Mic',
+    vadLampTitle: 'Speech detection (lit while sending)',
+    vadActive: 'Speech detection: sending',
+    vadIdle: 'Speech detection: silent (not sending)',
+    mic: (on: boolean): string => `Mic: ${on ? 'ON' : 'OFF'}`,
+    micTitle: 'Include your microphone in the recording',
+    translation: (on: boolean): string => `Translation: ${on ? 'ON' : 'OFF'}`,
+    translationDemo: 'Translation: ON (demo)',
+    translationDemoTitle: 'The demo shows sample translations',
+    translationModeTitle: {
+      haiku_opus: 'Translation mode: Haiku → Opus, two passes',
+      haiku_only: 'Translation mode: Haiku only',
+      off: 'Translation mode: OFF',
+    },
+    translationNoKeyTitle: 'No Anthropic API key set (click to open settings)',
+    displayModeGroup: 'Display mode',
+    displayModes: { dual: 'Original + translation', translation_only: 'Translation only', original_only: 'Original only' },
+    follow: '⏸ Stop following',
+    resume: '▶ Follow',
+    followTitle: 'Stop or resume auto-scrolling',
+  },
+
+  status: {
+    title: 'Connection status',
+    idle: '○ Idle',
+    connecting: '◌ Connecting…',
+    connected: '● Transcribing',
+    reconnecting: '◌ Reconnecting…',
+    error: '× Error',
+    demoPlaying: '● Playing (demo)',
+    standby: '○ Waiting for speech',
+  },
+
+  recording: {
+    sessionTitle: (dateTime: string): string => `Meeting ${dateTime}`,
+    noAudio:
+      'The share did not include audio. For a meeting in a browser, choose “Tab” and turn on “Also share tab audio”. For a meeting in a desktop app, choose “Entire screen” and turn on “Also share system audio” (choosing “Window” may not share audio). Browsers other than Chrome or Edge may not be able to capture meeting audio.',
+    sttStartFailed: (message: string): string => `Could not start transcription: ${message}`,
+    startFailed: (message: string): string => `Could not start recording: ${message}`,
+    warningFor: (title: string, message: string): string => `“${title}”: ${message}`,
+    meetingEnded: 'Recording stopped because sharing of the meeting audio ended.',
+    sttFatal: (message: string): string => `Recording stopped because transcription could not continue: ${message}`,
+    micNotAllowed: 'Permission to use the microphone was not granted',
+    micNotFound: 'No microphone was found',
+    micFailed: (errorName: string): string => `Could not access the microphone (${errorName})`,
+    micEnded: 'The microphone was disconnected. Recording of the meeting audio continues.',
+    micFallback: (reason: string): string => `${reason}. Recording the meeting audio only.`,
+  },
+
+  captureErrors: {
+    unsupported: 'This browser does not support screen sharing (getDisplayMedia). Please use Chrome or Edge.',
+    cancelled: 'Sharing was cancelled.',
+    failed: (errorName: string): string => `Could not start screen sharing (${errorName}).`,
+    noAudio: 'The share does not include audio.',
+  },
+
+  stt: {
+    events: {
+      auth_error: 'Authentication failed (check your API key or token)',
+      quota_exceeded: 'Your ElevenLabs quota has been exceeded',
+      unaccepted_terms: 'Please accept the Scribe terms of use on ElevenLabs',
+      invalid_request: 'The connection parameters were rejected',
+      input_error: 'The audio data format was rejected',
+      chunk_size_exceeded: 'The audio chunk is too large',
+      commit_throttled: 'Too many commits',
+      rate_limited: 'Rate limited',
+      queue_overflow: 'The server is busy',
+      resource_exhausted: 'The server is out of resources',
+      session_time_limit_exceeded: 'The session reached its maximum length',
+      insufficient_audio_activity: 'Disconnected after a long period without audio',
+      transcriber_error: 'An error occurred on the transcription server',
+      error: 'An error occurred',
+    },
+    aborted: 'The connection was cancelled',
+    wsCreateFailed: 'Could not create the WebSocket',
+    idleClose: 'Disconnected after a long silence',
+    closed: (code: number): string => `The connection was closed (code ${code})`,
+    discarded: (reason: 'stop' | 'give_up', seconds: string): string =>
+      `${reason === 'stop' ? 'The transcription server was not connected when recording stopped' : 'Reconnecting to the transcription server was given up'}, so the last ${seconds} seconds of audio could not be transcribed.`,
+    bufferDropped: (maxSeconds: number, seconds: string): string =>
+      `Audio waiting while the transcription server was unreachable exceeded ${maxSeconds} seconds, so ${seconds} seconds of the oldest audio were discarded.`,
+    standby: (reason: string): string => `${reason}. Will reconnect when speech is detected.`,
+    giveUp: (message: string, failures: number): string => `${message} (reconnecting failed ${failures} times in a row)`,
+    retryIn: (message: string, seconds: number): string => `${message}. Reconnecting in ${plural(seconds, 'second', 'seconds')}.`,
+  },
+
+  anthropic: {
+    detail: (serverMessage: string): string => `: ${serverMessage}`,
+    corsOrg:
+      'This Anthropic organization does not allow use from a browser (for example, a zero data retention organization). Translation will not work even though the key is valid',
+    http400: (detail: string): string => `The request was rejected${detail}. You may have reached your spend limit. You can check this in the Anthropic Console`,
+    http401: (detail: string): string => `The Anthropic API key is invalid${detail}. Please check your API key`,
+    http402: (detail: string): string => `There is a problem with your Anthropic billing (such as insufficient credit)${detail}. Please check your balance in the Anthropic Console`,
+    http403: (detail: string): string => `No permission for the Anthropic API${detail}. Please check your API key`,
+    http404: (detail: string): string => `The Anthropic API resource was not found${detail}`,
+    http413: (detail: string): string => `The translation request is too large${detail}`,
+    http429: (detail: string): string => `Anthropic API rate limit${detail}`,
+    http529: (detail: string): string => `The Anthropic API is overloaded${detail}`,
+    httpOther: (status: number, errorType: string | null, detail: string): string =>
+      `Anthropic API error (HTTP ${status}${errorType ? ` ${errorType}` : ''})${detail}`,
+    timeout: (seconds: number): string => `The Anthropic API did not respond within ${seconds} seconds`,
+    network: 'Could not connect to the Anthropic API (network error)',
+    unreadable: 'Could not read the response from the Anthropic API',
+    refusal: 'Claude declined to translate (refusal)',
+    maxTokens: 'The translation was cut off at the output limit (max_tokens)',
+    noDraft: 'The Haiku response contained no translation',
+  },
+
+  translationEngine: {
+    refineFailed: (message: string): string => `Refinement failed, so the draft translation is shown: ${message}`,
+    missingInRefine: 'This line was missing from the refinement result, so the draft translation is shown',
+    paused: (message: string, note: string): string => `Translation is paused (${message}). ${note}`,
+    every: (pauseMs: number): string => `checking every ${enDuration(pauseMs)}`,
+    checking: (every: string): string => `It is ${every}.`,
+    stopped: (message: string, every: string): string => `${message}. Translation is stopped (${every})`,
+    resumeAfter: (retryAfterMs: number): string => `It will resume automatically in ${enDuration(retryAfterMs)}`,
+    spendLimit: (pauseMs: number): string =>
+      `You may have reached your spend limit. Translation stays stopped until it is lifted (checking every ${enDuration(pauseMs)}). You can check the limit in the Anthropic Console`,
+    withNote: (message: string, note: string): string => `${message}. ${note}`,
+    interrupted: 'The page was closed before the translation finished',
+  },
+
+  sessionBar: {
+    live: 'Recording',
+    viewing: 'Viewing',
+    segments: (n: number): string => plural(n, 'line', 'lines'),
+    cost: (usd: number): string => (usd === 0 ? 'Est. cost $0' : usd < 0.01 ? 'Est. cost under $0.01' : `Est. cost $${usd.toFixed(2)}`),
+    costTitle: (sttTime: string, usd: number): string =>
+      `Transcription ${sttTime} · estimated cost $${usd.toFixed(4)} (a rough figure calculated from each service’s prices)`,
+    separator: ' · ',
+    translationOn: (lang: string, mode: string): string => `Translation: to ${lang} (${mode})`,
+    modeShort: { haiku_only: 'Haiku only', haiku_opus: 'Haiku → Opus' },
+    translationOff: 'Translation: OFF (transcription only)',
+    translationNoKey: 'Translation: no key set (original only)',
+    translationHidden: ' · showing the original only (translation and saving continue)',
+    renameTitle: 'Click to rename',
+    renameLabel: 'Meeting title',
+    renameFailed: (message: string): string => `Could not rename: ${message}`,
+    closeView: 'Close',
+  },
+
+  timeline: {
+    waiting: 'Waiting for the meeting audio. Text will appear here when people start talking.',
+    colOriginal: 'Original',
+    colTranslation: 'Translation',
+    newBadge: '↓ New lines',
+    newCount: (n: number): string => `↓ ${plural(n, 'new line', 'new lines')}`,
+    backToLatest: '↓ Back to the latest (resume following)',
+    speaking: 'Speaking…',
+    afterCommit: '(translated once final)',
+    originalCollapsed: 'Original ▸',
+    originalExpanded: 'Original ▾',
+    sameLanguage: '= original (same language)',
+    translating: 'Translating…',
+    refining: 'Refining',
+    refiningTitle: 'Refining with Opus (showing the Haiku draft)',
+    failed: '⚠ Translation failed',
+    modelDraft: (model: string): string => `Draft: ${model}`,
+    modelRefine: (model: string): string => `Refined: ${model}`,
+  },
+
+  ready: {
+    title: 'You’re all set',
+    lead: 'Open your meeting, then press “Record”. On the next screen, share the meeting tab with its audio.',
+    record: '● Record',
+    captureHelp: 'How to choose the meeting audio',
+    tipsTitle: 'Tips for good recordings',
+    tips: [
+      'Use a headset (earphones). With speakers, the other participants’ voices also reach your microphone and are recorded twice',
+      'During the meeting, avoid playing other sounds such as notifications or videos',
+      'Add technical terms to the “Glossary” in settings to help recognition',
+    ],
+    demo: '▶ Play the demo',
+    addTranslationKey: 'Add a translation key',
+    note: 'Recordings are saved automatically in this browser. When you are done, export them as Markdown from “Export”.',
+    cannotRecordTitle: 'Recording is not possible on this device',
+    cannotRecord: 'Recording is not possible on a smartphone (the meeting audio cannot be captured). Please record with Chrome or Edge on a computer.',
+    openHistory: 'Open history',
+  },
+
+  banners: {
+    more: (n: number): string => `${n} more`,
+    collapse: 'Collapse',
+    close: 'Close',
+    translationTitle: 'Translation error',
+    translationBody: (label: string, message: string): string =>
+      `${label}: ${message} — Transcription and saving continue (lines that failed are saved with the original only, or with the draft translation).`,
+    draftLabel: 'Translation (Haiku draft) error',
+    refineLabel: 'Translation refinement (Opus) error',
+    openSettings: 'Open settings',
+    sttError: (message: string): string => `Transcription error: ${message}`,
+    reconnectTitle: 'Transcription was disconnected',
+    reconnectBody: (detail: string): string =>
+      `The connection dropped, so it is reconnecting. The recording so far is still being saved in this browser.${detail ? ` (${detail})` : ''}`,
+    recEndedTitle: 'Recording stopped',
+    recEndedBody: (reason: string): string => `${reason} The recording so far is still being saved in this browser.`,
+    recordAgain: 'Record again',
+    recStartTitle: 'Could not start recording',
+    checkKey: 'Check your key',
+    captureTitle: 'Could not capture the meeting audio',
+    micTitle: 'The microphone is not available',
+    sttWarnTitle: 'Some audio could not be sent',
+    storageTitle: 'Saving in the browser failed',
+    storageBody: (message: string): string =>
+      `Saving in the browser (IndexedDB) failed: ${message}. The display continues, and unsaved content will be retried later (please do not close this tab).`,
+    storageBlockedTitle: 'The recording cannot be saved',
+    storageBlockedBody:
+      'An older version of the app is open in another tab, so saving in this browser cannot start. Close that tab and saving will continue (until then, nothing is lost as long as you keep this tab open).',
+    storageStalledTitle: 'The recording has not been saved yet',
+    storageStalledBody:
+      'Saving in this browser has not started. Transcription does not stop even while recording, and the lines stay in this tab. If an older version of the app is open in another tab, close it (once saving starts, earlier lines are saved too; please do not close this tab).',
+    storageBlockedReadOnlyTitle: 'History cannot be loaded',
+    storageBlockedReadOnlyBody:
+      'An older version of the app is open in another tab, so the recordings saved in this browser cannot be loaded. Close that tab to load your history.',
+    readOnlyTitle: 'This tab is view-only',
+    readOnlyBody:
+      'This app is open in another tab, so this tab is view-only (you can only view and export history). A meeting being recorded in the other tab shows its content as of when you opened it (lines being translated are not updated). Close the other tab to record and change settings in this tab.',
+    unsupportedTitle: 'Recording is not possible in this browser',
+    unsupported: 'Capturing meeting audio requires Chrome or Edge on a computer.',
+    unexpectedTitle: 'Unexpected error',
+    unexpectedBody: (message: string): string => `An unexpected error occurred: ${message}`,
+    historyTitle: 'The history action failed',
+    settingsTitle: 'Settings',
+    settleFailed: (message: string): string =>
+      `Could not update how the translation status is shown. Press “Close”, then open this meeting again from History: ${message}`,
+    discardedTitle: 'Some lines could not be saved',
+    discardedBody: (title: string, count: number): string =>
+      `The storage for “${title}” had disappeared from IndexedDB, so ${plural(count, 'unsaved line', 'unsaved lines')} could not be saved. If this meeting is on screen, you can still get it out from “Export”.`,
+  },
+
+  history: {
+    title: 'Meeting history',
+    count: (n: number): string => plural(n, 'meeting', 'meetings'),
+    close: 'Close',
+    search: 'Search (titles and lines)',
+    lead: 'Recordings saved in this browser.',
+    loading: 'Loading…',
+    loadFailed: 'Could not load the history.',
+    empty: 'No saved meetings yet.',
+    noMatch: 'No matching recordings.',
+    groups: { today: 'Today', week: 'Last 7 days', older: (y: number, m: number): string => `${MONTHS_EN[m - 1] ?? m} ${y}` },
+    minutes: (min: number): string => (min < 1 ? 'under 1 min' : `${min} min`),
+    speakers: (n: number): string => plural(n, 'speaker', 'speakers'),
+    translated: 'Translated',
+    transcriptOnly: 'Transcript only',
+    noSegments: 'No lines',
+    live: ' (recording)',
+    shown: ' (shown)',
+    open: 'Open',
+    markdown: 'Markdown',
+    json: 'JSON',
+    delete: 'Delete',
+    confirmDelete: (title: string): string => `Delete “${title}”? (This cannot be undone.)`,
+    liveNoDelete: 'A meeting being recorded cannot be deleted',
+    readOnlyNoDelete: 'You cannot delete in a view-only tab',
+    footer: 'Clearing your browser data also deletes your recordings. Export important ones and keep them safe. To rename a meeting, open it and click the title in the info bar (also while recording).',
+    confirmOpenWhileRecording: 'Stop recording and open this meeting?',
+    confirmOpenWhileDemo: 'Stop the demo and open this meeting?',
+    notFound: 'The meeting data was not found.',
+  },
+
+  // Chrome の英語の画面の文言に合わせる（Chrome tab / Window / Entire screen、Also share tab audio・system audio、Share）
+  capture: {
+    title: 'Choose the meeting audio',
+    close: 'Close',
+    lead: 'Where is your meeting open? In the browser screen that appears next, choose as follows. Video is not used (it is stopped as soon as it is captured).',
+    browser: {
+      title: 'In a browser',
+      sub: 'Google Meet, Zoom or Teams in a browser, etc.',
+      steps: ['Choose “Chrome tab” (or “Tab”)', 'Choose the meeting tab', 'Turn on “Also share tab audio”', 'Press “Share”'],
+    },
+    app: {
+      title: 'In an app',
+      sub: 'The Zoom or Teams desktop app, etc.',
+      steps: ['Choose “Entire screen”', 'Turn on “Also share system audio”', 'Press “Share”'],
+      note: 'Works only with Chrome or Edge on Windows. On a Mac, open the meeting in a browser.',
+    },
+    figure: {
+      label: 'Example of the browser’s share screen (turn on the marked switch)',
+      tabs: ['Chrome tab', 'Window', 'Entire screen'],
+      item: 'Meeting tab',
+      toggle: 'Also share tab audio',
+      share: 'Share',
+    },
+    macNote: 'Your computer looks like a Mac. Open the meeting in a browser and follow the “In a browser” steps.',
+    mic: 'Also record my own microphone',
+    cancel: 'Cancel',
+    proceed: 'Open the share screen',
+    retry: 'Choose again',
+    noAudioTitle: 'No audio is coming through',
+    remember: 'From the second time on, this guide is skipped and the share screen opens right away (it is shown again if no audio comes through).',
+    noise: 'Sounds other than the meeting (notifications, videos, etc.) are transcribed too. If you listen through speakers, the other participants’ voices may reach your microphone and be recorded twice.',
+  },
+
+  settings: {
+    title: 'Settings',
+    close: 'Close',
+    nav: 'Settings sections',
+    keys: {
+      title: 'API keys',
+      lead: 'Keys are stored only in this browser, not on the operator’s servers.',
+      elLabel: 'Transcription (ElevenLabs)',
+      required: 'Required',
+      anLabel: 'Translation (Anthropic)',
+      optional: 'Optional',
+      reveal: 'Show',
+      hide: 'Hide',
+      clear: 'Clear',
+      check: 'Check',
+      checking: 'Checking…',
+      checkOk: '● Connection checked',
+      checkFailed: (message: string): string => `Transcription could not be started with this key: ${message}`,
+      checkUnavailable: (message: string): string => `The key could not be checked right now: ${message}`,
+      elSet: 'Set',
+      elUnset: 'Not set (recording is not possible)',
+      anSet: 'Set',
+      anUnset: 'Not set (translation is not available)',
+      apiKeysLink: 'API keys page',
+      apiKeysBefore: 'To create a new key, go to the ',
+      apiKeysAfter: ' (not a referral link).',
+      anNote: 'Translation works on the transcribed speech.',
+    },
+    translation: {
+      title: 'Translation',
+      quality: 'Translation quality',
+      qualityOptions: { haiku_only: 'Faster (Haiku only)', haiku_opus: 'Better quality (Haiku draft → Opus final)' },
+      qualityNote: 'Turn translation on or off with “Translation” at the top of the screen.',
+      target: 'Translate into',
+      skipSame: 'Do not translate lines already in the target language (saves cost)',
+    },
+    terms: {
+      title: 'Glossary and meeting notes',
+      lead: 'Adding names of people and companies and technical terms improves transcription and translation accuracy.',
+      keyterms: 'Glossary (one term per line)',
+      counter: (words: number, maxWords: number, chars: number, maxChars: number, over: boolean): string =>
+        `${words} / ${maxWords} terms · ${chars} / ${maxChars} characters${over ? ' (anything over the limit is cut off when saved)' : ''}`,
+      context: 'About the meeting (agenda, project name, etc.)',
+    },
+    audio: {
+      title: 'Audio',
+      mic: 'Also record my own microphone',
+      echo: 'Remove microphone echo (recommended; changes apply from the next recording)',
+      vad: 'Do not send during silence (reduces cost and misrecognition)',
+      details: 'Advanced (sensitivity, start and end of speech)',
+      detailsLead: 'Adjust the volume treated as speech, and how long to keep before and after speech so the start and end are not cut off. Usually you do not need to change these.',
+      threshold: 'Volume treated as speech (dBFS, -50 to -20; lower reacts to quieter voices)',
+      preRoll: 'Kept before speech, so the start is not cut off (ms, 300 to 500)',
+      hangover: 'Kept after speech, so the end is not cut off (ms, 500 to 1000)',
+    },
+    display: {
+      title: 'Display',
+    },
+    data: {
+      title: 'Data',
+      lead: (n: number | null): string =>
+        `Meeting recordings are stored in this browser${n === null ? '' : ` (${plural(n, 'meeting', 'meetings')})`}. Clearing your browser data also deletes them. Export important recordings and keep them safe.`,
+      exportAll: 'Export everything (JSON)',
+      deleteAll: 'Delete all keys and recordings',
+      confirmDeleteAll:
+        'This deletes the API keys saved in this browser and all meeting recordings. It cannot be undone. Your glossary, meeting notes, and translation and display settings are kept. Delete?',
+      deleteAllLive: 'Cannot delete while recording or playing the demo',
+      exportFailed: (message: string): string => `Could not export: ${message}`,
+      deleteFailed: (message: string): string => `Could not delete: ${message}`,
+    },
+    cancel: 'Cancel',
+    save: 'Save',
+    saveFailed: 'Could not save the settings to localStorage.',
+  },
+
+  exportMd: {
+    started: 'Started',
+    updated: 'Last updated',
+    segments: 'Lines',
+    target: 'Translated into',
+  },
+
+  demo: {
+    label: 'Demo',
+    text: 'Playing a prepared conversation. No recording and no API key are used. You can try the display options. The demo conversation is not saved.',
+    ended: 'The demo has ended. The demo conversation was not saved.',
+    stop: '■ Stop the demo',
+    setKey: 'End the demo and set your key',
+    sessionTitle: 'Demo (not saved)',
+    speed: 'Demo playback speed',
+    startFailed: (message: string): string => `Could not start the demo: ${message}`,
+    statusDetail: 'Playing a sample conversation',
+  },
+};
+
+// ============================================================================
+// 表示の言語を決めて、その言語の辞書を返す
+// ============================================================================
+
+/**
+ * 起動時に 1 回だけ決める表示の言語（保存された設定 → なければブラウザの言語）。
+ * ブラウザの外（Node の模擬テスト）では日本語（browserLanguages が ['ja'] を返し、localStorage も読まない）
+ */
+function detectUiLanguage(): UiLanguage {
+  if (typeof window === 'undefined') return 'ja';
+  return resolveUiLanguage(loadSettings().ui.language, browserLanguages());
+}
+
+export const UI_LANG: UiLanguage = detectUiLanguage();
+
+/** 言語ごとの辞書（模擬テストで英語の辞書を点検するために出す。画面は S を使う） */
+export const DICTIONARIES: Readonly<Record<UiLanguage, Strings>> = { ja: JA, en: EN };
+
+export const S: Strings = DICTIONARIES[UI_LANG];

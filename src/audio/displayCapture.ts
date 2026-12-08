@@ -9,6 +9,7 @@
  *   https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getDisplayMedia
  *   https://developer.mozilla.org/en-US/docs/Web/API/MediaTrackConstraints
  */
+import { S } from '../ui/strings';
 
 /** lib.dom.d.ts（TypeScript 7.0）に未収載の、MDN 記載のオプション */
 interface DisplayMediaOptionsExt extends DisplayMediaStreamOptions {
@@ -54,7 +55,7 @@ export interface MeetingAudioCapture {
  */
 export async function captureMeetingAudio(): Promise<MeetingAudioCapture> {
   if (!navigator.mediaDevices?.getDisplayMedia) {
-    throw new CaptureError('unsupported', 'このブラウザは画面共有（getDisplayMedia）に対応していません。Chrome または Edge を使ってください。');
+    throw new CaptureError('unsupported', S.captureErrors.unsupported);
   }
   const audio: AudioConstraintsExt = {
     // 会議音声は加工しない（文字起こし精度のため）。エコーキャンセル等はマイク側だけで行う
@@ -78,9 +79,9 @@ export async function captureMeetingAudio(): Promise<MeetingAudioCapture> {
     stream = await navigator.mediaDevices.getDisplayMedia(options);
   } catch (e) {
     if (e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'AbortError')) {
-      throw new CaptureError('cancelled', '共有がキャンセルされました。');
+      throw new CaptureError('cancelled', S.captureErrors.cancelled);
     }
-    throw new CaptureError('failed', `画面共有を開始できませんでした（${e instanceof Error ? e.name : 'unknown'}）。`);
+    throw new CaptureError('failed', S.captureErrors.failed(e instanceof Error ? e.name : 'unknown'));
   }
 
   const videoTracks = stream.getVideoTracks();
@@ -93,7 +94,7 @@ export async function captureMeetingAudio(): Promise<MeetingAudioCapture> {
 
   if (stream.getAudioTracks().length === 0) {
     for (const t of stream.getTracks()) t.stop();
-    throw new CaptureError('no_audio', '共有に音声が含まれていません。');
+    throw new CaptureError('no_audio', S.captureErrors.noAudio);
   }
   return { stream, displaySurface };
 }

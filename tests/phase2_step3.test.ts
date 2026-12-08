@@ -68,7 +68,8 @@ check('連打対策: 制限を超えたら ElevenLabs を呼ばない', denied.u
 check('連打対策: 429 に Retry-After: 60 を付ける（窓の長さ）', denied.retryAfter === '60', String(denied.retryAfter));
 check('連打対策: 制限の内の応答には Retry-After を付けない', allowed.retryAfter === null);
 check('連打対策: 応答にキーの値も IP も含めない', !denied.text.includes(API_KEY) && !denied.text.includes(IP));
-check('連打対策: 応答の文は、待てば通ることを伝える', denied.text.includes(S.worker.rateLimited) && S.worker.rateLimited.includes('少し待って'));
+// 文は画面の側の辞書から選ぶ（Phase 2 / Step 6）。画面の文が、待てば通ることを伝える
+check('連打対策: 画面の文は、待てば通ることを伝える', S.token.rateLimited.includes('少し待って'));
 
 const noKey = await callWorker(async () => ({ success: false }), { 'CF-Connecting-IP': IP });
 check('連打対策: キーのない連打も数える（キーの確認より先に制限する）', noKey.status === 429 && noKey.limiterKeys.length === 1);
@@ -96,8 +97,8 @@ const clientError = async (status: number, body: unknown): Promise<TokenError | 
     globalThis.fetch = realFetch;
   }
 };
-const rl = await clientError(429, { error: S.worker.rateLimited, code: 'RATE_LIMITED' });
-check('画面: RATE_LIMITED は再試行する（致命的にしない）', rl !== null && !rl.fatal && rl.message === S.worker.rateLimited, String(rl?.fatal));
+const rl = await clientError(429, { error: 'x', code: 'RATE_LIMITED' });
+check('画面: RATE_LIMITED は再試行する（致命的にしない）', rl !== null && !rl.fatal && rl.message === S.token.rateLimited, String(rl?.fatal));
 const auth = await clientError(401, { error: 'x', code: 'UPSTREAM_AUTH_FAILED' });
 check('画面: キーの拒否はこれまでどおり致命的', auth !== null && auth.fatal);
 const upstream = await clientError(502, { error: 'x', code: 'UPSTREAM_ERROR' });

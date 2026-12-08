@@ -23,6 +23,7 @@ import { SessionController } from './app/sessionController';
 import { acquireSources, Recorder, releaseSources, type AcquiredSources } from './app/recorder';
 import { claimPrimaryTab } from './app/tabLock';
 import { CaptureError } from './audio/displayCapture';
+import { demoScript } from './mock/dummyScript';
 import { DummySttAdapter } from './mock/dummySttAdapter';
 import { demoSettings, demoTargetLanguage, MockTranslationProvider, translationSettingsReader, type DemoTargetLanguage } from './mock/mockTranslation';
 import {
@@ -51,13 +52,14 @@ import { initKeyPanel } from './ui/keyPanel';
 import { initMenu } from './ui/menu';
 import { initReady } from './ui/ready';
 import { initSettingsModal } from './ui/settingsModal';
-import { S } from './ui/strings';
+import { S, UI_LANG } from './ui/strings';
 import { initWelcome } from './ui/welcome';
 import { Timeline } from './ui/timeline';
 import { AnthropicTranslationProvider } from './translation/anthropicTranslationProvider';
 import { sttCostUsd } from './translation/pricing';
 import { TranslationEngine } from './translation/translationEngine';
 import { formatDateTime, formatDuration } from './utils/format';
+import { browserLanguages, resolveUiLanguage } from './settings/uiLanguage';
 
 // ------------------------------------------------------------------ 要素
 
@@ -96,12 +98,33 @@ const el = {
   demoText: byId('demo-text', HTMLSpanElement),
   demoStop: byId('demo-stop', HTMLButtonElement),
   demoSetKey: byId('demo-set-key', HTMLButtonElement),
+  demoBadge: byId('demo-badge', HTMLSpanElement),
+  meters: byId('meters', HTMLSpanElement),
+  meterLabelTab: byId('meter-label-tab', HTMLSpanElement),
+  meterLabelMic: byId('meter-label-mic', HTMLSpanElement),
+  vadLamp: byId('vad-lamp', HTMLSpanElement),
+  displayGroup: byId('display-group', HTMLDivElement),
+  colHeadOrig: byId('col-head-orig', HTMLDivElement),
+  colHeadTrans: byId('col-head-trans', HTMLDivElement),
 };
 const displayButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-display]'));
 const fontButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-font]'));
 
-/** 文言は src/ui/strings.ts から入れる（CLAUDE.md §6） */
+/** 文言は src/ui/strings.ts から入れる（CLAUDE.md §6）。ページの言語も表示の言語にする（Phase 2 / Step 6） */
 function applyStaticText(): void {
+  document.documentElement.lang = UI_LANG;
+  el.meters.title = S.header.metersTitle;
+  el.meterLabelTab.textContent = S.header.meterMeeting;
+  el.meterLabelMic.textContent = S.header.meterMic;
+  el.vadLamp.title = S.header.vadLampTitle;
+  el.displayGroup.setAttribute('aria-label', S.header.displayModeGroup);
+  for (const b of displayButtons) b.textContent = S.header.displayModes[oneOf(b.dataset.display, DISPLAY_MODES, 'original_only')];
+  el.btnFollow.title = S.header.followTitle;
+  el.btnFollow.textContent = S.header.follow;
+  el.demoBadge.textContent = S.demo.label;
+  el.colHeadOrig.textContent = S.timeline.colOriginal;
+  el.colHeadTrans.textContent = S.timeline.colTranslation;
+  el.newBadge.textContent = S.timeline.newBadge;
   el.btnExportMenu.textContent = S.header.exportMenu;
   el.btnExportMd.textContent = S.header.exportMd;
   el.btnCopyMd.textContent = S.header.copyMd;
@@ -189,7 +212,7 @@ const controller = new SessionController(repo, (e) => {
   banners.show('storage', 'error', S.banners.storageBody(e.message), { title: S.banners.storageTitle });
 });
 const timeline = new Timeline(el.timeline, el.timelineList, el.newBadge, (following) => {
-  el.btnFollow.textContent = following ? '⏸ 追従停止' : '▶ 追従再開';
+  el.btnFollow.textContent = following ? S.header.follow : S.header.resume;
   el.btnFollow.classList.toggle('active', !following);
 });
 
@@ -226,7 +249,7 @@ function hasElevenLabsKey(): boolean {
 
 /** デモの翻訳先（訳文を用意した ja / en に寄せる。保存済みの設定は変えない: Step 1 監査 N-2） */
 function demoTarget(): DemoTargetLanguage {
-  return demoTargetLanguage(settings.targetLanguage, document.documentElement.lang);
+  return demoTargetLanguage(settings.targetLanguage, UI_LANG);
 }
 
 /**
@@ -274,6 +297,8 @@ function applyTabRole(): void {
   const note = readOnly ? S.welcome.readOnlyNote : '';
   welcome.setKeyButton.disabled = readOnly;
   welcome.setKeyButton.title = note;
+  welcome.languageSelect.disabled = readOnly;
+  welcome.languageSelect.title = note;
   el.btnSettings.title = note;
   applySettingsToUi();
   updateView();
@@ -305,7 +330,7 @@ function applySettingsToUi(): void {
 /** 翻訳先の言語の名前（画面の言語で。「日本語」「英語」） */
 function targetLanguageName(code: string): string {
   try {
-    return new Intl.DisplayNames([document.documentElement.lang || 'ja'], { type: 'language' }).of(code) ?? code;
+    return new Intl.DisplayNames([UI_LANG], { type: 'language' }).of(code) ?? code;
   } catch {
     return languageName(code);
   }
@@ -321,14 +346,14 @@ function applyTranslationControls(): void {
   const effective = isTranslationEffective(view, demo);
   const displayMode = effectiveDisplayMode(view, demo);
 
-  el.btnTranslation.textContent = demo ? '翻訳: ON（デモ）' : `翻訳: ${effective ? 'ON' : 'OFF'}`;
+  el.btnTranslation.textContent = demo ? S.header.translationDemo : S.header.translation(effective);
   el.btnTranslation.setAttribute('aria-pressed', String(effective));
   el.btnTranslation.disabled = demo;
   el.btnTranslation.title = demo
-    ? 'デモではダミーの翻訳を表示しています'
+    ? S.header.translationDemoTitle
     : hasAnthropicKey(settings)
-      ? `翻訳モード: ${settings.translationMode === 'haiku_opus' ? 'Haiku → Opus 2 段階' : settings.translationMode === 'haiku_only' ? 'Haiku 単段' : 'OFF'}`
-      : 'Anthropic API キー未設定（クリックで設定を開く）';
+      ? S.header.translationModeTitle[settings.translationMode]
+      : S.header.translationNoKeyTitle;
 
   for (const b of displayButtons) {
     const mode = oneOf(b.dataset.display, DISPLAY_MODES, 'original_only');
@@ -429,8 +454,8 @@ function updateSessionBar(): void {
     el.sessionStats.textContent = T.segments(countSegments(s.blocks));
     el.sessionStats.title = '';
   } else {
-    el.sessionStats.textContent = `${T.segments(countSegments(s.blocks))} ・ ${T.cost(s.usage.estimatedCostUsd)}`;
-    el.sessionStats.title = `${formatDateTime(s.createdAtMs)} ・ ${T.costTitle(formatDuration(s.usage.sttAudioSeconds), s.usage.estimatedCostUsd)}`;
+    el.sessionStats.textContent = `${T.segments(countSegments(s.blocks))}${T.separator}${T.cost(s.usage.estimatedCostUsd)}`;
+    el.sessionStats.title = `${formatDateTime(s.createdAtMs)}${T.separator}${T.costTitle(formatDuration(s.usage.sttAudioSeconds), s.usage.estimatedCostUsd)}`;
   }
   el.btnCloseView.hidden = mode !== 'viewing';
   // デモの会話は書き出さない（保存しない会話のため）
@@ -509,22 +534,14 @@ controller.subscribe((e) => {
 
 // ------------------------------------------------------------------ デモ（Phase 2 / Step 1。保存しない）
 
-const STATUS_LABEL: Record<ConnectionStatus, string> = {
-  idle: '○ 待機中',
-  connecting: '◌ 接続中…',
-  connected: '● 文字起こし中',
-  reconnecting: '◌ 再接続中…',
-  error: '× エラー',
-};
-
 function setConnStatus(status: ConnectionStatus, detail?: string): void {
-  let label = STATUS_LABEL[status];
-  if (status === 'connected' && stt) label = '● 再生中（デモ）';
+  let label: string = S.status[status];
+  if (status === 'connected' && stt) label = S.status.demoPlaying;
   // 記録中の idle は、無音が続いて切断され、次の発話を待っている状態
-  else if (status === 'idle' && recorder) label = '○ 無音待機中';
+  else if (status === 'idle' && recorder) label = S.status.standby;
   el.connStatus.textContent = label;
   el.connStatus.className = `conn-status st-${status}`;
-  el.connStatus.title = detail ?? '接続ステータス';
+  el.connStatus.title = detail ?? S.status.title;
   // 接続が切れてつなぎ直している間は、赤い帯で知らせる（無音のあとのふつうの再接続は理由がないので出さない）
   if (status === 'reconnecting' && detail && recorder) {
     banners.show('stt-reconnect', 'error', S.banners.reconnectBody(detail), { title: S.banners.reconnectTitle });
@@ -574,8 +591,8 @@ function createEngine(sessionId: string, kind: 'anthropic' | 'mock'): Translatio
       addUsage: (delta) => {
         if (kind === 'anthropic') addUsage(sessionId, delta);
       },
-      onDraftError: showError('tr-draft', '翻訳（Haiku 仮訳）のエラー'),
-      onRefineError: showError('tr-refine', '翻訳の精製（Opus）のエラー'),
+      onDraftError: showError('tr-draft', S.banners.draftLabel),
+      onRefineError: showError('tr-refine', S.banners.refineLabel),
     },
     // ダミーの翻訳はキーを使わない（デモの設定のキーの欄は空）
     { keyless: kind === 'mock' }
@@ -607,7 +624,7 @@ async function startDummy(): Promise<void> {
     for (const key of TRANSLATION_BANNERS) banners.dismiss(key);
     const engine = createEngine(session.sessionId, 'mock');
     dummyEngine = engine;
-    const adapter = new DummySttAdapter({ speed: () => speed, onFinished: () => stopDummy() });
+    const adapter = new DummySttAdapter({ speed: () => speed, onFinished: () => stopDummy(), script: demoScript(demoTarget()) });
     stt = adapter;
     updateView();
     await adapter.connect({
@@ -617,7 +634,7 @@ async function startDummy(): Promise<void> {
         onPartial: (p) => controller.setPartial(p),
         onCommitted: (seg) => handleCommitted(seg, engine),
         onStatusChange: setConnStatus,
-        onError: (err) => banners.show('stt', 'error', `文字起こしエラー: ${err.message}`),
+        onError: (err) => banners.show('stt', 'error', S.banners.sttError(err.message)),
       },
     });
   } catch (e) {
@@ -737,7 +754,7 @@ async function startRecording(showGuide = false): Promise<void> {
           addUsage(sessionId, { sttAudioSeconds: seconds, estimatedCostUsd: sttCostUsd(seconds, withKeyterms) }),
         // 音声を捨てた警告は記録の終了後も残るため、どの記録についての警告かを文の頭に付ける（再々監査 N-e）
         onWarning: (key, message) =>
-          showRecWarning(key, message && (key === 'stt-buffer' || key === 'stt-discarded') ? `「${session.title}」: ${message}` : message),
+          showRecWarning(key, message && (key === 'stt-buffer' || key === 'stt-discarded') ? S.recording.warningFor(session.title, message) : message),
         onEnded: (reason) => {
           finishRecording(rec);
           banners.show('rec-ended', 'error', S.banners.recEndedBody(reason), {
@@ -810,6 +827,21 @@ async function stopRecording(): Promise<void> {
   }
 }
 
+// ------------------------------------------------------------------ 表示の言語（Phase 2 / Step 6）
+
+/** 表示の言語を変えられるか。閲覧専用のタブは保存しない。記録中は、読み込み直すと記録が止まるので変えない（計画 §2 の 3） */
+function canChangeUiLanguage(): boolean {
+  return !readOnly && !recorder && !recordBusy && !recordStopping;
+}
+
+/**
+ * 保存した表示の言語が今の画面の言語と違えば、ページを読み込み直す（実行中に辞書は変えない）。
+ * 「auto」と、ブラウザの言語と同じ言語を選び直したときなど、画面の言語が変わらないときは読み込み直さない
+ */
+function reloadIfLanguageChanged(): void {
+  if (resolveUiLanguage(settings.ui.language, browserLanguages()) !== UI_LANG) location.reload();
+}
+
 // ------------------------------------------------------------------ パネル・履歴
 
 /** 保存している会議をすべて読み込む（「すべて書き出す」） */
@@ -838,13 +870,17 @@ const settingsModal = initSettingsModal({
   onSave: (next, quality) => {
     if (readOnly) return false;
     saveLastOnMode(quality);
+    // 記録中は表示の言語を変えない（設定画面でも選べなくしてある。念のためここでも今の値に戻す）
+    if (!canChangeUiLanguage()) next = { ...next, ui: { ...next.ui, language: settings.ui.language } };
     // 保存は 1 回だけ（Step 2 監査 N-6）。失敗したら false を返し、設定画面に失敗を出す
     if (!saveSettings(next)) return false;
     applySettings(next);
+    reloadIfLanguageChanged();
     return true;
   },
   countSessions: () => repo.listSessions().then((l) => l.length, () => null),
   canDeleteAll: () => !readOnly && !recorder && !recordBusy && !stt,
+  canChangeLanguage: canChangeUiLanguage,
   onExportAll: async () => downloadAllSessionsJson(await loadAllSessions()),
   onDeleteAll: deleteKeysAndRecords,
 });
@@ -858,7 +894,7 @@ function exportSession(session: MeetingSession, format: 'json' | 'md'): void {
 function settleShownTranslations(): void {
   controller.settleShownTranslations().catch((e: unknown) => {
     const message = e instanceof Error ? e.message : String(e);
-    banners.show('settle', 'error', `翻訳状態の表示の更新に失敗しました。「閲覧を閉じる」を押してから、履歴でこの会議を開き直してください: ${message}`);
+    banners.show('settle', 'error', S.banners.settleFailed(message));
   });
 }
 
@@ -915,6 +951,18 @@ const keyPanel = initKeyPanel({
 const welcome = initWelcome({
   onSetKey: () => {
     if (!readOnly) keyPanel.open();
+  },
+  getLanguage: () => settings.ui.language,
+  onLanguageChange: (language) => {
+    if (!canChangeUiLanguage()) return false;
+    const next: AppSettings = { ...settings, ui: { ...settings.ui, language } };
+    if (!saveSettings(next)) {
+      banners.show('settings', 'error', S.uiLanguage.saveFailed, { title: S.banners.settingsTitle });
+      return false;
+    }
+    settings = next;
+    reloadIfLanguageChanged();
+    return true;
   },
   onDemo: () => {
     if (!readOnly && !stt) void startDummy();
@@ -1062,6 +1110,7 @@ updateSessionBar();
 setConnStatus('idle');
 el.btnSettings.disabled = true;
 welcome.setKeyButton.disabled = true;
+welcome.languageSelect.disabled = true;
 void claimPrimaryTab(() => {
   // 主タブが閉じられて、このタブが主タブになった。閲覧専用の間に保存された設定を読み込み直す
   readOnly = false;

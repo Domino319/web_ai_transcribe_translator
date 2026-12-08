@@ -7,6 +7,7 @@
  * @security API キーは x-api-key ヘッダーにだけ載せる。キー・訳文・原文をログに出さない。
  *           エラーメッセージにはサーバーが返した error.message（キーを含まない）だけを使う。
  */
+import { S } from '../ui/strings';
 
 /** §3.1（2026-11-29 時点の最新版。日付サフィックスなしの固定スナップショット） */
 export const HAIKU_MODEL = 'claude-haiku-5-5';
@@ -123,32 +124,33 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 
 /** §3.6 の表から、ユーザーに見せる説明 */
 function describeHttpError(status: number, errorType: string | null, serverMessage: string | null): string {
-  const detail = serverMessage ? `: ${serverMessage}` : '';
+  const A = S.anthropic;
+  const detail = serverMessage ? A.detail(serverMessage) : '';
   // §3.2: ZDR 組織はブラウザから呼べない（キーが有効でも 401）。キー不正と区別して表示する
   if (status === 401 && serverMessage?.startsWith('CORS requests are not allowed for this Organization')) {
-    return 'この Anthropic の組織はブラウザからの利用が許可されていません（ゼロデータ保持の組織など）。キーは有効でも翻訳できません';
+    return A.corsOrg;
   }
   switch (status) {
     // 確認先（どこを見れば直るか）を添える。翻訳を止めたことはエンジンが書き足す
     case 400:
-      return `リクエストが拒否されました${detail}。支出上限に達した可能性があります。Anthropic のコンソールで確認できます`;
+      return A.http400(detail);
     case 401:
-      return `Anthropic API キーが無効です${detail}。API キーを確認してください`;
+      return A.http401(detail);
     case 402:
-      return `Anthropic の支払い情報に問題があります（残高不足など）${detail}。Anthropic のコンソールで残高を確認してください`;
+      return A.http402(detail);
     case 403:
-      return `Anthropic API の権限がありません${detail}。API キーを確認してください`;
+      return A.http403(detail);
     case 404:
-      return `Anthropic API の対象が見つかりません${detail}`;
+      return A.http404(detail);
     case 413:
-      return `翻訳リクエストが大きすぎます${detail}`;
+      return A.http413(detail);
     case 429:
       // 止めた理由・再開の見込み（支出上限の可能性など）は、エンジンが retry-after の有無で書き足す
-      return `Anthropic API のレート制限です${detail}`;
+      return A.http429(detail);
     case 529:
-      return `Anthropic API が過負荷です${detail}`;
+      return A.http529(detail);
     default:
-      return `Anthropic API エラー（HTTP ${status}${errorType ? ` ${errorType}` : ''}）${detail}`;
+      return A.httpOther(status, errorType, detail);
   }
 }
 
@@ -204,7 +206,7 @@ async function sendOnce(req: MessagesRequest): Promise<MessagesResponse> {
     clearTimeout(timer);
     const timedOut = e instanceof DOMException && e.name === 'AbortError';
     throw new RetryableError(
-      new AnthropicError('transient', timedOut ? `Anthropic API の応答が ${req.timeoutMs / 1000} 秒以内にありませんでした` : 'Anthropic API に接続できませんでした（ネットワークエラー）'),
+      new AnthropicError('transient', timedOut ? S.anthropic.timeout(req.timeoutMs / 1000) : S.anthropic.network),
       null
     );
   }
@@ -232,7 +234,7 @@ async function sendOnce(req: MessagesRequest): Promise<MessagesResponse> {
     throw new AnthropicError(isFatalStatus(res.status) ? 'fatal' : 'transient', message, res.status, errorType, null, pause);
   }
 
-  if (!isObject(json)) throw new AnthropicError('unusable', 'Anthropic API の応答を読めませんでした', res.status);
+  if (!isObject(json)) throw new AnthropicError('unusable', S.anthropic.unreadable, res.status);
   const usageJson = isObject(json.usage) ? json.usage : {};
   const usage: MessagesUsage = {
     inputTokens: num(usageJson, 'input_tokens'),
@@ -244,10 +246,10 @@ async function sendOnce(req: MessagesRequest): Promise<MessagesResponse> {
   // §3.5: refusal（HTTP 200）と max_tokens は翻訳失敗として扱う。どちらも課金されるため使用量を付けて投げる（W-3）
   const stopReason = str(json, 'stop_reason');
   if (stopReason === 'refusal') {
-    throw new AnthropicError('unusable', 'Claude が翻訳を拒否しました（refusal）', res.status, null, { model, usage });
+    throw new AnthropicError('unusable', S.anthropic.refusal, res.status, null, { model, usage });
   }
   if (stopReason === 'max_tokens') {
-    throw new AnthropicError('unusable', '訳文が出力の上限（max_tokens）で途切れました', res.status, null, { model, usage });
+    throw new AnthropicError('unusable', S.anthropic.maxTokens, res.status, null, { model, usage });
   }
 
   const parts: string[] = [];

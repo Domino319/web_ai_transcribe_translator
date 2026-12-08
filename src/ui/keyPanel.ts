@@ -61,6 +61,7 @@ export function initKeyPanel(opts: {
   onSave: (keys: KeyPanelResult) => boolean;
 }): KeyPanel {
   const dialog = byId('key-dialog', HTMLDialogElement);
+  dialog.setAttribute('aria-label', T.title);
 
   const elKey = secretInput('key-el');
   const anKey = secretInput('key-an');

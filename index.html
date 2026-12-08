@@ -1,11 +1,13 @@
 <!doctype html>
 <html lang="ja">
+  <!-- lang は起動時に表示の言語へ書き換える（src/main.ts）。画面の文言は src/ui/strings.ts の辞書から入れる（Phase 2 / Step 6） -->
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="referrer" content="no-referrer" />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect width=%2216%22 height=%2216%22 rx=%223%22 fill=%22%232f6fdb%22/%3E%3C/svg%3E" />
-    <meta name="description" content="Web 会議の声を、話者ごとにその場で文字起こし。必要なら翻訳も。自分の API キーで動き、キーも会議の記録も運営者のサーバーには保存しません。" />
+    <!-- 説明は日本語と英語を並べる（検索エンジンは JS を実行しない場合があり、表示の言語で書き換えないため。Phase 2 / Step 6） -->
+    <meta name="description" content="Web 会議の声を、話者ごとにその場で文字起こし。必要なら翻訳も。自分の API キーで動き、キーも会議の記録も運営者のサーバーには保存しません。 / Live, speaker-by-speaker transcription of web meetings, with optional translation. Runs on your own API keys; neither your keys nor your transcripts are stored on the operator’s servers." />
     <title>Vertalingo</title>
   </head>
   <body>
@@ -14,32 +16,32 @@
       <header class="app-header">
         <div class="hdr-group">
           <span class="brand">Vertalingo</span>
-          <span id="conn-status" class="conn-status st-idle" title="接続ステータス">○ 待機中</span>
+          <span id="conn-status" class="conn-status st-idle"></span>
           <span id="rec-elapsed" class="rec-elapsed" hidden></span>
           <button id="btn-record" type="button" class="btn btn-rec"></button>
         </div>
 
         <div id="audio-group" class="hdr-group audio-group" role="group" hidden>
-          <span class="meters" title="音量（会議音声／マイク）">
-            <span class="meter-row"><span class="meter-label">会議</span><span class="meter"><span id="meter-tab" class="meter-bar"></span></span></span>
-            <span class="meter-row"><span class="meter-label">マイク</span><span class="meter"><span id="meter-mic" class="meter-bar"></span></span></span>
+          <span id="meters" class="meters">
+            <span class="meter-row"><span id="meter-label-tab" class="meter-label"></span><span class="meter"><span id="meter-tab" class="meter-bar"></span></span></span>
+            <span class="meter-row"><span id="meter-label-mic" class="meter-label"></span><span class="meter"><span id="meter-mic" class="meter-bar"></span></span></span>
           </span>
-          <span id="vad-lamp" class="vad-lamp" title="発話検知（送信中に点灯）"></span>
+          <span id="vad-lamp" class="vad-lamp"></span>
         </div>
 
         <div class="hdr-group">
           <button id="btn-mic" type="button" class="btn toggle hdr-rec-only" aria-pressed="true"></button>
-          <button id="btn-translation" type="button" class="btn toggle" aria-pressed="false">翻訳: OFF</button>
+          <button id="btn-translation" type="button" class="btn toggle" aria-pressed="false"></button>
         </div>
 
-        <div class="hdr-group seg-group" role="group" aria-label="表示モード">
-          <button type="button" class="btn seg-btn" data-display="dual">原文+翻訳</button>
-          <button type="button" class="btn seg-btn" data-display="translation_only">翻訳のみ</button>
-          <button type="button" class="btn seg-btn" data-display="original_only">原文のみ</button>
+        <div id="display-group" class="hdr-group seg-group" role="group">
+          <button type="button" class="btn seg-btn" data-display="dual"></button>
+          <button type="button" class="btn seg-btn" data-display="translation_only"></button>
+          <button type="button" class="btn seg-btn" data-display="original_only"></button>
         </div>
 
         <div class="hdr-group hdr-right">
-          <button id="btn-follow" type="button" class="btn" title="自動スクロール追従の停止／再開">⏸ 追従停止</button>
+          <button id="btn-follow" type="button" class="btn"></button>
           <div class="menu-wrap">
             <button id="btn-export-menu" type="button" class="btn"></button>
             <div id="export-menu" class="menu" role="menu" hidden>
@@ -67,7 +69,7 @@
       <div id="banners" class="banners" aria-live="polite"></div>
 
       <div id="demo-bar" class="demo-bar" hidden>
-        <span class="demo-badge">デモ</span>
+        <span id="demo-badge" class="demo-badge"></span>
         <span id="demo-text" class="demo-text"></span>
         <select id="dummy-speed" class="select">
           <option value="1">×1</option>
@@ -94,17 +96,17 @@
       <main id="timeline-wrap" class="timeline-wrap">
         <div id="timeline" class="timeline mode-original_only fs-md" tabindex="0">
           <div class="col-heads" aria-hidden="true">
-            <div class="col-head col-head-orig">原文 (Original)</div>
-            <div class="col-head col-head-trans">翻訳 (Translation)</div>
+            <div id="col-head-orig" class="col-head col-head-orig"></div>
+            <div id="col-head-trans" class="col-head col-head-trans"></div>
           </div>
           <div id="timeline-list" class="timeline-list"></div>
         </div>
-        <button id="new-badge" type="button" class="new-badge" hidden>↓ 新着の発言があります</button>
+        <button id="new-badge" type="button" class="new-badge" hidden></button>
       </main>
     </div>
 
     <!-- アプリの上に開くパネル（中身は src/ui/ の各ファイルで作る） -->
-    <dialog id="key-dialog" class="dialog key-dialog" aria-label="文字起こしのキーを設定"></dialog>
+    <dialog id="key-dialog" class="dialog key-dialog"></dialog>
     <dialog id="settings-dialog" class="dialog settings-dialog"></dialog>
     <dialog id="capture-dialog" class="dialog capture-dialog"></dialog>
     <dialog id="history-dialog" class="dialog drawer"></dialog>

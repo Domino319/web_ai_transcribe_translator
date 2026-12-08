@@ -6,6 +6,7 @@
  */
 import type { SttCallbacks, SttProviderAdapter, UtteranceSegment } from '../types/contracts';
 import { newId } from '../utils/format';
+import { S } from '../ui/strings';
 import { DUMMY_SCRIPT, type DummyLine } from './dummyScript';
 
 const PARTIAL_INTERVAL_MS = 140;
@@ -52,7 +53,7 @@ export class DummySttAdapter implements SttProviderAdapter {
     params.callbacks.onStatusChange('connecting');
     await new Promise((r) => setTimeout(r, 250));
     if (!this.callbacks) return; // connect 中に disconnect された
-    params.callbacks.onStatusChange('connected', 'ダミー会話を再生中');
+    params.callbacks.onStatusChange('connected', S.demo.statusDetail);
     this.playLine(0);
   }
 

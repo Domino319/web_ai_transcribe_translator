@@ -6,11 +6,13 @@
  *   - GET  /api/health: 疎通確認
  *   - POST /api/elevenlabs/token: ElevenLabs 単回利用トークン発行の中継（docs/api_spec_verified.md §1）。接続元の IP ごとに回数を制限する
  *
+ * エラーは種類（code・detail・upstreamStatus）だけを返し、画面の文は作らない（Phase 2 / Step 6。Step 1 の再監査 N-a）。
+ * 文は画面の側（src/stt/tokenClient.ts）が表示の言語の辞書から選ぶ。このファイルは src/ui/strings.ts を読み込まない。
+ *
  * @security リクエストヘッダー・ボディ・API キー・上流のレスポンス本文を console.log 等で出力しないこと。
  *   エラーメッセージにも埋め込まない（CLAUDE.md §3-1）。キーはこのリクエストの処理中だけメモリ上で扱う。
  */
-import type { ApiErrorResponse, ElevenLabsTokenResponse } from '../types/contracts';
-import { S } from '../ui/strings';
+import type { ApiErrorCode, ApiErrorDetail, ApiErrorResponse, ElevenLabsTokenResponse } from '../types/contracts';
 
 interface Env {
   ASSETS: Fetcher;
@@ -38,8 +40,19 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
-function apiError(status: number, code: ApiErrorResponse['code'], error: string): Response {
-  const body: ApiErrorResponse = { error, code };
+/**
+ * 古い版のタブ向けの英語の短い固定文（contracts.ts の ApiErrorResponse の error。新しい画面は表示に使わない）。
+ * キー・上流の本文は入れない（CLAUDE.md §3-1）
+ */
+const LEGACY_ERROR_TEXT: Readonly<Record<ApiErrorCode, string>> = {
+  MISSING_API_KEY: 'No ElevenLabs API key was provided.',
+  UPSTREAM_AUTH_FAILED: 'ElevenLabs rejected the API key.',
+  UPSTREAM_ERROR: 'Could not get a token from ElevenLabs.',
+  RATE_LIMITED: 'Too many requests. Please wait a moment and try again.',
+};
+
+function apiError(status: number, code: ApiErrorCode, extra: { detail?: ApiErrorDetail; upstreamStatus?: number } = {}): Response {
+  const body: ApiErrorResponse = { code, ...extra, error: LEGACY_ERROR_TEXT[code] };
   return json(body, status);
 }
 
@@ -82,12 +95,12 @@ async function isRateLimited(request: Request, env: Env): Promise<boolean> {
 
 async function issueElevenLabsToken(request: Request, env: Env): Promise<Response> {
   if (await isRateLimited(request, env)) {
-    const res = apiError(429, 'RATE_LIMITED', S.worker.rateLimited);
+    const res = apiError(429, 'RATE_LIMITED');
     res.headers.set('retry-after', String(RATE_LIMIT_PERIOD_S));
     return res;
   }
   const apiKey = request.headers.get(API_KEY_HEADER)?.trim() ?? '';
-  if (!apiKey) return apiError(400, 'MISSING_API_KEY', 'ElevenLabs API キーが指定されていません。');
+  if (!apiKey) return apiError(400, 'MISSING_API_KEY');
 
   let upstream: Response;
   try {
@@ -96,28 +109,28 @@ async function issueElevenLabsToken(request: Request, env: Env): Promise<Respons
       headers: { 'xi-api-key': apiKey },
     });
   } catch {
-    return apiError(502, 'UPSTREAM_ERROR', 'ElevenLabs に接続できませんでした。');
+    return apiError(502, 'UPSTREAM_ERROR', { detail: 'UPSTREAM_UNREACHABLE' });
   }
 
   // キーの一覧に出る ID を貼り付けた（HTTP 400。docs/phase2_research.md §3）。再試行しても直らないので、キーの拒否として返す
   if (upstream.status === 400 && (await isKeyIdUsedAsKey(upstream))) {
-    return apiError(401, 'UPSTREAM_AUTH_FAILED', S.worker.keyIdUsedAsKey);
+    return apiError(401, 'UPSTREAM_AUTH_FAILED', { detail: 'KEY_ID_USED_AS_KEY' });
   }
   if (upstream.status === 401 || upstream.status === 403) {
-    return apiError(401, 'UPSTREAM_AUTH_FAILED', `ElevenLabs が API キーを拒否しました（HTTP ${upstream.status}）。`);
+    return apiError(401, 'UPSTREAM_AUTH_FAILED', { upstreamStatus: upstream.status });
   }
   if (!upstream.ok) {
-    return apiError(502, 'UPSTREAM_ERROR', `ElevenLabs のトークン発行に失敗しました（HTTP ${upstream.status}）。`);
+    return apiError(502, 'UPSTREAM_ERROR', { upstreamStatus: upstream.status });
   }
 
   let data: unknown;
   try {
     data = await upstream.json();
   } catch {
-    return apiError(502, 'UPSTREAM_ERROR', 'ElevenLabs の応答を読み取れませんでした。');
+    return apiError(502, 'UPSTREAM_ERROR', { detail: 'UPSTREAM_UNREADABLE' });
   }
   if (typeof data !== 'object' || data === null || !('token' in data) || typeof data.token !== 'string' || !data.token) {
-    return apiError(502, 'UPSTREAM_ERROR', 'ElevenLabs の応答にトークンがありませんでした。');
+    return apiError(502, 'UPSTREAM_ERROR', { detail: 'UPSTREAM_NO_TOKEN' });
   }
   const body: ElevenLabsTokenResponse = {
     token: data.token,

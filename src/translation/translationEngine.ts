@@ -27,6 +27,7 @@ import type {
 import type { SegmentTranslationPatch } from '../storage/sessionBlocks';
 import { AnthropicError, HAIKU_MODEL, OPUS_MODEL } from './anthropicClient';
 import { translationCostUsd } from './pricing';
+import { S } from '../ui/strings';
 
 /** 同じ話者の発言が続いている間、新しい発言がこの時間なければ、ためた分を精製に送る */
 export const BATCH_IDLE_MS = 6000;
@@ -89,11 +90,6 @@ class Limiter {
       this.queue.shift()?.();
     }
   }
-}
-
-/** 一時停止の時間を表示用に（60000 → 「1 分」、30000 → 「30 秒」） */
-function durationLabel(ms: number): string {
-  return ms >= 60_000 && ms % 60_000 === 0 ? `${ms / 60_000} 分` : `${Math.ceil(ms / 1000)} 秒`;
 }
 
 function messageOf(e: unknown): string {
@@ -302,7 +298,7 @@ export class TranslationEngine {
     } catch (e) {
       this.addBilledUsage(e, 'refine');
       const message = this.noteFailure(e, settings);
-      keepDraft(`精製に失敗したため仮訳を表示しています: ${message}`);
+      keepDraft(S.translationEngine.refineFailed(message));
       this.hooks.onRefineError(message);
       return;
     }
@@ -315,7 +311,7 @@ export class TranslationEngine {
     for (const it of items) {
       const text = res.refinedBySegmentId[it.segmentId];
       if (!text) {
-        this.hooks.patch(it.segmentId, { translationStatus: 'draft_ready', translationError: '精製の結果にこの発言が含まれていなかったため、仮訳を表示しています' });
+        this.hooks.patch(it.segmentId, { translationStatus: 'draft_ready', translationError: S.translationEngine.missingInRefine });
         continue;
       }
       it.refined = text;
@@ -367,7 +363,7 @@ export class TranslationEngine {
       this.fatal = null;
       return null;
     }
-    return `翻訳を一時停止中（${this.fatal.message}）。${this.fatal.note}`;
+    return S.translationEngine.paused(this.fatal.message, this.fatal.note);
   }
 
   /**
@@ -380,20 +376,19 @@ export class TranslationEngine {
     const apiKey = settings.apiKeys.anthropicApiKey;
     if (e.kind === 'fatal') {
       // 確認先（キー・残高・支出上限）はエラー文に入っている。キーを変えるとすぐ再開する動きは残すが、案内はしない
-      const every = `${durationLabel(FATAL_PAUSE_MS)}ごとに確認`;
-      this.fatal = { apiKey, message, untilMs: Date.now() + FATAL_PAUSE_MS, note: `${every}しています` };
-      return `${message}。翻訳を止めています（${every}）`;
+      const T = S.translationEngine;
+      const every = T.every(FATAL_PAUSE_MS);
+      this.fatal = { apiKey, message, untilMs: Date.now() + FATAL_PAUSE_MS, note: T.checking(every) };
+      return T.stopped(message, every);
     }
     if (e.pause) {
       const retryAfter = e.pause.retryAfterMs;
       // retry-after あり: 一時的な送りすぎ。その時間で治る
       // retry-after なし: 月間の支出上限の可能性（§3.6: 解除されるまで続く）。FATAL_PAUSE_MS ごとに確かめる
       const note =
-        retryAfter !== null
-          ? `${durationLabel(retryAfter)}後に自動で再開します`
-          : `支出上限に達した可能性があります。解除されるまで翻訳は止まります（${durationLabel(FATAL_PAUSE_MS)}ごとに確認）。上限は Anthropic のコンソールで確認できます`;
+        retryAfter !== null ? S.translationEngine.resumeAfter(retryAfter) : S.translationEngine.spendLimit(FATAL_PAUSE_MS);
       this.fatal = { apiKey, message, untilMs: Date.now() + (retryAfter ?? FATAL_PAUSE_MS), note };
-      return `${message}。${note}`;
+      return S.translationEngine.withNote(message, note);
     }
     return message;
   }

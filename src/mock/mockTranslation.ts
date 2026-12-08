@@ -6,7 +6,7 @@
  * 短文フィルタ・ターン集約を費用をかけずに画面で確かめるために使う（Step 3）。
  */
 import type { AppSettings, TranslationProviderAdapter, TranslationResult } from '../types/contracts';
-import { DUMMY_SCRIPT, type DummyLine } from './dummyScript';
+import { DUMMY_SCRIPT, DUMMY_SCRIPT_EN, type DummyLine } from './dummyScript';
 
 export const MOCK_DRAFT_MODEL = 'mock-haiku';
 export const MOCK_REFINE_MODEL = 'mock-opus';
@@ -58,14 +58,17 @@ export function translationSettingsReader(
   return () => demoSettings(readSettings(), readDemoTarget());
 }
 
-function findLine(originalText: string): DummyLine | undefined {
-  return DUMMY_SCRIPT.find((l) => l.text === originalText);
+/** 2 つの台本に同じ文（中国語の発言など）があるので、翻訳先の訳文を持つ行を先に探す */
+function findLine(originalText: string, target: string): DummyLine | undefined {
+  const all = [...DUMMY_SCRIPT, ...DUMMY_SCRIPT_EN];
+  return all.find((l) => l.text === originalText && l.translations?.[target as 'ja' | 'en']) ?? all.find((l) => l.text === originalText);
 }
 
 function dummyTranslation(line: DummyLine | undefined, original: string, target: string, kind: 'draft' | 'refined'): string {
   const t = line?.translations?.[target as 'ja' | 'en'];
   if (t) return t[kind];
-  return `[ダミー訳→${target}] ${original}`;
+  // 訳文を用意していない組み合わせ（ふつうは起きない）。どちらの画面でも読めるよう、言語に依らない印にする
+  return `[demo → ${target}] ${original}`;
 }
 
 export class MockTranslationProvider implements TranslationProviderAdapter {
@@ -73,7 +76,7 @@ export class MockTranslationProvider implements TranslationProviderAdapter {
 
   async translateDraft(params: Parameters<TranslationProviderAdapter['translateDraft']>[0]): Promise<TranslationResult> {
     await wait(jitter(350, 900) / this.speed());
-    const line = findLine(params.text);
+    const line = findLine(params.text, params.targetLanguage);
     const translatedText = dummyTranslation(line, params.text, params.targetLanguage, 'draft');
     return {
       translatedText,
@@ -91,7 +94,7 @@ export class MockTranslationProvider implements TranslationProviderAdapter {
     let inputTokens = 600;
     let outputTokens = 0;
     for (const s of params.segments) {
-      const text = dummyTranslation(findLine(s.originalText), s.originalText, params.targetLanguage, 'refined');
+      const text = dummyTranslation(findLine(s.originalText, params.targetLanguage), s.originalText, params.targetLanguage, 'refined');
       refinedBySegmentId[s.segmentId] = text;
       inputTokens += roughTokens(s.originalText);
       outputTokens += roughTokens(text);

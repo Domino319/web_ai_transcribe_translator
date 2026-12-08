@@ -256,7 +256,8 @@ const idUsed = await callWorker(400, {
   detail: { type: 'authentication_error', code: 'invalid_api_key', status: 'api_key_id_used_as_api_key', message: 'API key ID used as API key' },
 });
 check('Worker: キーの ID はキーの拒否（401・UPSTREAM_AUTH_FAILED）として返す', idUsed.status === 401 && idUsed.text.includes('UPSTREAM_AUTH_FAILED'), idUsed.text);
-check('Worker: キーの ID だと分かる説明', idUsed.text.includes('キーの ID') && idUsed.text.includes('sk_'));
+// 文は画面の側が選ぶ（Phase 2 / Step 6）。Worker は理由（detail）だけを返す
+check('Worker: キーの ID だと分かる理由（detail: KEY_ID_USED_AS_KEY）', idUsed.text.includes('"detail":"KEY_ID_USED_AS_KEY"'), idUsed.text);
 check('Worker: 応答にキーの値を含めない', !idUsed.text.includes(KEY_ID));
 const other400 = await callWorker(400, { detail: { status: 'something_else' } });
 check('Worker: ほかの 400 はこれまでどおり上流のエラー', other400.status === 502 && other400.text.includes('UPSTREAM_ERROR') && !other400.text.includes(KEY_ID), other400.text);

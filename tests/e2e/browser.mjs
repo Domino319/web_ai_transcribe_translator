@@ -22,6 +22,8 @@ export async function openBrowser({ extraArgs = [] } = {}) {
     '--no-first-run',
     '--no-default-browser-check',
     '--window-size=1400,900',
+    // 表示の言語はブラウザの言語で決まる（Phase 2 / Step 6）。既存の確認は日本語の画面で行うので、指定がなければ日本語にする
+    ...(extraArgs.some((a) => a.startsWith('--lang=')) ? [] : ['--lang=ja-JP']),
     ...extraArgs,
     'about:blank',
   ]);

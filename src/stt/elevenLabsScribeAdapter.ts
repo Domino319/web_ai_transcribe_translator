@@ -18,6 +18,7 @@
  * @security 発話本文・トークン・keyterms をログに出さない（diag にはメタデータのみ渡す）。
  */
 import type { PartialUtterance, SttCallbacks, SttProviderAdapter, UtteranceSegment } from '../types/contracts';
+import { S } from '../ui/strings';
 import { newId } from '../utils/format';
 import { diag, diagWarn, isDiagEnabled } from './diag';
 import { normalizeLanguageCode } from './languageCode';
@@ -78,23 +79,28 @@ export class ScribeSessionError extends Error {
   }
 }
 
-/** §2.4 エラーイベント → 再接続方針と表示文 */
-const ERROR_EVENTS: Readonly<Record<string, { retry: ScribeRetry; label: string }>> = {
-  auth_error: { retry: 'none', label: '認証に失敗しました（API キー・トークンを確認してください）' },
-  quota_exceeded: { retry: 'none', label: 'ElevenLabs の利用枠を超えました' },
-  unaccepted_terms: { retry: 'none', label: 'ElevenLabs で Scribe の利用規約に同意してください' },
-  invalid_request: { retry: 'none', label: '接続パラメータが拒否されました' },
-  input_error: { retry: 'none', label: '音声データの形式が拒否されました' },
-  chunk_size_exceeded: { retry: 'none', label: '音声チャンクが大きすぎます' },
-  commit_throttled: { retry: 'backoff', label: 'コミットが多すぎます' },
-  rate_limited: { retry: 'backoff', label: 'レート制限されました' },
-  queue_overflow: { retry: 'backoff', label: 'サーバーが混雑しています' },
-  resource_exhausted: { retry: 'backoff', label: 'サーバーのリソースが不足しています' },
-  session_time_limit_exceeded: { retry: 'immediate', label: 'セッションの最大時間に達しました' },
-  insufficient_audio_activity: { retry: 'on_speech', label: '音声のない状態が続いたため切断されました' },
-  transcriber_error: { retry: 'backoff', label: '文字起こしサーバーでエラーが発生しました' },
-  error: { retry: 'backoff', label: 'エラーが発生しました' },
+/** §2.4 エラーイベント → 再接続方針。表示文は表示の言語の辞書（S.stt.events）から選ぶ（Phase 2 / Step 6） */
+type ErrorEventType = keyof typeof S.stt.events;
+const ERROR_EVENTS: Readonly<Record<ErrorEventType, ScribeRetry>> = {
+  auth_error: 'none',
+  quota_exceeded: 'none',
+  unaccepted_terms: 'none',
+  invalid_request: 'none',
+  input_error: 'none',
+  chunk_size_exceeded: 'none',
+  commit_throttled: 'backoff',
+  rate_limited: 'backoff',
+  queue_overflow: 'backoff',
+  resource_exhausted: 'backoff',
+  session_time_limit_exceeded: 'immediate',
+  insufficient_audio_activity: 'on_speech',
+  transcriber_error: 'backoff',
+  error: 'backoff',
 };
+
+function isErrorEventType(type: string): type is ErrorEventType {
+  return Object.hasOwn(ERROR_EVENTS, type);
+}
 
 // ------------------------------------------------------------------ JSON 読み取り（any を使わない）
 
@@ -243,14 +249,14 @@ export class ElevenLabsScribeAdapter implements SttProviderAdapter {
     return new Promise<void>((resolve, reject) => {
       this.abortConnect = () => {
         this.abortConnect = null;
-        reject(new ScribeSessionError('aborted', '接続を中止しました', 'none'));
+        reject(new ScribeSessionError('aborted', S.stt.aborted, 'none'));
       };
       let ws: WebSocket;
       try {
         ws = new WebSocket(buildScribeUrl(params.singleUseToken, params.keyterms));
       } catch {
         this.abortConnect = null;
-        reject(new ScribeSessionError('ws_create_failed', 'WebSocket を作成できませんでした', 'backoff'));
+        reject(new ScribeSessionError('ws_create_failed', S.stt.wsCreateFailed, 'backoff'));
         return;
       }
       this.ws = ws;
@@ -296,8 +302,8 @@ export class ElevenLabsScribeAdapter implements SttProviderAdapter {
         const err =
           this.lastError ??
           (e.code === 1000 && this.started
-            ? new ScribeSessionError('idle_close', '無音が続いたため切断されました', 'on_speech')
-            : new ScribeSessionError('closed', `接続が切断されました（code ${e.code}）`, 'backoff'));
+            ? new ScribeSessionError('idle_close', S.stt.idleClose, 'on_speech')
+            : new ScribeSessionError('closed', S.stt.closed(e.code), 'backoff'));
         if (!this.started) {
           this.abortConnect = null;
           reject(err);
@@ -524,11 +530,10 @@ export class ElevenLabsScribeAdapter implements SttProviderAdapter {
       default:
         break;
     }
-    const def = type && Object.hasOwn(ERROR_EVENTS, type) ? ERROR_EVENTS[type] : undefined;
-    if (type && def) {
+    if (type && isErrorEventType(type)) {
       const detail = getString(msg, 'error');
       diag('error_event', { message_type: type, error: detail });
-      this.lastError = new ScribeSessionError(type, `${def.label}${detail ? `: ${detail}` : ''}`, def.retry);
+      this.lastError = new ScribeSessionError(type, `${S.stt.events[type]}${detail ? `: ${detail}` : ''}`, ERROR_EVENTS[type]);
       return;
     }
     diag('unknown_message', { message_type: type });

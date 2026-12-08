@@ -21,6 +21,14 @@ export type DisplayMode = 'dual' | 'translation_only' | 'original_only';
 export type FontSize = 'sm' | 'md' | 'lg';
 
 /**
+ * 画面の表示の言語（Phase 2 / Step 6 で追加。docs/phase2_step6_plan.md §2）。
+ * 会議の言語（自動判定）や翻訳先の言語とは別のもの。
+ */
+export type UiLanguage = 'ja' | 'en';
+/** 設定に保存する表示の言語。auto はブラウザの言語（navigator.languages の先頭が ja で始まれば日本語、それ以外は英語） */
+export type UiLanguagePreference = 'auto' | UiLanguage;
+
+/**
  * BYOK APIキー設定
  * @security ブラウザの localStorage のみに保存し、サーバーへ永続化しないこと
  */
@@ -76,6 +84,11 @@ export interface AppSettings {
   ui: {
     displayMode: DisplayMode;
     fontSize: FontSize;
+    /**
+     * 表示の言語（Phase 2 / Step 6 で追加。既定 'auto'）。保存された値が不正・欠けているときは 'auto' に戻す。
+     * 切り替えたら設定を保存してページを読み込み直す（実行中に言語は変わらない）
+     */
+    language: UiLanguagePreference;
   };
 }
 
@@ -331,10 +344,36 @@ export interface ElevenLabsTokenResponse {
   expiresAtIso?: string;
 }
 
+/**
+ * Worker が返すエラーの種類（Phase 2 / Step 6 で型に名前を付けた。値は Step 3 までと同じ）。
+ * RATE_LIMITED: 同じ接続元（IP）からの発行が多すぎる（Phase 2 / Step 3 で追加。HTTP 429。少し待てば通るので、再試行してよい）
+ */
+export type ApiErrorCode = 'MISSING_API_KEY' | 'UPSTREAM_AUTH_FAILED' | 'UPSTREAM_ERROR' | 'RATE_LIMITED';
+
+/**
+ * code をさらに分けた理由（Phase 2 / Step 6 で追加。画面の文を選ぶためだけに使い、再試行するかは code だけで決める）。
+ * - KEY_ID_USED_AS_KEY: キーの一覧に出る ID を貼り付けた（code は UPSTREAM_AUTH_FAILED）
+ * - UPSTREAM_UNREACHABLE: ElevenLabs に接続できなかった
+ * - UPSTREAM_UNREADABLE: ElevenLabs の応答を読み取れなかった
+ * - UPSTREAM_NO_TOKEN: ElevenLabs の応答にトークンがなかった
+ */
+export type ApiErrorDetail = 'KEY_ID_USED_AS_KEY' | 'UPSTREAM_UNREACHABLE' | 'UPSTREAM_UNREADABLE' | 'UPSTREAM_NO_TOKEN';
+
+/**
+ * Phase 2 / Step 6 で変えた（Step 1 の再監査 N-a）: Worker は画面の文を作らず、種類（code・detail・upstreamStatus）だけを返す。
+ * 文は画面の側（src/stt/tokenClient.ts）が表示の言語の辞書から選ぶ。Worker は src/ui/strings.ts を読み込まない。
+ *
+ * error は残す（英語の短い固定文。キー・上流の本文は入れない: CLAUDE.md §3-1）。理由: 開いたままの古い版のタブ
+ * （Step 5 以前の tokenClient）は、error が文字列でないと応答をエラーと見なさず、キーの拒否（再試行しても直らない）も
+ * 「再試行する失敗」として扱ってしまう。error があれば、古いタブも今までどおり code で再試行を決め、この文を表示する。
+ * 新しい画面は error を表示に使わない（古い版の Worker が日本語の error を返しても、code から文を選ぶ）。
+ */
 export interface ApiErrorResponse {
+  code: ApiErrorCode;
+  /** code の細かい理由（なければ code だけで文を選ぶ） */
+  detail?: ApiErrorDetail;
+  /** 上流（ElevenLabs）の HTTP ステータス（UPSTREAM_AUTH_FAILED・UPSTREAM_ERROR で、上流が HTTP エラーを返したとき） */
+  upstreamStatus?: number;
+  /** 古い版のタブ向けの英語の短い固定文（上記）。新しい画面は表示に使わない */
   error: string;
-  /**
-   * RATE_LIMITED: 同じ接続元（IP）からの発行が多すぎる（Phase 2 / Step 3 で追加。HTTP 429。少し待てば通るので、再試行してよい）
-   */
-  code: 'MISSING_API_KEY' | 'UPSTREAM_AUTH_FAILED' | 'UPSTREAM_ERROR' | 'RATE_LIMITED';
 }

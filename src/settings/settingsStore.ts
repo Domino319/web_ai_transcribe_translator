@@ -2,7 +2,8 @@
  * AppSettings の localStorage 永続化
  * @security API キーはこの localStorage 以外へ保存・送信・ログ出力しないこと（CLAUDE.md §3-1）。
  */
-import type { AppSettings, DisplayMode, FontSize, TranslationMode } from '../types/contracts';
+import type { AppSettings, DisplayMode, FontSize, TranslationMode, UiLanguage } from '../types/contracts';
+import { browserLanguages, resolveUiLanguage, UI_LANGUAGE_PREFERENCES } from './uiLanguage';
 
 const SETTINGS_KEY = 'meeting-translator.settings.v1';
 /** ヘッダーの [翻訳: ON] で復帰させる直近の翻訳モード（UI 状態。AppSettings 外） */
@@ -25,11 +26,16 @@ export function clamp(v: number, range: { min: number; max: number }): number {
 export const KEYTERMS_MAX_COUNT = 50;
 export const KEYTERMS_MAX_TOTAL_CHARS = 1000;
 
-export function createDefaultSettings(): AppSettings {
+/**
+ * 既定の設定。
+ * @param uiLanguage 表示の言語。翻訳先の言語の初期値をこれに合わせる（英語の画面なら 'en'）。
+ *   保存された設定がない（初めて開いた）ときだけ loadSettings が渡す。すでに使っている人の設定は変えない（Phase 2 / Step 6。計画 §2 の 4）
+ */
+export function createDefaultSettings(uiLanguage: UiLanguage = 'ja'): AppSettings {
   return {
     apiKeys: { elevenLabsApiKey: '', anthropicApiKey: '' },
     translationMode: 'off',
-    targetLanguage: 'ja',
+    targetLanguage: uiLanguage,
     skipSameLanguage: true,
     keyterms: [],
     meetingContext: '',
@@ -48,7 +54,7 @@ export function createDefaultSettings(): AppSettings {
       contextWindowBlocks: 6,
       enablePromptCaching: true,
     },
-    ui: { displayMode: 'dual', fontSize: 'md' },
+    ui: { displayMode: 'dual', fontSize: 'md', language: 'auto' },
   };
 }
 
@@ -75,7 +81,7 @@ export const DISPLAY_MODES: readonly DisplayMode[] = ['dual', 'translation_only'
 export const FONT_SIZES: readonly FontSize[] = ['sm', 'md', 'lg'];
 
 /** 保存値を検証しつつ既定値とマージする（壊れた値・古いスキーマでも起動できるように） */
-function normalize(raw: unknown): AppSettings {
+export function normalizeSettings(raw: unknown): AppSettings {
   const d = createDefaultSettings();
   if (!isObject(raw)) return d;
   const keys = isObject(raw.apiKeys) ? raw.apiKeys : {};
@@ -112,16 +118,23 @@ function normalize(raw: unknown): AppSettings {
     ui: {
       displayMode: oneOf(ui.displayMode, DISPLAY_MODES, d.ui.displayMode),
       fontSize: oneOf(ui.fontSize, FONT_SIZES, d.ui.fontSize),
+      // Step 5 以前に保存した設定にはない。不正な値・欠けているときは auto
+      language: oneOf(ui.language, UI_LANGUAGE_PREFERENCES, d.ui.language),
     },
   };
+}
+
+/** 保存された設定がないときの既定値（翻訳先はブラウザの言語から決めた表示の言語に合わせる。計画 §2 の 4） */
+function firstRunSettings(): AppSettings {
+  return createDefaultSettings(resolveUiLanguage('auto', browserLanguages()));
 }
 
 export function loadSettings(): AppSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
-    return normalize(raw ? (JSON.parse(raw) as unknown) : null);
+    return raw ? normalizeSettings(JSON.parse(raw) as unknown) : firstRunSettings();
   } catch {
-    return createDefaultSettings();
+    return firstRunSettings();
   }
 }
 

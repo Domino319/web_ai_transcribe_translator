@@ -17,6 +17,9 @@ import type {
 } from '../types/contracts';
 import { formatClock, languageBadge, speakerColorIndex, speakerLabel } from '../utils/format';
 import { h } from './dom';
+import { S } from './strings';
+
+const T = S.timeline;
 
 const AT_BOTTOM_PX = 2;
 
@@ -189,7 +192,7 @@ export class Timeline {
     const blockEl = this.blockEls.get(last.blockId);
     const origText = blockEl?.querySelector<HTMLElement>('.cell-orig .turn-text');
     if (!origText) return;
-    const span = this.inlinePartialEl ?? h('span', { class: 'seg partial-text', attrs: { title: '発話中…' } });
+    const span = this.inlinePartialEl ?? h('span', { class: 'seg partial-text', attrs: { title: T.speaking } });
     span.textContent = partial.text;
     if (span.parentElement !== origText || origText.lastElementChild !== span) origText.append(span);
     this.inlinePartialEl = span;
@@ -204,11 +207,11 @@ export class Timeline {
       h('span', { class: 'live-dot', text: '●' }),
       h('span', { class: 'spk', text: speakerLabel(partial.speakerId) }),
       partial.detectedLanguage ? h('span', { class: 'lang', text: languageBadge(partial.detectedLanguage) }) : null,
-      h('span', { class: 'live-label', text: '発話中…' })
+      h('span', { class: 'live-label', text: T.speaking })
     );
     el.replaceChildren(
       h('div', { class: 'cell cell-orig' }, meta, h('div', { class: 'turn-text partial-text', text: partial.text })),
-      h('div', { class: 'cell cell-trans live-trans' }, h('span', { class: 'muted', text: '（確定後に翻訳）' }))
+      h('div', { class: 'cell cell-trans live-trans' }, h('span', { class: 'muted', text: T.afterCommit }))
     );
     if (!this.liveEl) {
       this.liveEl = el;
@@ -257,7 +260,7 @@ export class Timeline {
       h(
         'div',
         { class: 'cell cell-trans' },
-        metaFor(false, h('span', { class: 'expand-hint', text: this.expanded.has(block.blockId) ? '原文 ▾' : '原文 ▸' })),
+        metaFor(false, h('span', { class: 'expand-hint', text: this.expanded.has(block.blockId) ? T.originalExpanded : T.originalCollapsed })),
         transText
       )
     );
@@ -279,13 +282,13 @@ export class Timeline {
       case 'skipped': {
         // dual では「訳なし」の印だけ、翻訳のみモードでは原文をそのまま見せる（CSS で出し分け）
         if (!repeatMarker) {
-          span.append(h('span', { class: 'fb-dual muted', text: status === 'skipped' ? '＝原文（同一言語）' : '—' }));
+          span.append(h('span', { class: 'fb-dual muted', text: status === 'skipped' ? T.sameLanguage : '—' }));
         }
         span.append(h('span', { class: 'fb-tonly', text: seg.originalText }));
         break;
       }
       case 'draft_pending':
-        span.append(h('span', { class: 'muted pending', text: '翻訳中…' }));
+        span.append(h('span', { class: 'muted pending', text: T.translating }));
         break;
       case 'draft_ready':
         span.textContent = seg.draftTranslation ?? '';
@@ -293,7 +296,7 @@ export class Timeline {
       case 'refining':
         span.append(
           h('span', { class: 'draft-text', text: seg.draftTranslation ?? '' }),
-          h('span', { class: 'refining-ind', text: '精製中', title: 'Opus で精製中（Haiku 仮訳を表示中）' })
+          h('span', { class: 'refining-ind', text: T.refining, title: T.refiningTitle })
         );
         break;
       case 'refined':
@@ -302,13 +305,13 @@ export class Timeline {
         break;
       case 'error':
         if (seg.draftTranslation) span.append(h('span', { text: seg.draftTranslation }), ' ');
-        span.append(h('span', { class: 'err-ind', text: '⚠ 翻訳失敗', title: seg.translationError ?? '' }));
+        span.append(h('span', { class: 'err-ind', text: T.failed, title: seg.translationError ?? '' }));
         span.append(h('span', { class: 'fb-tonly muted', text: ` ${seg.originalText}` }));
         break;
     }
     const models = seg.modelsUsed;
     if (models?.draft || models?.refine) {
-      span.title = [models.draft && `仮訳: ${models.draft}`, models.refine && `精製: ${models.refine}`]
+      span.title = [models.draft && T.modelDraft(models.draft), models.refine && T.modelRefine(models.refine)]
         .filter(Boolean)
         .join(' / ');
     }
@@ -329,7 +332,7 @@ export class Timeline {
     else this.expanded.add(id);
     target.classList.toggle('expanded', this.expanded.has(id));
     const hint = target.querySelector('.expand-hint');
-    if (hint) hint.textContent = this.expanded.has(id) ? '原文 ▾' : '原文 ▸';
+    if (hint) hint.textContent = this.expanded.has(id) ? T.originalExpanded : T.originalCollapsed;
     // 最下部へは飛ばさず、クリックした発言が見える最小限だけスクロールする
     target.scrollIntoView({ block: 'nearest' });
     this.lastScrollTop = this.scroller.scrollTop;
@@ -505,6 +508,6 @@ export class Timeline {
   private updateBadge(): void {
     this.badge.hidden = this.following;
     this.badge.textContent =
-      this.newCount > 0 ? `↓ 新着の発言が ${this.newCount} 件あります` : '↓ 最新の発言へ戻る（追従再開）';
+      this.newCount > 0 ? T.newCount(this.newCount) : T.backToLatest;
   }
 }
