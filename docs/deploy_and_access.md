@@ -249,6 +249,8 @@ npm run deploy      # master でだけ動く（§1）
 4. 開発者ツールのコンソールに CSP の違反が出ていない（§4-5 を兼ねる）。
 5. 利用規約・プライバシーポリシーが開き、「制定」の日付が入っている。
 
+注（2026-12-08、8-5 の 4 で見つけた）: Cloudflare は、プロキシするゾーンに Web Analytics の自動設定で `static.cloudflareinsights.com/beacon.min.js` を差し込む（新しいゾーンでは最初から有効。Speed の RUM が Disabled でも、Web Analytics のサイトの一覧になくても差し込まれる）。CSP が止めるので送信はされないが、コンソールに CSP の違反が出る。止め方: アカウントの **Observability → Web Analytics → Add a site** でゾーンを足し、**Manage site** の RUM を **Disable** にして **Update**。vertalingo.com と vertalingo.app の両方で行う。出典: [Web Analytics FAQ](https://developers.cloudflare.com/web-analytics/faq/)（自動設定はゾーンの全ページに差し込む。`Cache-Control: no-transform` を付けた応答は書き換えない）。
+
 ### 8-6. リポジトリを公開する（人間）
 
 1. §7-1 の点検をする（`npm run scan:secrets`・GitHub 側にしかない参照）。
