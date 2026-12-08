@@ -154,9 +154,9 @@ Step 4 の手順を作るときに入れる項目。ここに書いた設定は�
      ```
    - 途中で Ctrl+C で止めたときは、最後の行が実行されず一時ファイル（応答ヘッダーだけ。キーは入らない）が残るので、`rm -f "$H"` を実行して消す（Step 3 の監査の修正の監査の修正の監査の修正の監査 Nit-A）。
    - 429 が出るまでは 400（`MISSING_API_KEY`）が返る。429（`RATE_LIMITED`・`Retry-After: 60`）が **1 回でも**出れば、効いている。
-   - 「300 回で 429 なし」で、掛かった秒数が **60 秒以内**なら、設定漏れを疑う（1 を確かめ直す）。60 秒を超えていたら判定できないので、回線のよいところでやり直す。
+   - 「300 回で 429 なし」で、掛かった秒数が **60 秒以内**なら、設定漏れを疑う。8-4 で保存した wrangler の出力（`~/vertalingo-deploy-output.txt`）で、§7-2 の 1 の行を見直す。見当たらなければ `wrangler.jsonc` の `ratelimits` を確かめて直し、§8-10 の 2 の手順で出し直す（`npx wrangler deploy --dry-run` でもバインディングの一覧は出るが、これは設定ファイルの確認で、デプロイ済みの Worker の確認ではない。Step 4 の修正の監査 W-b）。60 秒を超えていたら判定できないので、回線のよいところでやり直す。
    - 「想定外の応答」が 302・401・403 なら、まだ Cloudflare Access が掛かっている（Access を外してから確かめる）。
-   - 「想定外の応答 000」なら、Worker まで届いていない（名前解決・接続・TLS のいずれかの失敗。タイムアウトでも出る。独自ドメインを作った直後で、証明書がまだできていない場合など）。原因を見るには `curl -sS -o /dev/null -X POST "$URL"` を 1 回実行する（エラーの内容が出る）。カスタムドメインと DNS・証明書の設定が反映されているかを確かめてから、やり直す（同 Nit-B・Step 4 の監査 N-4）。
+   - 「想定外の応答 000」なら、応答を受け取れていない見込み（名前解決・接続・TLS の失敗など。タイムアウトでも出る。独自ドメインを作った直後で、証明書がまだできていない場合など）。原因を見るには `curl -sS -o /dev/null -X POST "$URL"` を 1 回実行する（エラーの内容が出る。上のスクリプトと同じ窓で実行する。別の窓では `$URL` が空になる。Step 4 の修正の監査 N-a）。カスタムドメインと DNS・証明書の設定が反映されているかを確かめてから、やり直す（同 Nit-B・Step 4 の監査 N-4）。
    - 300 回の根拠: 本番の制限は拠点ごとのおおよそのもので、docs/phase2_research.md §4 の実測では枠 5 回でも最初の約 31 回（約 6 倍）がすべて通った。枠 30 回なら 180 回前後まで 429 が出ないことがありうるため、余裕を見て 300 回にした。
 3. 1 分あけてから、アプリで記録を始められること。
 
@@ -217,7 +217,7 @@ Step 4 の手順を作るときに入れる項目。ここに書いた設定は�
 ### 8-4. デプロイする（Access は掛けたまま）
 
 ```sh
-npm run deploy      # master でだけ動く（§1）
+npm run deploy 2>&1 | tee ~/vertalingo-deploy-output.txt      # master でだけ動く（§1）。出力をリポジトリの外に残す（下の 3 つ目）
 ```
 
 確かめる:
@@ -225,7 +225,8 @@ npm run deploy      # master でだけ動く（§1）
   - 独自ドメインは、デプロイのときに Cloudflare が DNS のレコードと証明書を作る。同じ名前に CNAME のレコードがあると作れない。エラーになったら、ゾーン vertalingo.com の **DNS** で、その名前のレコードを消してからやり直す。
 - ログインしていないブラウザ（シークレットウィンドウ）で `https://vertalingo.com` を開くと、Cloudflare Access のログイン画面になる。Worker 単位の Access は、Worker の独自ドメイン・workers.dev・プレビューをまとめて守る（Cloudflare docs）。
   - ログインなしで開けた場合: 開けるのは公開予定の画面とトークンの中継だけで、自分の費用や情報には届かない（§1 と同じ理由）。そのまま 8-5〜8-7 を同じ日に済ませる。
-- wrangler の出力のバインディングの一覧に `env.TOKEN_LIMITER (30 requests/60s)` の行がある（§7-2 の 1。出力はこのときしか手元にないので、ここで見る）。
+- wrangler の出力のバインディングの一覧に `env.TOKEN_LIMITER (30 requests/60s)` の行がある（§7-2 の 1。ここで見る）。
+  - wrangler の出力をファイルに保存しておく（8-7 で連打対策が効かないときに見直すため）。上のコマンドは Git Bash で、出力を画面に出しつつホームフォルダの `vertalingo-deploy-output.txt` に書く（リポジトリの外なので Git に入らない）。中身はバインディングの一覧・URL・版の ID などで、この Worker にはシークレットがないためキーは入らない（念のため開いて確かめる）。（Step 4 の修正の監査 W-b）
 - workers.dev の URL でアプリが開かない（`workers_dev: false` で再デプロイすると無効になる。返る応答はドキュメントに書かれていないので、アプリが出ないことだけを確かめる）。
 
 出典: [Custom Domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)、[workers.dev](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/)、[Cloudflare Access（Workers）](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)
@@ -254,7 +255,7 @@ npm run deploy      # master でだけ動く（§1）
 ### 8-7. Access を外す（人間。ここで一般公開になる）
 
 1. **Workers & Pages** → `meeting-translator` → **Access** タブで、この Worker の Access のルールを無効にする。
-2. **Zero Trust → Access → Applications** で、この Worker を守っていたアプリを消す（ルールの無効化とアプリの削除は別の操作として書かれている）。出典にはホスト名単位のアプリについてしか書かれていないので、Worker 単位のアプリがこの一覧に出るかは画面で確かめる。
+2. **Zero Trust → Access → Applications** で、この Worker を守っていたアプリを消す（ルールの無効化とアプリの削除は別の操作として書かれている）。出典（Cloudflare Access（Workers）の Disable Access）は、Worker を守るアプリを消すことは書いているが、どの画面で消すかは書いていない（Zero Trust → Access → Applications の道筋は、ホスト名単位のアプリを作る説明にしか出てこない）。そのため、Worker 単位のアプリがこの一覧に出るかは画面で確かめる（Step 4 の修正の監査 N-b）。
 3. **Workers & Pages** の一覧で **Protect all Workers**（アカウント全体の Access）が有効になっていない。Worker 単位の Access を外すと、アカウント全体の Access が下から現れることがある（Cloudflare docs）。
 
 確かめる（エージェントにもできる）:
@@ -283,7 +284,9 @@ curl -sI https://vertalingo.app/terms.html | grep -i '^location'       # https:/
 curl -sI "https://www.vertalingo.app/?a=1" | grep -i '^location'       # https://vertalingo.com/?a=1
 ```
 
-- curl が失敗する（何も出ない・証明書のエラー）ときは、vertalingo.app の証明書がまだできていない見込み。時間をおいてやり直す（Step 4 の監査 N-4）。
+- 何も出ないときは、grep を付けずに `curl -sSI https://vertalingo.app/terms.html` を 1 回実行する（上のコマンドは `-s` でエラーの文が消えるため。`-S` を足すとエラーの文が出る。Step 4 の監査 N-4・Step 4 の修正の監査 W-a）。
+  - curl のエラー（例: `curl: (35)`・`curl: (60)` など）が出たら、vertalingo.app の証明書がまだできていない見込み。時間をおいてやり直す。
+  - 応答（`HTTP/…` の行）が出て `location` がなければ、Redirect Rules の設定（受ける URL・転送先・状態コード）とプロキシ用の DNS のレコードを見直す。
 
 - `www.vertalingo.com` は作らない（今は開けない。必要になったら同じ形で転送を足す）。
 
