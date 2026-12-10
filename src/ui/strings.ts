@@ -198,10 +198,14 @@ const JA = {
   token: {
     /** 画面の側でキーが空だった（Worker に送らない） */
     noKey: 'ElevenLabs API キーが設定されていません。',
-    /** Worker に届かなかった（通信のエラー） */
-    unreachable: 'トークン発行 API に接続できませんでした。',
-    /** Worker の応答が読めない・種類が分からない */
-    failed: (status: number): string => `トークン発行に失敗しました（HTTP ${status}）。`,
+    /**
+     * Worker に届かなかった（通信のエラー）。会社の Cloudflare WARP の下では、ページは開くのにキーを送るこの通信だけが止まり、
+     * WARP を一時停止すると動いた（2026-12-10。docs/phase2_research.md §6）。次の一手として、ネットワークを疑う案内を添える
+     */
+    unreachable: 'トークン発行 API に接続できませんでした。会社のネットワーク・VPN・Cloudflare WARP などで通信が止められていることがあります。切るか、別のネットワークで試してください。',
+    /** Worker の応答が読めない・種類が分からない（途中の機器が別の応答を返したときもここ。unreachable と同じ案内を添える） */
+    failed: (status: number): string =>
+      `トークン発行に失敗しました（HTTP ${status}）。会社のネットワーク・VPN・Cloudflare WARP などで通信が止められていることがあります。切るか、別のネットワークで試してください。`,
     missingKey: 'ElevenLabs API キーが指定されていません。',
     /** キーの一覧に出る ID を貼り付けた（ElevenLabs の api_key_id_used_as_api_key。docs/phase2_research.md §3） */
     keyIdUsedAsKey:
@@ -391,7 +395,7 @@ const JA = {
     renameTitle: 'クリックでタイトルを変える',
     renameLabel: '会議のタイトル',
     renameFailed: (message: string): string => `タイトルを変えられませんでした: ${message}`,
-    closeView: '閲覧を閉じる',
+    closeView: 'この会議を閉じる',
   },
 
   /** 記録の表示 */
@@ -490,7 +494,7 @@ const JA = {
     historyTitle: '履歴の操作に失敗しました',
     settingsTitle: '設定',
     settleFailed: (message: string): string =>
-      `翻訳状態の表示の更新に失敗しました。「閲覧を閉じる」を押してから、履歴でこの会議を開き直してください: ${message}`,
+      `翻訳状態の表示の更新に失敗しました。「この会議を閉じる」を押してから、履歴でこの会議を開き直してください: ${message}`,
     discardedTitle: '保存できなかった発言があります',
     discardedBody: (title: string, count: number): string =>
       `「${title}」の保存先が IndexedDB から消えていたため、未保存の発言 ${count} 件を保存できませんでした。この会議を表示中であれば、「書き出し」から取り出せます。`,
@@ -838,8 +842,10 @@ const EN: Strings = {
 
   token: {
     noKey: 'No ElevenLabs API key is set.',
-    unreachable: 'Could not reach the token service.',
-    failed: (status: number): string => `Could not get a token (HTTP ${status}).`,
+    unreachable:
+      'Could not reach the token service. A company network, VPN, or Cloudflare WARP may be blocking the connection. Turn it off or try another network.',
+    failed: (status: number): string =>
+      `Could not get a token (HTTP ${status}). A company network, VPN, or Cloudflare WARP may be blocking the connection. Turn it off or try another network.`,
     missingKey: 'No ElevenLabs API key was provided.',
     keyIdUsedAsKey:
       'ElevenLabs rejected the value: this is a key ID, not an API key. Set the value starting with “sk_” that was shown only once when you created the key.',
@@ -1010,7 +1016,7 @@ const EN: Strings = {
     renameTitle: 'Click to rename',
     renameLabel: 'Meeting title',
     renameFailed: (message: string): string => `Could not rename: ${message}`,
-    closeView: 'Close',
+    closeView: 'Close this meeting',
   },
 
   timeline: {
@@ -1096,7 +1102,7 @@ const EN: Strings = {
     historyTitle: 'The history action failed',
     settingsTitle: 'Settings',
     settleFailed: (message: string): string =>
-      `Could not update how the translation status is shown. Press “Close”, then open this meeting again from History: ${message}`,
+      `Could not update how the translation status is shown. Press “Close this meeting”, then open it again from History: ${message}`,
     discardedTitle: 'Some lines could not be saved',
     discardedBody: (title: string, count: number): string =>
       `The storage for “${title}” had disappeared from IndexedDB, so ${plural(count, 'unsaved line', 'unsaved lines')} could not be saved. If this meeting is on screen, you can still get it out from “Export”.`,
