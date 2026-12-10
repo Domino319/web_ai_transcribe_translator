@@ -62,6 +62,9 @@ const repo: SessionRepository = {
   updateTitle: async () => {
     calls.push('updateTitle');
   },
+  addPause: async () => {
+    calls.push('addPause');
+  },
 };
 
 const segment = (id: string, speakerId: string, text: string): UtteranceSegment => ({

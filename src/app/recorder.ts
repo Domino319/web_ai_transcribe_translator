@@ -77,6 +77,14 @@ export class Recorder {
   private usageTimer: ReturnType<typeof setInterval> | null = null;
   private stopping: Promise<void> | null = null;
   private micAcquiring = false;
+  /** 一時停止中（画面共有とマイクはつないだまま、音声処理と文字起こしの接続だけを閉じている。Phase 2 / Step 6.5） */
+  private paused = false;
+  /** 一時停止の処理中（停止はこれを待ってから進める。音声処理を二重に閉じないため） */
+  private pausing: Promise<void> | null = null;
+  /** 再開の処理中 */
+  private resuming: Promise<void> | null = null;
+  /** 接続と音声処理を閉じている途中（重なった呼び出しは同じ処理の終わりを待つ。二重に閉じない） */
+  private closing: Promise<void> | null = null;
   private readonly onMeetingEnded = (): void => {
     void this.end(S.recording.meetingEnded);
   };
@@ -97,12 +105,70 @@ export class Recorder {
     return this.sources.meeting.displaySurface;
   }
 
+  /** 一時停止中か（Phase 2 / Step 6.5） */
+  get isPaused(): boolean {
+    return this.paused;
+  }
+
   /** 音声処理と文字起こし接続を開始する。最初の接続で再試行しても解決しないエラーなら reject（停止処理は済ませる） */
   async start(): Promise<void> {
     for (const t of this.sources.meeting.stream.getAudioTracks()) t.addEventListener('ended', this.onMeetingEnded);
     this.watchMic(this.mic);
     if (this.sources.micError) this.callbacks.onWarning('mic', S.recording.micFallback(this.sources.micError));
+    try {
+      await this.openStream();
+    } catch (e) {
+      await this.stop();
+      throw e;
+    }
+  }
 
+  /**
+   * 一時停止する（Phase 2 / Step 6.5）。話している途中の音声を送り切り、最後の確定を待ってから、文字起こしの接続と音声処理を閉じる。
+   * 画面共有とマイクはつないだまま（再開でタブを選び直さなくてよい）。音声は送らない。一時停止にしたら true
+   */
+  async pause(): Promise<boolean> {
+    if (this.stopping || this.paused || this.pausing || this.resuming) return false;
+    this.pausing = (async () => {
+      await this.closeStream();
+      if (!this.stopping) this.paused = true;
+    })();
+    try {
+      await this.pausing;
+    } finally {
+      this.pausing = null;
+    }
+    return this.paused;
+  }
+
+  /**
+   * 再開する（Phase 2 / Step 6.5）。新しいトークンで接続し直す（記録の開始と同じ）。
+   * 再試行しても解決しないエラー（キーの拒否など）なら、一時停止のまま reject する（画面共有は保つ。停止は呼び出し側が選ぶ）
+   */
+  async resume(): Promise<void> {
+    if (this.stopping || !this.paused || this.pausing || this.resuming) return;
+    this.paused = false;
+    this.resuming = (async () => {
+      try {
+        await this.openStream();
+      } catch (e) {
+        if (!this.stopping) {
+          await this.closeStream();
+          // 閉じているあいだに停止されたら、一時停止に戻さない（Gemini の監査 W-1）
+          if (!this.stopping) this.paused = true;
+        }
+        throw e;
+      }
+    })();
+    try {
+      await this.resuming;
+    } finally {
+      this.resuming = null;
+    }
+  }
+
+  /** 文字起こしの接続と音声処理を作る（開始と再開） */
+  private async openStream(): Promise<void> {
     const connection = new ScribeConnection({
       getApiKey: this.opts.getApiKey,
       keyterms: this.opts.keyterms,
@@ -122,26 +188,52 @@ export class Recorder {
     this.connection = connection;
     this.usageTimer = setInterval(() => this.reportUsage(), USAGE_REPORT_INTERVAL_MS);
 
-    try {
-      const pipeline = await AudioPipeline.create({
-        meeting: this.sources.meeting.stream,
-        mic: this.mic,
-        config: this.audio,
-        onPcm: (pcm) => connection.sendPcm(pcm),
-        onMonitor: this.callbacks.onMonitor,
-      });
-      // 音声処理の準備中に停止された場合は、作った音声処理をすぐ閉じる（W-1: 開始途中の停止）
-      if (this.stopping) {
-        await pipeline.close().catch(() => undefined);
-        return;
-      }
-      this.pipeline = pipeline;
-      // 接続を待つ間の音声は ScribeConnection がためておく
-      await connection.start();
-    } catch (e) {
-      await this.stop();
-      throw e;
+    const micAtCreate = this.mic;
+    const pipeline = await AudioPipeline.create({
+      meeting: this.sources.meeting.stream,
+      mic: micAtCreate,
+      config: this.audio,
+      onPcm: (pcm) => connection.sendPcm(pcm),
+      onMonitor: this.callbacks.onMonitor,
+    });
+    // 音声処理の準備中に停止された場合は、作った音声処理をすぐ閉じる（W-1: 開始途中の停止）
+    if (this.stopping) {
+      await pipeline.close().catch(() => undefined);
+      return;
     }
+    this.pipeline = pipeline;
+    // 音声処理の準備中にマイクを取り直した・切った場合は、今のマイクにつなぎ直す（Gemini の監査 W-3）
+    if (this.mic !== micAtCreate) pipeline.setMic(this.mic);
+    // 接続を待つ間の音声は ScribeConnection がためておく
+    await connection.start();
+  }
+
+  /** 端数の音声を送り切り、最後の確定を待ってから、文字起こしの接続と音声処理を閉じる（一時停止と停止。トラックは止めない） */
+  private closeStream(): Promise<void> {
+    // 閉じている途中なら、その終わりを待つ（再開の失敗の後始末と停止が重なったとき。Gemini の監査 W-1）
+    this.closing ??= (async () => {
+      // 先にフィールドから外し、ほかの呼び出しが同じものを閉じないようにする
+      const connection = this.connection;
+      const pipeline = this.pipeline;
+      const usageTimer = this.usageTimer;
+      this.connection = null;
+      this.pipeline = null;
+      this.usageTimer = null;
+      // 端数チャンクを流す前に知らせ、停止処理の中で新しい接続（トークン発行）を始めないようにする（W-4）
+      connection?.beginStop();
+      try {
+        await pipeline?.close();
+      } catch {
+        // 音声処理の停止に失敗しても接続とトラックの停止は続ける
+      }
+      await connection?.stop();
+      if (usageTimer) clearInterval(usageTimer);
+      this.reportUsage();
+      this.callbacks.onMonitor({ tabLevel: 0, micLevel: 0, isSpeechActive: false, hasTabAudioTrack: false });
+    })().finally(() => {
+      this.closing = null;
+    });
+    return this.closing;
   }
 
   /** 音声設定の変更を反映する（エコーキャンセルの変更は次の記録から） */
@@ -200,23 +292,14 @@ export class Recorder {
     this.stopping ??= (async () => {
       for (const t of this.sources.meeting.stream.getAudioTracks()) t.removeEventListener('ended', this.onMeetingEnded);
       for (const t of this.mic?.getAudioTracks() ?? []) t.removeEventListener('ended', this.onMicEnded);
-      // 端数チャンクを流す前に知らせ、停止処理の中で新しい接続（トークン発行）を始めないようにする（W-4）
-      this.connection?.beginStop();
-      try {
-        await this.pipeline?.close();
-      } catch {
-        // 音声処理の停止に失敗しても接続とトラックの停止は続ける
-      }
-      this.pipeline = null;
-      await this.connection?.stop();
-      this.connection = null;
-      if (this.usageTimer) clearInterval(this.usageTimer);
-      this.usageTimer = null;
-      this.reportUsage();
+      // 一時停止の処理中なら、その終わりを待つ（音声処理を二重に閉じない）。再開の処理中は待たない（接続を待つと止まらないため。
+      // 再開の途中で作られた接続・音声処理は、下の closeStream と openStream の stopping の確認で閉じる）
+      await this.pausing?.catch(() => undefined);
+      await this.closeStream();
+      this.paused = false;
       stopStream(this.sources.meeting.stream);
       stopStream(this.mic);
       this.mic = null;
-      this.callbacks.onMonitor({ tabLevel: 0, micLevel: 0, isSpeechActive: false, hasTabAudioTrack: false });
     })();
     return this.stopping;
   }

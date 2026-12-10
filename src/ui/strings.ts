@@ -224,6 +224,13 @@ const JA = {
     record: '● 記録開始',
     stop: '■ 停止',
     stopping: '■ 停止中…',
+    /** 文字起こしの一時停止（Phase 2 / Step 6.5。記録中だけ出す） */
+    pauseRec: '⏸ 一時停止',
+    resumeRec: '▶ 再開',
+    pausingRec: '⏸ 止めています…',
+    resumingRec: '▶ 再開しています…',
+    pauseTitle: '文字起こしを一時停止する（音声を送りません。画面共有はそのままで、再開すると同じ会議の続きに記録します）',
+    resumeTitle: '文字起こしを再開する（同じ会議の続きに記録します）',
     recordTitle: '会議の音声とマイクを文字起こしして記録する',
     cannotRecordTitle: 'この端末・ブラウザでは記録できません（会議の音声を取れないため）',
     elapsedTitle: '記録の経過時間',
@@ -271,6 +278,8 @@ const JA = {
     demoPlaying: '● 再生中（デモ）',
     /** 記録中の idle は、無音が続いて切断され、次の発話を待っている状態 */
     standby: '○ 無音待機中',
+    /** 一時停止中（Phase 2 / Step 6.5） */
+    paused: '⏸ 一時停止中（音声は送っていません）',
   },
 
   /** 記録 */
@@ -285,6 +294,10 @@ const JA = {
       '共有に音声が含まれていませんでした。ブラウザ版の会議は「タブ」を選んで「タブの音声も共有する」を、デスクトップアプリの会議は「画面全体」を選んで「システムの音声も共有する」をオンにしてください（「ウィンドウ」を選ぶと音声を共有できない場合があります）。Chrome / Edge 以外のブラウザでは、会議の音声を取れないことがあります。',
     sttStartFailed: (message: string): string => `文字起こしを開始できませんでした: ${message}`,
     startFailed: (message: string): string => `記録を開始できませんでした: ${message}`,
+    /** 再開に失敗した（一時停止のまま。画面共有は保っている。Phase 2 / Step 6.5） */
+    resumeFailedTitle: '再開できませんでした',
+    resumeFailed: (message: string): string =>
+      `文字起こしを再開できませんでした: ${message}。一時停止のままです。もう一度「再開」を押すか、「停止」で記録を終えてください。`,
     /** 音声を捨てた警告に、どの記録についてかを付ける（記録の終了後も残るため。再々監査 N-e） */
     warningFor: (title: string, message: string): string => `「${title}」: ${message}`,
     meetingEnded: '会議音声の共有が終了したため、記録を停止しました。',
@@ -381,6 +394,7 @@ const JA = {
   /** 会議の情報の行（UX 案の画面 4） */
   sessionBar: {
     live: '記録中',
+    paused: '一時停止中',
     viewing: '閲覧中',
     segments: (n: number): string => `発言 ${n} 件`,
     cost: (usd: number): string => (usd === 0 ? '推定費用 $0' : usd < 0.01 ? '推定費用 $0.01 未満' : `推定費用 $${usd.toFixed(2)}`),
@@ -401,6 +415,8 @@ const JA = {
   /** 記録の表示 */
   timeline: {
     waiting: '会議の音声を待っています。話し始めると、ここに文字が出ます。',
+    /** 一時停止した区間の区切りの行（Phase 2 / Step 6.5） */
+    pauseMark: (from: string, to: string): string => `⏸ 一時停止 ${from}〜${to}（この間は記録していません）`,
     colOriginal: '原文 (Original)',
     colTranslation: '翻訳 (Translation)',
     newBadge: '↓ 新着の発言があります',
@@ -649,6 +665,8 @@ const JA = {
     updated: '最終更新',
     segments: '発言数',
     target: '翻訳先言語',
+    /** 一時停止した区間（Phase 2 / Step 6.5） */
+    pause: (from: string, to: string): string => `— 一時停止 ${from}〜${to}（この間は記録していません） —`,
   },
 
   demo: {
@@ -861,6 +879,12 @@ const EN: Strings = {
     record: '● Record',
     stop: '■ Stop',
     stopping: '■ Stopping…',
+    pauseRec: '⏸ Pause',
+    resumeRec: '▶ Resume',
+    pausingRec: '⏸ Pausing…',
+    resumingRec: '▶ Resuming…',
+    pauseTitle: 'Pause transcription (no audio is sent; screen sharing stays on, and resuming continues the same meeting)',
+    resumeTitle: 'Resume transcription (continues the same meeting)',
     recordTitle: 'Transcribe and record the meeting audio and your microphone',
     cannotRecordTitle: 'Recording is not possible on this device or browser (the meeting audio cannot be captured)',
     elapsedTitle: 'Recording time',
@@ -909,6 +933,7 @@ const EN: Strings = {
     error: '× Error',
     demoPlaying: '● Playing (demo)',
     standby: '○ Waiting for speech',
+    paused: '⏸ Paused (no audio is being sent)',
   },
 
   recording: {
@@ -917,6 +942,9 @@ const EN: Strings = {
       'The share did not include audio. For a meeting in a browser, choose “Tab” and turn on “Also share tab audio”. For a meeting in a desktop app, choose “Entire screen” and turn on “Also share system audio” (choosing “Window” may not share audio). Browsers other than Chrome or Edge may not be able to capture meeting audio.',
     sttStartFailed: (message: string): string => `Could not start transcription: ${message}`,
     startFailed: (message: string): string => `Could not start recording: ${message}`,
+    resumeFailedTitle: 'Could not resume',
+    resumeFailed: (message: string): string =>
+      `Could not resume transcription: ${message}. Recording is still paused. Press “Resume” again, or “Stop” to end the recording.`,
     warningFor: (title: string, message: string): string => `“${title}”: ${message}`,
     meetingEnded: 'Recording stopped because sharing of the meeting audio ended.',
     sttFatal: (message: string): string => `Recording stopped because transcription could not continue: ${message}`,
@@ -1002,6 +1030,7 @@ const EN: Strings = {
 
   sessionBar: {
     live: 'Recording',
+    paused: 'Paused',
     viewing: 'Viewing',
     segments: (n: number): string => plural(n, 'line', 'lines'),
     cost: (usd: number): string => (usd === 0 ? 'Est. cost $0' : usd < 0.01 ? 'Est. cost under $0.01' : `Est. cost $${usd.toFixed(2)}`),
@@ -1021,6 +1050,7 @@ const EN: Strings = {
 
   timeline: {
     waiting: 'Waiting for the meeting audio. Text will appear here when people start talking.',
+    pauseMark: (from: string, to: string): string => `⏸ Paused ${from}–${to} (not recorded)`,
     colOriginal: 'Original',
     colTranslation: 'Translation',
     newBadge: '↓ New lines',
@@ -1252,6 +1282,7 @@ const EN: Strings = {
     updated: 'Last updated',
     segments: 'Lines',
     target: 'Translated into',
+    pause: (from: string, to: string): string => `— Paused ${from}–${to} (not recorded) —`,
   },
 
   demo: {

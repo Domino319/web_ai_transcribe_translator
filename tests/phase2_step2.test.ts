@@ -4,10 +4,10 @@
  * - タイトルの変更（SessionController.renameShown）: 記録中・記録後・履歴から開いた会議・デモ・失敗
  * - キーと記録をすべて消す（SessionController.deleteAllSessions）と、すべて書き出す（toAllSessionsExportJson）
  */
-import type { MeetingSession, MeetingSessionSummary, SessionRepository, SessionUsageMetrics, SpeakerTurnBlock, UtteranceSegment } from '../src/types/contracts';
+import type { MeetingSession, MeetingSessionSummary, RecordingPause, SessionRepository, SessionUsageMetrics, SpeakerTurnBlock, UtteranceSegment } from '../src/types/contracts';
 import { SessionController } from '../src/app/sessionController';
 import { toAllSessionsExportJson } from '../src/storage/exporters';
-import { appendSegmentToBlocks, applyTranslationPatch, summarizeSession } from '../src/storage/sessionBlocks';
+import { addPauseTo, appendSegmentToBlocks, applyTranslationPatch, summarizeSession } from '../src/storage/sessionBlocks';
 import { historyGroup, historyMeta, historyTime, historyWhen, languageName, normalizeForSearch } from '../src/ui/historyFormat';
 import { S } from '../src/ui/strings';
 
@@ -110,7 +110,7 @@ class MemoryRepo implements SessionRepository {
     if (this.appendGate) await this.appendGate;
     if (this.failAppend) throw new Error('模擬: 発言の書き込みに失敗');
     const s = this.need(sessionId);
-    return structuredClone(appendSegmentToBlocks(s.blocks, sessionId, structuredClone(segment)));
+    return structuredClone(appendSegmentToBlocks(s.blocks, sessionId, structuredClone(segment), s.pauses));
   }
   async updateSegmentTranslation(sessionId: string, segmentId: string, patch: Parameters<SessionRepository['updateSegmentTranslation']>[2]): Promise<void> {
     applyTranslationPatch(this.need(sessionId).blocks, segmentId, patch);
@@ -134,6 +134,10 @@ class MemoryRepo implements SessionRepository {
     this.calls.push(`title:${sessionId}:${title}`);
     if (this.failUpdateTitle) throw new Error('模擬: 書き込みに失敗');
     this.need(sessionId).title = title;
+  }
+  async addPause(sessionId: string, pause: RecordingPause): Promise<void> {
+    this.calls.push(`pause:${sessionId}`);
+    addPauseTo(this.need(sessionId), pause);
   }
   private need(sessionId: string): MeetingSession {
     const s = this.sessions.get(sessionId);

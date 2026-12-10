@@ -127,6 +127,8 @@ html, body {
 .conn-status.st-connected::first-letter { animation: blink 1.2s infinite; }
 .conn-status.st-connecting, .conn-status.st-reconnecting { color: var(--spk-1); }
 .conn-status.st-error { color: var(--error-text); }
+/* 一時停止中（Phase 2 / Step 6.5）。点滅させない */
+.conn-status.st-paused { color: var(--muted); }
 
 @keyframes blink { 50% { opacity: 0.25; } }
 
@@ -195,6 +197,17 @@ html, body {
   color: var(--muted);
 }
 .col-head { padding: 3px 10px; }
+
+/* 一時停止した区間の区切りの行（Phase 2 / Step 6.5）。原文・翻訳の 2 列にまたがる 1 行 */
+.pause-mark {
+  padding: 3px 10px;
+  border-bottom: 1px solid var(--border);
+  border-left: 3px dashed var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
 
 .timeline-empty {
   padding: 40px 16px;
@@ -394,6 +407,8 @@ html, body {
 
 .btn-rec { font-weight: 600; }
 .btn-rec.recording { background: var(--live); border-color: var(--live); color: #fff; }
+/* 一時停止中は「再開」を目立たせる（Phase 2 / Step 6.5） */
+.btn-pause.paused { border-color: var(--live); color: var(--live); font-weight: 600; }
 .audio-group { gap: 6px; }
 .meters { display: inline-flex; flex-direction: column; gap: 2px; }
 .meter-row { display: inline-flex; align-items: center; gap: 4px; font-size: 10px; color: var(--muted); line-height: 1; }
@@ -556,6 +571,7 @@ a { color: var(--accent); }
 
 /* 記録できない端末（スマートフォンなど）: 記録の操作を出さない（UX 案の画面 11） */
 .cannot-record .btn-rec,
+.cannot-record .btn-pause,
 .cannot-record .hdr-rec-only { display: none; }
 
 /* 困ったときの帯（黄: 翻訳、赤: 文字起こし・音声、灰: お知らせ） */

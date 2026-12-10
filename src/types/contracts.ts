@@ -200,6 +200,20 @@ export interface MeetingSession {
   targetLanguage: string;
   blocks: SpeakerTurnBlock[];
   usage: SessionUsageMetrics;
+  /**
+   * 記録を一時停止した区間（Phase 2 / Step 6.5 で追加。古い会議・一時停止しなかった会議にはない）。古い順。
+   * 再開したときにだけ足す（一時停止したまま止めた区間は、そこで記録が終わっているので残さない）。
+   * 区間をまたいで同じ話者の発言を 1 ブロックに結合しない（sessionBlocks.ts の appendSegmentToBlocks）
+   */
+  pauses?: RecordingPause[];
+}
+
+/** 記録を一時停止した区間（Phase 2 / Step 6.5） */
+export interface RecordingPause {
+  /** 一時停止した時刻（直前までの発言の確定を待ってから。直前の発言の timestampMs 以上） */
+  startedAtMs: number;
+  /** 再開した時刻（再開のあとの発言の timestampMs 以下） */
+  endedAtMs: number;
 }
 
 /** 一覧表示用の軽量サマリー */
@@ -327,6 +341,8 @@ export interface SessionRepository {
   deleteSession(sessionId: string): Promise<void>;
   /** 会議のタイトルを変える（Phase 2 / Step 2 で追加。記録中・記録後のどちらでも） */
   updateTitle(sessionId: string, title: string): Promise<void>;
+  /** 一時停止した区間を足す（Phase 2 / Step 6.5 で追加。同じ startedAtMs の区間がすでにあれば足さない） */
+  addPause(sessionId: string, pause: RecordingPause): Promise<void>;
 }
 
 // ============================================================================

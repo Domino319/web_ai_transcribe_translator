@@ -8,6 +8,7 @@
 import type {
   MeetingSession,
   PartialUtterance,
+  RecordingPause,
   SessionRepository,
   SessionUsageMetrics,
   SpeakerTurnBlock,
@@ -15,6 +16,7 @@ import type {
 } from '../types/contracts';
 import { createEmptyUsage } from '../storage/indexedDbSessionRepository';
 import {
+  addPauseTo,
   appendSegmentToBlocks,
   applyTranslationPatch,
   findSegment,
@@ -34,6 +36,8 @@ export type SessionEvent =
   | { type: 'usage'; usage: SessionUsageMetrics }
   /** 表示中の会議のタイトルが変わった */
   | { type: 'title'; title: string }
+  /** 記録中の会議に一時停止の区間を足した（再開したとき。Phase 2 / Step 6.5） */
+  | { type: 'pause'; pause: RecordingPause }
   /** 終了済み会議の保存先が消えていたため、未保存の発話を破棄した */
   | { type: 'discarded'; sessionId: string; title: string; segmentCount: number }
   /**
@@ -58,7 +62,8 @@ export const CREATE_WAIT_MS = 2000;
 type PendingWrite =
   | { type: 'segment'; segment: UtteranceSegment }
   | { type: 'translation'; segmentId: string; patch: SegmentTranslationPatch }
-  | { type: 'title'; title: string };
+  | { type: 'title'; title: string }
+  | { type: 'pause'; pause: RecordingPause };
 
 /** このページで開始した会議の保存状態 */
 interface SessionSave {
@@ -210,6 +215,7 @@ export class SessionController {
       try {
         if (write?.type === 'segment') await this.repo.appendCommittedSegment(save.storedId, write.segment);
         else if (write?.type === 'title') await this.repo.updateTitle(save.storedId, write.title);
+        else if (write?.type === 'pause') await this.repo.addPause(save.storedId, write.pause);
         else if (write) await this.repo.updateSegmentTranslation(save.storedId, write.segmentId, write.patch);
         else if (usage) await this.repo.updateUsage(save.storedId, usage);
       } catch (e) {
@@ -410,10 +416,12 @@ export class SessionController {
     for (const write of save.writes) {
       if (write.type === 'segment') {
         // 画面側の発話は翻訳で書き換わるため、保存待ちの内容と共有しない
-        appendSegmentToBlocks(session.blocks, session.sessionId, structuredClone(write.segment));
+        appendSegmentToBlocks(session.blocks, session.sessionId, structuredClone(write.segment), session.pauses);
         session.updatedAtMs = Math.max(session.updatedAtMs, write.segment.timestampMs);
       } else if (write.type === 'title') {
         session.title = write.title;
+      } else if (write.type === 'pause') {
+        addPauseTo(session, write.pause);
       } else {
         applyTranslationPatch(session.blocks, write.segmentId, write.patch);
       }
@@ -502,12 +510,26 @@ export class SessionController {
     const session = this._session;
     if (this._mode !== 'live' || !session) return;
     this._partial = null;
-    const block = appendSegmentToBlocks(session.blocks, session.sessionId, segment);
+    const block = appendSegmentToBlocks(session.blocks, session.sessionId, segment, session.pauses);
     session.updatedAtMs = Math.max(session.updatedAtMs, segment.timestampMs);
     this.emit({ type: 'partial', partial: null });
     this.emit({ type: 'block', block, newSegment: true });
     // 画面側の発話は翻訳で書き換わるため、確定時点の内容を複製して保存する
     this.enqueueWrite(session.sessionId, { type: 'segment', segment: structuredClone(segment) });
+  }
+
+  /**
+   * 記録中の会議に、一時停止した区間を足す（再開したとき。Phase 2 / Step 6.5）。
+   * 画面にすぐ反映し（区切りの行）、保存は発言と同じ書き込みの列で順番どおりに行う（区間のあとの発言を別のブロックにするため）
+   */
+  addPause(pause: RecordingPause): void {
+    const session = this._session;
+    if (this._mode !== 'live' || !session) return;
+    if (!addPauseTo(session, pause)) return;
+    this._partial = null;
+    this.emit({ type: 'partial', partial: null });
+    this.emit({ type: 'pause', pause: { ...pause } });
+    this.enqueueWrite(session.sessionId, { type: 'pause', pause: { ...pause } });
   }
 
   /** 翻訳結果を反映する。セッションが切り替わっていても保存は元のセッションへ行う */

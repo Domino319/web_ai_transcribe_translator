@@ -15,6 +15,7 @@ import type {
   ConnectionStatus,
   DisplayMode,
   MeetingSession,
+  RecordingPause,
   SessionUsageMetrics,
   TranslationStatus,
   UtteranceSegment,
@@ -69,6 +70,7 @@ const el = {
   connStatus: byId('conn-status', HTMLSpanElement),
   recElapsed: byId('rec-elapsed', HTMLSpanElement),
   btnRecord: byId('btn-record', HTMLButtonElement),
+  btnPause: byId('btn-pause', HTMLButtonElement),
   audioGroup: byId('audio-group', HTMLDivElement),
   btnMic: byId('btn-mic', HTMLButtonElement),
   dummySpeed: byId('dummy-speed', HTMLSelectElement),
@@ -225,6 +227,21 @@ let recorder: Recorder | null = null;
 let recordBusy = false;
 /** 記録の停止処理中か（停止の待ちの間、開始処理の後始末でボタンが「記録停止」に戻らないようにする。再監査 Nit-1） */
 let recordStopping = false;
+/** 一時停止・再開の処理中（Phase 2 / Step 6.5） */
+/**
+ * 一時停止・再開の処理中（Phase 2 / Step 6.5）。どの記録についての処理かを持つ（再開の途中で停止し、次の記録を始めても、
+ * 古い記録の処理中の印で新しい記録のボタンを止めない。Gemini の監査 W-2）
+ */
+let pauseOp: { rec: Recorder; kind: 'pausing' | 'resuming' } | null = null;
+const isPausingNow = (): boolean => pauseOp !== null && pauseOp.rec === recorder && pauseOp.kind === 'pausing';
+const isResumingNow = (): boolean => pauseOp !== null && pauseOp.rec === recorder && pauseOp.kind === 'resuming';
+/** 一時停止した時刻（一時停止中だけ。再開に失敗しても、一時停止はこの時刻から続いている） */
+let pauseStartedAtMs: number | null = null;
+/**
+ * 再開を押してから、まだ会議に足していない一時停止の区間。再開できたとき、または再開のあとの最初の発言の確定の前に足す
+ * （区間のあとの発言を、区間の前のブロックに結合しないため）。再開に失敗したら捨てる（一時停止は続いている）
+ */
+let pendingPause: RecordingPause | null = null;
 const captureGuide = initCaptureGuide();
 const audioMonitor = new AudioMonitorView();
 /**
@@ -384,6 +401,13 @@ function updateRecordButtons(): void {
   el.btnRecord.textContent = recordStopping ? S.header.stopping : recorder ? S.header.stop : S.header.record;
   el.btnRecord.title = !canRecord ? S.header.cannotRecordTitle : readOnly ? S.welcome.readOnlyNote : S.header.recordTitle;
   el.btnRecord.classList.toggle('recording', recorder !== null);
+  // 一時停止のボタン（記録中だけ。Phase 2 / Step 6.5）
+  const paused = recorder?.isPaused === true;
+  el.btnPause.hidden = recorder === null;
+  el.btnPause.disabled = readOnly || recordBusy || recordStopping || isPausingNow() || isResumingNow();
+  el.btnPause.textContent = isPausingNow() ? S.header.pausingRec : isResumingNow() ? S.header.resumingRec : paused ? S.header.resumeRec : S.header.pauseRec;
+  el.btnPause.title = paused ? S.header.resumeTitle : S.header.pauseTitle;
+  el.btnPause.classList.toggle('paused', paused);
   const demoBusy = readOnly || recordBusy || recordStopping || recorder !== null || stt !== null;
   welcome.demoButton.disabled = demoBusy;
   welcome.demoButton.title = readOnly ? S.welcome.readOnlyNote : '';
@@ -443,7 +467,7 @@ function updateSessionBar(): void {
   const demo = controller.isEphemeral;
   const T = S.sessionBar;
   // デモはタイトルとデモの帯で分かるので、印は出さない
-  el.sessionBadge.textContent = !s || demo ? '' : mode === 'live' ? T.live : T.viewing;
+  el.sessionBadge.textContent = !s || demo ? '' : mode === 'live' ? (recorder?.isPaused ? T.paused : T.live) : T.viewing;
   el.sessionBadge.className = `session-badge${mode === 'live' && !demo ? ' live' : ''}`;
   if (el.sessionTitleInput.hidden) el.sessionTitle.textContent = s?.title ?? '';
   el.sessionTitle.disabled = !canRename();
@@ -503,13 +527,16 @@ controller.subscribe((e) => {
     case 'reset':
       // 表示を切り替えたらタイトルの入力をやめる（別の会議の名前にしないため）
       endRename(false);
-      timeline.reset(controller.session?.blocks ?? [], S.timeline.waiting);
+      timeline.reset(controller.session?.blocks ?? [], S.timeline.waiting, controller.session?.pauses ?? []);
       // 表示を作り直したので、表示の更新に失敗した知らせは不要になる
       banners.dismiss('settle');
       break;
     case 'block':
       timeline.upsertBlock(e.block, e.newSegment);
       break;
+    case 'pause':
+      timeline.addPause(e.pause);
+      return;
     case 'partial':
       timeline.setPartial(e.partial);
       return;
@@ -538,11 +565,14 @@ controller.subscribe((e) => {
 
 function setConnStatus(status: ConnectionStatus, detail?: string): void {
   let label: string = S.status[status];
-  if (status === 'connected' && stt) label = S.status.demoPlaying;
+  // 一時停止中は、閉じた接続の状態ではなく一時停止中と示す（Phase 2 / Step 6.5）
+  const paused = recorder?.isPaused === true && !isResumingNow();
+  if (paused) label = S.status.paused;
+  else if (status === 'connected' && stt) label = S.status.demoPlaying;
   // 記録中の idle は、無音が続いて切断され、次の発話を待っている状態
   else if (status === 'idle' && recorder) label = S.status.standby;
   el.connStatus.textContent = label;
-  el.connStatus.className = `conn-status st-${status}`;
+  el.connStatus.className = `conn-status st-${paused ? 'paused' : status}`;
   el.connStatus.title = detail ?? S.status.title;
   // 接続が切れてつなぎ直している間は、赤い帯で知らせる（無音のあとのふつうの再接続は理由がないので出さない）
   if (status === 'reconnecting' && detail && recorder) {
@@ -613,6 +643,8 @@ function handleCommitted(segment: UtteranceSegment, engine: TranslationEngine): 
     status = view.skipSameLanguage && segment.detectedLanguage === view.targetLanguage ? 'skipped' : 'draft_pending';
   }
   segment.translationStatus = status;
+  // 再開のあとの最初の発言より先に、一時停止の区間を会議に足す（Phase 2 / Step 6.5）
+  flushPendingPause();
   controller.commitSegment(segment);
   engine.onCommitted(segment, status === 'draft_pending');
 }
@@ -797,10 +829,74 @@ async function startRecording(showGuide = false): Promise<void> {
   }
 }
 
+/** 再開を押したあとの一時停止の区間を、まだ足していなければ会議に足す（Phase 2 / Step 6.5） */
+function flushPendingPause(): void {
+  if (!pendingPause) return;
+  controller.addPause(pendingPause);
+  pendingPause = null;
+}
+
+/**
+ * 文字起こしを一時停止する（Phase 2 / Step 6.5）。話している途中の発言の確定を待ってから接続を閉じる。
+ * 画面共有とマイクはつないだまま。翻訳は確定した分を最後まで進める（翻訳エンジンには触らない）
+ */
+async function pauseRecording(): Promise<void> {
+  const rec = recorder;
+  if (!rec || rec.isPaused || recordBusy || recordStopping || pauseOp?.rec === rec) return;
+  pauseOp = { rec, kind: 'pausing' };
+  updateRecordButtons();
+  try {
+    // 区間の始まりは、直前までの発言の確定を待ったあとの時刻（その発言より後になる）
+    if ((await rec.pause()) && recorder === rec) pauseStartedAtMs = Date.now();
+  } finally {
+    if (pauseOp?.rec === rec) pauseOp = null;
+    // 停止の途中なら状態の表示は停止の処理に任せる（一瞬「無音待機中」と出さない。Gemini の監査 Nit）
+    if (recorder === rec && !recordStopping) setConnStatus('idle');
+    updateRecordButtons();
+    updateSessionBar();
+  }
+}
+
+/** 文字起こしを再開する（Phase 2 / Step 6.5）。新しいトークンで接続し直し、同じ会議の続きに記録する */
+async function resumeRecording(): Promise<void> {
+  const rec = recorder;
+  if (!rec || !rec.isPaused || recordBusy || recordStopping || pauseOp?.rec === rec) return;
+  const startedAtMs = pauseStartedAtMs ?? Date.now();
+  pauseOp = { rec, kind: 'resuming' };
+  banners.dismiss('rec-resume');
+  updateRecordButtons();
+  pendingPause = { startedAtMs, endedAtMs: Math.max(startedAtMs, Date.now()) };
+  try {
+    await rec.resume();
+    if (recorder === rec && !rec.isPaused) {
+      flushPendingPause();
+      pauseStartedAtMs = null;
+    }
+  } catch (e) {
+    // 一時停止のまま（画面共有は保っている）。区間はまだ続いているので足さない。停止したあとなら、ほかの記録の状態に触らない
+    if (recorder === rec) pendingPause = null;
+    if (recorder === rec && rec.isPaused) {
+      banners.show('rec-resume', 'error', S.recording.resumeFailed(e instanceof Error ? e.message : String(e)), {
+        title: S.recording.resumeFailedTitle,
+      });
+    }
+  } finally {
+    if (pauseOp?.rec === rec) pauseOp = null;
+    if (recorder === rec && rec.isPaused && !recordStopping) setConnStatus('idle');
+    updateRecordButtons();
+    updateSessionBar();
+  }
+}
+
 /** 記録の後始末（Recorder の停止が済んでから呼ぶ） */
 function finishRecording(rec: Recorder): void {
   if (recorder !== rec) return;
   recorder = null;
+  // 一時停止したまま止めた区間は残さない（そこで記録が終わっている）。再開の途中で止めた区間も同じ
+  pauseStartedAtMs = null;
+  pendingPause = null;
+  if (pauseOp?.rec === rec) pauseOp = null;
+  banners.dismiss('rec-resume');
   // ためている精製をすぐ送る（停止後に届いた翻訳も、元の会議に保存される）
   recordEngine?.flush();
   recordEngine = null;
@@ -1005,6 +1101,12 @@ el.btnRecord.addEventListener('click', () => {
   if (readOnly || recordBusy || recordStopping) return;
   if (recorder) void stopRecording();
   else void startRecording();
+});
+
+el.btnPause.addEventListener('click', () => {
+  if (readOnly || !recorder) return;
+  if (recorder.isPaused) void resumeRecording();
+  else void pauseRecording();
 });
 
 el.btnMic.addEventListener('click', () => {

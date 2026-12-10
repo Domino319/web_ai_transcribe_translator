@@ -2,6 +2,7 @@
 import type { AllSessionsExportJson, MeetingSession, SessionExportJson, UtteranceSegment } from '../types/contracts';
 import { formatClock, formatDateTime, formatFileStamp, languageBadge, speakerLabel } from '../utils/format';
 import { S, type Strings } from '../ui/strings';
+import { interleavePauses } from './sessionBlocks';
 
 export function toExportJson(session: MeetingSession): SessionExportJson {
   return {
@@ -49,8 +50,14 @@ export function toMarkdown(session: MeetingSession, T: Strings['exportMd'] = S.e
   if (hasAnyTranslation) lines.push(`- ${T.target}: ${session.targetLanguage}`);
   lines.push('');
 
-  for (const block of session.blocks) {
-    for (const seg of block.segments) {
+  // 一時停止した区間は、再開のあとの最初の発言の前に 1 行で書く（Phase 2 / Step 6.5）
+  for (const item of interleavePauses(session.blocks, session.pauses)) {
+    if (item.type === 'pause') {
+      lines.push(T.pause(formatClock(item.pause.startedAtMs), formatClock(item.pause.endedAtMs)));
+      lines.push('');
+      continue;
+    }
+    for (const seg of item.block.segments) {
       const head = `[${formatClock(seg.timestampMs)}] ${speakerLabel(seg.speakerId)} (${languageBadge(seg.detectedLanguage)})`;
       const original = oneLine(seg.originalText);
       const translation = hasAnyTranslation ? bestTranslation(seg) : undefined;

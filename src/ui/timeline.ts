@@ -11,10 +11,12 @@ import type {
   DisplayMode,
   FontSize,
   PartialUtterance,
+  RecordingPause,
   SpeakerTurnBlock,
   TranslationStatus,
   UtteranceSegment,
 } from '../types/contracts';
+import { interleavePauses } from '../storage/sessionBlocks';
 import { formatClock, languageBadge, speakerColorIndex, speakerLabel } from '../utils/format';
 import { h } from './dom';
 import { S } from './strings';
@@ -22,6 +24,15 @@ import { S } from './strings';
 const T = S.timeline;
 
 const AT_BOTTOM_PX = 2;
+
+/** 一時停止した区間の区切りの行（原文・翻訳の 2 列にまたがる 1 行。Phase 2 / Step 6.5） */
+function createPauseEl(pause: RecordingPause): HTMLElement {
+  return h('div', {
+    class: 'pause-mark',
+    attrs: { role: 'separator' },
+    text: T.pauseMark(formatClock(pause.startedAtMs), formatClock(pause.endedAtMs)),
+  });
+}
 
 /** display: none で隠れていないか */
 const isRendered = (el: HTMLElement): boolean => el.getClientRects().length > 0;
@@ -91,7 +102,7 @@ export class Timeline {
 
   // ---------------------------------------------------------------- 内容更新
 
-  reset(blocks: SpeakerTurnBlock[], emptyMessage: string): void {
+  reset(blocks: SpeakerTurnBlock[], emptyMessage: string, pauses: readonly RecordingPause[] = []): void {
     this.list.replaceChildren();
     this.blockEls.clear();
     this.expanded.clear();
@@ -102,12 +113,20 @@ export class Timeline {
     this.emptyEl = null;
     const last = blocks.length > 0 ? blocks[blocks.length - 1] : undefined;
     this.lastBlock = last ? { blockId: last.blockId, speakerId: last.speakerId } : null;
-    for (const b of blocks) {
+    // 一時停止した区間は、再開のあとの最初のブロックの前に区切りの行として出す（Phase 2 / Step 6.5）
+    for (const item of interleavePauses(blocks, pauses)) {
+      if (item.type === 'pause') {
+        this.list.append(createPauseEl(item.pause));
+        continue;
+      }
+      const b = item.block;
       for (const s of b.segments) this.lastStatus.set(s.segmentId, s.translationStatus);
       const el = this.createBlockEl(b);
       this.list.append(el);
     }
-    if (blocks.length === 0) {
+    // 末尾が区切りの行なら、次の発言を直前のブロックの中に続けて出さない
+    if (pauses.length > 0 && this.list.lastElementChild?.classList.contains('pause-mark')) this.lastBlock = null;
+    if (blocks.length === 0 && pauses.length === 0) {
       this.emptyEl = h('div', { class: 'timeline-empty', text: emptyMessage });
       this.list.append(this.emptyEl);
     }
@@ -134,6 +153,24 @@ export class Timeline {
         else this.list.append(el);
         this.lastBlock = { blockId: block.blockId, speakerId: block.speakerId };
       }
+    });
+    this.updateBadge();
+  }
+
+  /**
+   * 一時停止した区間の区切りの行を末尾に足す（記録中に再開したとき。Phase 2 / Step 6.5）。
+   * 以降の発言は、区切りの前のブロックに続けて出さない（保存の側も別のブロックにする: sessionBlocks.ts）
+   */
+  addPause(pause: RecordingPause): void {
+    this.detectUserScrollUp();
+    this.mutate(() => {
+      this.emptyEl?.remove();
+      this.emptyEl = null;
+      this.removeInlinePartial();
+      this.lastBlock = null;
+      const el = createPauseEl(pause);
+      if (this.liveEl) this.list.insertBefore(el, this.liveEl);
+      else this.list.append(el);
     });
     this.updateBadge();
   }

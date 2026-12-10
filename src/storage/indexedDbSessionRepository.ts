@@ -17,12 +17,14 @@ import type {
   MeetingSession,
   MeetingSessionSummary,
   SessionRepository,
+  RecordingPause,
   SessionUsageMetrics,
   SpeakerTurnBlock,
   UtteranceSegment,
 } from '../types/contracts';
 import { newId } from '../utils/format';
 import {
+  addPauseTo,
   appendSegmentToBlocks,
   applyTranslationPatch,
   summarizeSession as toSummary,
@@ -213,9 +215,15 @@ export class IndexedDbSessionRepository implements SessionRepository {
 
   appendCommittedSegment(sessionId: string, segment: UtteranceSegment): Promise<SpeakerTurnBlock> {
     return this.mutateSession(sessionId, (session) => {
-      const block = appendSegmentToBlocks(session.blocks, sessionId, segment);
+      const block = appendSegmentToBlocks(session.blocks, sessionId, segment, session.pauses);
       session.updatedAtMs = Math.max(session.updatedAtMs, segment.timestampMs);
       return block;
+    });
+  }
+
+  async addPause(sessionId: string, pause: RecordingPause): Promise<void> {
+    await this.mutateSession(sessionId, (session) => {
+      addPauseTo(session, pause);
     });
   }
 

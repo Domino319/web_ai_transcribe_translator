@@ -5,6 +5,7 @@
 import type {
   MeetingSession,
   MeetingSessionSummary,
+  RecordingPause,
   SessionRepository,
   SpeakerTurnBlock,
   UtteranceSegment,
@@ -14,17 +15,25 @@ import { S } from '../ui/strings';
 /** 翻訳結果パッチ（contracts.ts の SessionRepository.updateSegmentTranslation から導出） */
 export type SegmentTranslationPatch = Parameters<SessionRepository['updateSegmentTranslation']>[2];
 
+/** 一時停止の区間が、ある時刻から別の時刻までのあいだに入っているか（Phase 2 / Step 6.5） */
+function pauseBetween(pauses: readonly RecordingPause[], fromMs: number, toMs: number): boolean {
+  return pauses.some((p) => p.startedAtMs >= fromMs && p.endedAtMs <= toMs);
+}
+
 /**
  * 確定発話をブロック列へ追加する。直前ブロックと同一 speakerId なら同じブロックへ連結（CLAUDE.md §4-3）。
+ * ただし、直前ブロックとのあいだに一時停止の区間があれば結合せず、新しいブロックにする（Phase 2 / Step 6.5。
+ * 区切りの行をブロックのあいだに出すため。再開のあとは話者の番号が振り直されることもある）。
  * `blocks` を破壊的に更新し、追加先のブロックを返す。
  */
 export function appendSegmentToBlocks(
   blocks: SpeakerTurnBlock[],
   sessionId: string,
-  segment: UtteranceSegment
+  segment: UtteranceSegment,
+  pauses: readonly RecordingPause[] = []
 ): SpeakerTurnBlock {
   const last = blocks.length > 0 ? blocks[blocks.length - 1] : undefined;
-  if (last && last.speakerId === segment.speakerId) {
+  if (last && last.speakerId === segment.speakerId && !pauseBetween(pauses, last.updatedAtMs, segment.timestampMs)) {
     last.segments.push(segment);
     last.updatedAtMs = segment.timestampMs;
     return last;
@@ -40,6 +49,37 @@ export function appendSegmentToBlocks(
   };
   blocks.push(block);
   return block;
+}
+
+/** 一時停止の区間を足す（同じ startedAtMs の区間がすでにあれば足さない）。足したら true（Phase 2 / Step 6.5） */
+export function addPauseTo(session: MeetingSession, pause: RecordingPause): boolean {
+  const pauses = (session.pauses ??= []);
+  if (pauses.some((p) => p.startedAtMs === pause.startedAtMs)) return false;
+  pauses.push({ startedAtMs: pause.startedAtMs, endedAtMs: pause.endedAtMs });
+  pauses.sort((a, b) => a.startedAtMs - b.startedAtMs);
+  return true;
+}
+
+export type BlockOrPause = { type: 'block'; block: SpeakerTurnBlock } | { type: 'pause'; pause: RecordingPause };
+
+/**
+ * ブロックと一時停止の区間を、表示・書き出しの順に並べる（Phase 2 / Step 6.5）。
+ * 区間は、区間の始まりより後に始まった最初のブロックの前に置く。そのあとにブロックがなければ末尾に置く。
+ * ブロックは区間をまたがない（appendSegmentToBlocks）ので、区間の始まりと同じ時刻に始まったブロックは区間の前のもの
+ * （区間の始まりは、直前の発言の確定を待ってから決める。同じミリ秒になりうる。Gemini の監査 W-4）
+ */
+export function interleavePauses(blocks: readonly SpeakerTurnBlock[], pauses: readonly RecordingPause[] = []): BlockOrPause[] {
+  const rest = [...pauses].sort((a, b) => a.startedAtMs - b.startedAtMs);
+  const out: BlockOrPause[] = [];
+  for (const block of blocks) {
+    while (rest.length > 0 && (rest[0]?.startedAtMs ?? Infinity) < block.startedAtMs) {
+      const pause = rest.shift();
+      if (pause) out.push({ type: 'pause', pause });
+    }
+    out.push({ type: 'block', block });
+  }
+  for (const pause of rest) out.push({ type: 'pause', pause });
+  return out;
 }
 
 /** segmentId でセグメントを探す（新しい発話ほど更新されやすいため末尾から探索） */
