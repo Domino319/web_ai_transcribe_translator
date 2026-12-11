@@ -29,7 +29,7 @@ import type {
   UtteranceSegment,
 } from '../types/contracts';
 import type { SegmentTranslationPatch } from '../storage/sessionBlocks';
-import { translationApiKey } from '../settings/settingsStore';
+import { hasTranslationKey, translationApiKey } from '../settings/settingsStore';
 import { translationCostUsd } from './pricing';
 import { TranslationApiError } from './translationError';
 import { S } from '../ui/strings';
@@ -146,9 +146,9 @@ export class TranslationEngine {
     return { provider: this.resolve(settings), providerId: settings.translationProvider, apiKey: translationApiKey(settings) };
   }
 
-  /** 翻訳に使うキーがあるか（キーを使わないプロバイダーなら常に true） */
+  /** 翻訳に使うキーがあるか（キーを使わないプロバイダーなら常に true。ブラウザ内蔵翻訳は使える環境か: Step 7-C） */
   private hasKey(settings: AppSettings): boolean {
-    return this.options.keyless === true || translationApiKey(settings) !== '';
+    return this.options.keyless === true || hasTranslationKey(settings);
   }
 
   /**
@@ -230,7 +230,11 @@ export class TranslationEngine {
     entry.draftModel = result.model;
 
     const latest = this.getSettings();
-    const refine = latest.translationMode === 'haiku_opus' && !isShortUtterance(entry.original, entry.sourceLanguage, latest);
+    // 仕上げの段がない方式（ブラウザ内蔵翻訳。models.refine が null）は仮訳で確定する（Step 7-C）
+    const refine =
+      latest.translationMode === 'haiku_opus' &&
+      this.route(latest).provider.models.refine !== null &&
+      !isShortUtterance(entry.original, entry.sourceLanguage, latest);
     this.hooks.patch(entry.segmentId, {
       draftTranslation: result.translatedText,
       translationStatus: refine ? 'refining' : 'draft_ready',
@@ -299,6 +303,12 @@ export class TranslationEngine {
       return;
     }
     const route = this.route(settings);
+    // 待つ間に仕上げの段がない方式（ブラウザ内蔵翻訳）に切り替えられたら、仮訳で確定する（Step 7-C）
+    const refineModel = route.provider.models.refine;
+    if (refineModel === null) {
+      keepDraft();
+      return;
+    }
     const paused = this.pausedMessage(route);
     if (paused) {
       keepDraft(paused);
@@ -334,7 +344,7 @@ export class TranslationEngine {
       opusInputTokens: res.inputTokens,
       opusCacheReadTokens: res.cacheReadTokens,
       opusOutputTokens: res.outputTokens,
-      estimatedCostUsd: translationCostUsd(route.provider.models.refine, res),
+      estimatedCostUsd: translationCostUsd(refineModel, res),
     });
     for (const it of items) {
       const text = res.refinedBySegmentId[it.segmentId];
@@ -450,7 +460,7 @@ export class TranslationEngine {
         opusInputTokens: r.inputTokens,
         opusCacheReadTokens: r.cacheReadTokens,
         opusOutputTokens: r.outputTokens,
-        estimatedCostUsd: translationCostUsd(route.provider.models.refine, r),
+        estimatedCostUsd: translationCostUsd(route.provider.models.refine ?? '', r),
       });
     }
   }

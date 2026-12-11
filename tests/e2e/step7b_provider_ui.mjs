@@ -79,7 +79,7 @@ try {
       freeLink: free.querySelector('a')?.href,
       attribution: d.textContent.includes('ElevenLabs is a trademark') || d.textContent.includes('ElevenLabs'),
     }; })()`);
-  check('設定: 方式は Gemini・選べるのは Claude と Gemini', st.provider === 'gemini' && st.options.length === 2 && st.options.some((o) => o.startsWith('anthropic:')) && st.options.some((o) => o.startsWith('gemini:')), JSON.stringify(st.options));
+  check('設定: 方式は Gemini・選べるのは Claude・Gemini・ブラウザ内蔵（7-C）', st.provider === 'gemini' && st.options.length === 3 && st.options.some((o) => o.startsWith('anthropic:')) && st.options.some((o) => o.startsWith('gemini:')) && st.options.some((o) => o.startsWith('browser:')), JSON.stringify(st.options));
   check('設定: 方式のモデルの説明（flash-lite・hydrogen）', st.note.includes('gemini-3.5-flash-lite') || st.note.toLowerCase().includes('flash'), st.note);
   check('設定: キーがあるので「キーがない」の案内は出ない', st.nokey === '', st.nokey);
   check('設定: Gemini のキーを入れてあり、伏せてある', st.gmKey === GM_KEY && st.gmMasked);

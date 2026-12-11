@@ -15,7 +15,7 @@ import {
   hasTranslationKey,
   oneOf,
   TRANSLATION_PROVIDERS,
-  translationKeyFor,
+  usableTranslationProvider,
   KEYTERMS_MAX_COUNT,
   KEYTERMS_MAX_TOTAL_CHARS,
   parseKeyterms,
@@ -23,6 +23,7 @@ import {
 } from '../settings/settingsStore';
 import { fetchScribeToken, TokenError } from '../stt/tokenClient';
 import { checkGeminiKey, GeminiError } from '../translation/geminiClient';
+import { isBrowserTranslationSupported } from '../translation/browserSupport';
 import { byId, externalLink, h } from './dom';
 import { looksLikeElevenLabsKey, revealButton, secretInput } from './keyPanel';
 import { languageSelect, selectedLanguage } from './languageSelect';
@@ -102,8 +103,15 @@ export function initSettingsModal(opts: {
     'set-provider',
     TRANSLATION_PROVIDERS.map((p) => [p, T.translation.providerOptions[p]] as const)
   );
+  // ブラウザ内蔵翻訳がないブラウザ（Safari・Firefox など）では選べない（Step 7-C。理由は案内の行に出す）
+  const browserOption = provider.querySelector<HTMLOptionElement>('option[value="browser"]');
+  if (browserOption && !isBrowserTranslationSupported()) {
+    browserOption.disabled = true;
+    browserOption.textContent += T.translation.providerUnsupportedSuffix;
+  }
   const providerNote = h('p', { class: 'hint', attrs: { id: 'set-provider-note' } });
   const providerNoKey = h('p', { class: 'key-status key-status-error', attrs: { id: 'set-provider-nokey' } });
+  const qualityNote = h('p', { class: 'hint', attrs: { id: 'set-quality-browser' } });
   const quality = select('set-quality', [
     ['haiku_only', T.translation.qualityOptions.haiku_only],
     ['haiku_opus', T.translation.qualityOptions.haiku_opus],
@@ -177,6 +185,7 @@ export function initSettingsModal(opts: {
       providerNote,
       providerNoKey,
       h('div', { class: 'set-grid' }, field(T.translation.quality, quality), field(T.translation.target, target)),
+      qualityNote,
       inline(skipSame, T.translation.skipSame),
       h('p', { class: 'hint', text: T.translation.qualityNote })
     ),
@@ -250,12 +259,19 @@ export function initSettingsModal(opts: {
     setKeyState(elStatus, v ? 'info' : 'muted', v ? T.keys.elSet : T.keys.elUnset);
     elHint.textContent = v && !looksLikeElevenLabsKey(v) ? S.keyPanel.notSk : '';
   };
-  /** 選んだ方式のモデルと、その方式のキーがないことの案内（Phase 2 / Step 7-B） */
+  /** 選んだ方式のモデルと、その方式のキーがないことの案内（Phase 2 / Step 7-B。ブラウザ内蔵翻訳: Step 7-C） */
   const showProviderState = (): void => {
     const p = oneOf<TranslationProviderId>(provider.value, TRANSLATION_PROVIDERS, 'anthropic');
     providerNote.textContent = T.translation.providerModels[p];
-    const key = (p === 'gemini' ? gmKey : anKey).value.trim();
-    providerNoKey.textContent = key ? '' : T.translation.providerNoKey;
+    if (p === 'browser') {
+      providerNoKey.textContent = isBrowserTranslationSupported() ? '' : T.translation.providerUnsupported;
+    } else {
+      const key = (p === 'gemini' ? gmKey : anKey).value.trim();
+      providerNoKey.textContent = key ? '' : T.translation.providerNoKey;
+    }
+    // ブラウザ内蔵翻訳は仮訳だけなので、翻訳の質は選べない（保存された値は Claude・Gemini に戻したときのために残す）
+    quality.disabled = p === 'browser';
+    qualityNote.textContent = p === 'browser' ? T.translation.qualityBrowser : '';
   };
   const showAnState = (): void => {
     const v = anKey.value.trim();
@@ -403,19 +419,14 @@ export function initSettingsModal(opts: {
     const geminiApiKey = gmKey.value.trim();
     const apiKeys = { elevenLabsApiKey: elKey.value.trim(), anthropicApiKey, geminiApiKey };
     const chosenProvider = oneOf<TranslationProviderId>(provider.value, TRANSLATION_PROVIDERS, current.translationProvider);
-    // 方式を自分で変えておらず、その方式のキーがなく、もう一方のキーだけがあるなら、その方式にする
+    // 方式を自分で変えておらず、その方式で翻訳できず、ほかの方式のキーだけがあるなら、その方式にする
     // （「API キー」で Gemini のキーだけを入れた人に訳が出るように。キーの設定パネルと同じ。Step 7-B の監査 W-2）
-    const otherProvider: TranslationProviderId = chosenProvider === 'gemini' ? 'anthropic' : 'gemini';
     const translationProvider =
-      chosenProvider === current.translationProvider &&
-      translationKeyFor({ ...current, apiKeys }, chosenProvider) === '' &&
-      translationKeyFor({ ...current, apiKeys }, otherProvider) !== ''
-        ? otherProvider
-        : chosenProvider;
+      chosenProvider === current.translationProvider ? usableTranslationProvider({ ...current, apiKeys }, chosenProvider) : chosenProvider;
     // 翻訳の ON / OFF は画面の上の「翻訳」で切り替える。OFF のままなら OFF を保つ。
-    // ただし選んだ方式のキーを新しく入れたら ON にする（入れたのに訳が出ない、を避ける。キーの設定パネルと同じ）
-    const addedTranslationKey =
-      !hasTranslationKey({ ...current, translationProvider }) && translationKeyFor({ ...current, apiKeys }, translationProvider) !== '';
+    // ただし翻訳できなかったのが、キーを入れた・ブラウザ内蔵翻訳を選んだことで翻訳できるようになったら ON にする
+    // （入れたのに訳が出ない、を避ける。キーの設定パネルと同じ）
+    const addedTranslationKey = !hasTranslationKey(current) && hasTranslationKey({ ...current, apiKeys, translationProvider });
     const translationMode: TranslationMode = current.translationMode === 'off' && !addedTranslationKey ? 'off' : chosen;
     const next: AppSettings = {
       ...current,

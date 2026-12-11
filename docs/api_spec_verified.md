@@ -625,3 +625,21 @@ Phase 2 で検討する翻訳方式（ブラウザ内蔵翻訳・OpenAI・Gemini
 - **モデルの一覧（`GET /v1beta/models`）:** 本物のキーで 200（379 ms）。トークンを使わないのでキーの確認に使える（課金の有無はページに書かれていないが、生成をしない）。
 - **ブラウザでキーを使うこと:** 読み直したページにも、通常のキーをブラウザで使ってよいかの記述はない（6.3 の注意のまま）。
 - **Builder への所見:** 入口は generateContent（速さは同程度で、エラーの形を実測済み）。仮訳は `gemini-3.5-flash-lite`＋`MINIMAL`。仕上げは計画の `gemini-3.8-flash` では遅すぎるので `gemini-4-hydrogen`＋`LOW` を勧める（思考の分の出力課金に注意）。
+
+### 6.7 Chrome の Translator API の読み直しと実測（2026-12-11・Step 7-C の前）
+出典（読み直し）: https://developer.chrome.com/docs/ai/translator-api （Last updated: 2026-12-02）、 https://developer.chrome.com/docs/ai/get-started （Last updated: 2026-12-02）
+
+- **6.1 からの変化（ページの記載）:**
+  - Android の Chrome も「Chrome 161 から、対応する端末で」使える（6.1 の「パソコンのみ」は古い）。Android WebView・Automotive は非対応。→ このアプリはスマートフォンで記録しない方針（CLAUDE.md §2）なので、影響は案内の文だけ。
+  - `inputQuota` と `measureInputUsage(text)` がある。1 回の入力が上限を超えると `translate()` が `QuotaExceededError` を投げる。
+  - 言語のデータのダウンロードに利用者の操作が要るのに操作の外で呼ぶと、`Translator.create()` は `NotAllowedError` で reject する。対応しない言語では `NotSupportedError`。`availability()` は対応しない組み合わせで `'unavailable'`。
+  - 言語の組み合わせごとのダウンロードの状況は、そのサイトで一度作るまで `downloadable` と返る（6.1 と同じ）。ダウンロードの大きさ・必要な機器は Translator については書かれていない。
+  - プライバシー: get-started の一般の説明に「No data is sent to Google or any third party when using the model.」。Translator のページは「before the message leaves the user's device」の例だけ。
+  - `destroy()`・`create()` の `signal`・`translate()` の `{ signal }` は、このページには書かれていない。
+- **実測（このパソコンの Chrome 158・ヘッドレス）:**
+  - `'Translator' in self`・`'LanguageDetector' in self` とも true。
+  - `availability`: en→ja・ja→en・en-US→ja・en→zh・en→zh-Hant・en→no・en→he・en→iw は `downloadable`、en→nb・en→xx は `unavailable`（`nb` は通らず `no` だけ。`en-US` は通る）。
+  - `create()` は、DevTools から「操作の扱いなし」（userGesture: false）で呼んでも成功し、`downloadable` の組み合わせでもすぐ使えた（ヘッドレスでは操作の条件が効いていないか、データが最初から入っていた可能性。**画面のある Chrome での動きは未確認**）。一度作ると `availability` は `available`。
+  - `translate('Hello, everyone.')` → 「こんにちは、皆さん。」。`inputQuota` は `Infinity`。`destroy`・`measureInputUsage` は関数としてある。対応しない組み合わせの `create()` は `NotSupportedError`。
+  - アプリ（Step 7-C の実装）を偽物なしで動かし、記録中の英語の発言が「おはよう、みなさん。」と訳された（tests/e2e/step7c_browser_ui.mjs の 5）。
+- **実装での扱い:** 原文の言語は Scribe の判定を使い、`nb`・`nn` は `no` にする。`unknown` は訳さない。`NotAllowedError` のときは訳さずに準備の帯（ボタン）を出し、押したときに `create()` を呼ぶ（クリックの中で、await をはさまずに）。`QuotaExceededError` は「長すぎる」として、その発言だけ訳さない。

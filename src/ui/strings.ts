@@ -189,7 +189,7 @@ const JA = {
     empty: 'キーを貼り付けてください。',
     notSk: 'ElevenLabs の API キーは「sk_」で始まります。キーの名前や ID ではなく、キーを作ったときに一度だけ表示される値を貼り付けてください。',
     translationTitle: '翻訳も使う（任意・あとからでも可）',
-    translationBody: '翻訳は、文字起こしした発言に対して行います。そのため、先に上の文字起こしのキーが必要です。Claude（Anthropic）か Gemini（Google）の API キーを入れると、発言の横に訳文が並びます。両方入れたときの方式は、設定の「翻訳」で選べます。',
+    translationBody: '翻訳は、文字起こしした発言に対して行います。そのため、先に上の文字起こしのキーが必要です。Claude（Anthropic）か Gemini（Google）の API キーを入れると、発言の横に訳文が並びます。両方入れたときの方式は、設定の「翻訳」で選べます。キーなしで使えるブラウザ内蔵翻訳（Chrome など）も、設定の「翻訳」で選べます。',
     anthropicLabel: 'Anthropic（Claude）の API キー（任意）',
     /** Phase 2 / Step 7-B */
     geminiLabel: 'Google の Gemini の API キー（任意）',
@@ -269,8 +269,9 @@ const JA = {
     translationModeTitle: (provider: string, mode: 'haiku_only' | 'haiku_opus' | 'off'): string =>
       mode === 'off' ? `翻訳: OFF（方式: ${provider}）` : `翻訳の方式: ${provider}・${mode === 'haiku_opus' ? '仮訳 → 仕上げの 2 段階' : '仮訳のみ'}`,
     translationNoKeyTitle: (provider: string): string => `${provider} の API キー未設定（クリックで設定を開く）`,
+    translationUnsupportedTitle: 'このブラウザではブラウザ内蔵翻訳を使えません（クリックで設定を開く）',
     /** 翻訳の方式の短い名前（Phase 2 / Step 7-B） */
-    providerNames: { anthropic: 'Claude', gemini: 'Gemini' },
+    providerNames: { anthropic: 'Claude', gemini: 'Gemini', browser: 'ブラウザ内蔵翻訳' },
     displayModeGroup: '表示モード',
     displayModes: { dual: '原文+翻訳', translation_only: '翻訳のみ', original_only: '原文のみ' },
     follow: '⏸ 追従停止',
@@ -407,6 +408,28 @@ const JA = {
     noDraft: 'Gemini の応答に訳文がありませんでした',
   },
 
+  /** ブラウザ内蔵翻訳（Chrome の Translator API。Phase 2 / Step 7-C） */
+  browserTranslation: {
+    unsupported: 'このブラウザではブラウザ内蔵翻訳を使えません',
+    unknownLanguage: '発言の言語が判定できなかったため、ブラウザ内蔵翻訳では訳しません',
+    unsupportedPair: (source: string, target: string): string => `ブラウザ内蔵翻訳はこの言語の組み合わせ（${source} → ${target}）に対応していません`,
+    needsPreparation: (source: string, target: string): string =>
+      `ブラウザ内蔵翻訳の準備（${source} → ${target} の言語のデータのダウンロード）がまだです`,
+    tooLong: '発言が長すぎて、ブラウザ内蔵翻訳で一度に訳せませんでした',
+    failed: (message: string): string => `ブラウザ内蔵翻訳に失敗しました: ${message}`,
+    empty: 'ブラウザ内蔵翻訳が訳文を返しませんでした',
+    noRefine: 'ブラウザ内蔵翻訳には仕上げの段がありません',
+    /** 準備の帯（黄。押すまで何もしない: docs/phase2_step7_plan.md §2 の 8） */
+    prepareTitle: '翻訳の準備が要ります',
+    preparingTitle: 'ブラウザ内蔵翻訳の準備',
+    prepareBody: (pairs: string): string =>
+      `ブラウザ内蔵翻訳で ${pairs} を訳すには、言語のデータのダウンロードが要ります。文字起こしと記録は続いています。`,
+    prepareAction: '翻訳の準備（ダウンロード）',
+    preparing: (percent: number | null): string => `ブラウザ内蔵翻訳の準備中です${percent === null ? '' : `（${percent}%）`}。文字起こしと記録は続いています。`,
+    prepared: 'ブラウザ内蔵翻訳の準備ができました。次の発言から訳します。',
+    prepareFailed: (message: string): string => `ブラウザ内蔵翻訳の準備に失敗しました: ${message}。ネットワークを確かめて、もう一度押してください。文字起こしと記録は続いています。`,
+  },
+
   /** 翻訳エンジンの文（src/translation/translationEngine.ts。一時停止・再開の動きは変えない） */
   translationEngine: {
     refineFailed: (message: string): string => `精製に失敗したため仮訳を表示しています: ${message}`,
@@ -434,7 +457,9 @@ const JA = {
     viewing: '閲覧中',
     segments: (n: number): string => `発言 ${n} 件`,
     cost: (usd: number): string => (usd === 0 ? '推定費用 $0' : usd < 0.01 ? '推定費用 $0.01 未満' : `推定費用 $${usd.toFixed(2)}`),
-    costTitle: (sttTime: string, usd: number): string => `文字起こし ${sttTime}・推定費用 $${usd.toFixed(4)}（各サービスの料金から計算した目安）`,
+    costTitle: (sttTime: string, usd: number): string => `文字起こし ${sttTime}・推定費用 ${usd.toFixed(4)}（各サービスの料金から計算した目安）`,
+    /** Phase 2 / Step 7-C */
+    browserFree: '翻訳: ブラウザ内蔵（費用なし）',
     /** 発言数・費用などを並べる区切り */
     separator: ' ・ ',
     translationOn: (lang: string, mode: string): string => `翻訳: ${lang}へ（${mode}）`,
@@ -443,6 +468,8 @@ const JA = {
     providerMode: (provider: string, mode: string): string => `${provider}・${mode}`,
     translationOff: '翻訳: OFF（文字起こしのみ）',
     translationNoKey: '翻訳: キー未設定（原文のみ）',
+    /** ブラウザ内蔵翻訳を選んだが、このブラウザで使えない（Phase 2 / Step 7-C） */
+    translationUnsupported: '翻訳: このブラウザではブラウザ内蔵翻訳を使えません（原文のみ）',
     translationHidden: '・表示は原文のみ（翻訳と保存は続けています）',
     renameTitle: 'クリックでタイトルを変える',
     renameLabel: '会議のタイトル',
@@ -475,6 +502,8 @@ const JA = {
     refiningTitle: '仕上げ中（仮訳を表示中）',
     failed: '⚠ 翻訳失敗',
     modelDraft: (model: string): string => `仮訳: ${model}`,
+    /** ブラウザ内蔵翻訳の訳文（モデル名の代わり。Phase 2 / Step 7-C） */
+    browserModel: 'ブラウザ内蔵（費用なし）',
     modelRefine: (model: string): string => `精製: ${model}`,
   },
 
@@ -672,12 +701,18 @@ const JA = {
       title: '翻訳',
       /** Phase 2 / Step 7-B */
       provider: '翻訳の方式',
-      providerOptions: { anthropic: 'Claude（Anthropic）', gemini: 'Gemini（Google）' },
+      providerOptions: { anthropic: 'Claude（Anthropic）', gemini: 'Gemini（Google）', browser: 'ブラウザ内蔵（Chrome など・キー不要）' },
       providerModels: {
         anthropic: '仮訳は Claude Haiku 5.5、仕上げは Claude Opus 5.5 を使います。',
         gemini: '仮訳は Gemini 3.5 Flash-Lite、仕上げは Gemini 4 Hydrogen を使います。',
+        browser:
+          'ブラウザ（Chrome など）の翻訳の機能を使います。キーも費用も要りません。仮訳だけで、用語集と会議の説明は使いません。言語の組み合わせを初めて使うときは、言語のデータのダウンロードが要ります（帯のボタンから）。',
       },
       providerNoKey: 'この方式の API キーがまだありません。上の「API キー」で入れてください。',
+      /** Phase 2 / Step 7-C */
+      providerUnsupported: 'このブラウザではブラウザ内蔵翻訳を使えません（2026 年 12 月時点で、パソコンの Chrome 138 以降・Edge 148 以降で使えます）。',
+      providerUnsupportedSuffix: '（このブラウザでは使えません）',
+      qualityBrowser: 'ブラウザ内蔵翻訳は仮訳だけです（翻訳の質の設定は Claude・Gemini のときに使います）。',
       quality: '翻訳の質',
       qualityOptions: { haiku_only: '速さ重視（仮訳のみ）', haiku_opus: '質重視（仮訳 → 仕上げ）' },
       qualityNote: '翻訳の ON / OFF は、画面の上の「翻訳」で切り替えます。',
@@ -916,7 +951,7 @@ const EN: Strings = {
     empty: 'Please paste your key.',
     notSk: 'ElevenLabs API keys start with “sk_”. Paste the value that was shown only once when you created the key, not the key’s name or ID.',
     translationTitle: 'Add translation (optional; you can do this later)',
-    translationBody: 'Translation works on the transcribed speech, so the transcription key above is needed first. Enter a Claude (Anthropic) or Gemini (Google) API key and translations appear next to each line. If you enter both, choose which one to use under “Translation” in Settings.',
+    translationBody: 'Translation works on the transcribed speech, so the transcription key above is needed first. Enter a Claude (Anthropic) or Gemini (Google) API key and translations appear next to each line. If you enter both, choose which one to use under “Translation” in Settings. Browser translation (Chrome etc.), which needs no key, can also be chosen there.',
     anthropicLabel: 'Anthropic (Claude) API key (optional)',
     geminiLabel: 'Google Gemini API key (optional)',
     later: 'Later',
@@ -980,8 +1015,9 @@ const EN: Strings = {
     translationModeTitle: (provider: string, mode: 'haiku_only' | 'haiku_opus' | 'off'): string =>
       mode === 'off' ? `Translation: OFF (provider: ${provider})` : `Translation provider: ${provider}, ${mode === 'haiku_opus' ? 'draft → final, two passes' : 'draft only'}`,
     translationNoKeyTitle: (provider: string): string => `No ${provider} API key set (click to open settings)`,
+    translationUnsupportedTitle: 'Browser translation is not available in this browser (click to open settings)',
     /** 翻訳の方式の短い名前（Phase 2 / Step 7-B） */
-    providerNames: { anthropic: 'Claude', gemini: 'Gemini' },
+    providerNames: { anthropic: 'Claude', gemini: 'Gemini', browser: 'Browser translation' },
     displayModeGroup: 'Display mode',
     displayModes: { dual: 'Original + translation', translation_only: 'Translation only', original_only: 'Original only' },
     follow: '⏸ Stop following',
@@ -1099,6 +1135,26 @@ const EN: Strings = {
     noDraft: 'The Gemini response contained no translation',
   },
 
+  browserTranslation: {
+    unsupported: 'Browser translation is not available in this browser',
+    unknownLanguage: 'The language of this line could not be detected, so browser translation skipped it',
+    unsupportedPair: (source: string, target: string): string => `Browser translation does not support this language pair (${source} → ${target})`,
+    needsPreparation: (source: string, target: string): string =>
+      `Browser translation is not ready yet (the language data for ${source} → ${target} has not been downloaded)`,
+    tooLong: 'This line was too long for browser translation to translate at once',
+    failed: (message: string): string => `Browser translation failed: ${message}`,
+    empty: 'Browser translation returned no translation',
+    noRefine: 'Browser translation has no final stage',
+    prepareTitle: 'Translation needs setting up',
+    preparingTitle: 'Built-in translation setup',
+    prepareBody: (pairs: string): string =>
+      `To translate ${pairs} with browser translation, the language data must be downloaded. Transcription and recording continue.`,
+    prepareAction: 'Set up translation (download)',
+    preparing: (percent: number | null): string => `Setting up browser translation${percent === null ? '' : ` (${percent}%)`}. Transcription and recording continue.`,
+    prepared: 'Browser translation is ready. It will translate from the next line.',
+    prepareFailed: (message: string): string => `Could not set up browser translation: ${message}. Check your network and press the button again. Transcription and recording continue.`,
+  },
+
   translationEngine: {
     refineFailed: (message: string): string => `Refinement failed, so the draft translation is shown: ${message}`,
     missingInRefine: 'This line was missing from the refinement result, so the draft translation is shown',
@@ -1122,13 +1178,15 @@ const EN: Strings = {
     segments: (n: number): string => plural(n, 'line', 'lines'),
     cost: (usd: number): string => (usd === 0 ? 'Est. cost $0' : usd < 0.01 ? 'Est. cost under $0.01' : `Est. cost $${usd.toFixed(2)}`),
     costTitle: (sttTime: string, usd: number): string =>
-      `Transcription ${sttTime} · estimated cost $${usd.toFixed(4)} (a rough figure calculated from each service’s prices)`,
+      `Transcription ${sttTime} · estimated cost ${usd.toFixed(4)} (a rough figure calculated from each service’s prices)`,
+    browserFree: 'Translation: built into the browser (no cost)',
     separator: ' · ',
     translationOn: (lang: string, mode: string): string => `Translation: to ${lang} (${mode})`,
     modeShort: { haiku_only: 'draft only', haiku_opus: 'draft → final' },
     providerMode: (provider: string, mode: string): string => `${provider}, ${mode}`,
     translationOff: 'Translation: OFF (transcription only)',
     translationNoKey: 'Translation: no key set (original only)',
+    translationUnsupported: 'Translation: browser translation is not available in this browser (original only)',
     translationHidden: ' · showing the original only (translation and saving continue)',
     renameTitle: 'Click to rename',
     renameLabel: 'Meeting title',
@@ -1158,6 +1216,7 @@ const EN: Strings = {
     refiningTitle: 'Refining (showing the draft)',
     failed: '⚠ Translation failed',
     modelDraft: (model: string): string => `Draft: ${model}`,
+    browserModel: 'built into the browser (no cost)',
     modelRefine: (model: string): string => `Refined: ${model}`,
   },
 
@@ -1337,12 +1396,17 @@ const EN: Strings = {
     translation: {
       title: 'Translation',
       provider: 'Translation provider',
-      providerOptions: { anthropic: 'Claude (Anthropic)', gemini: 'Gemini (Google)' },
+      providerOptions: { anthropic: 'Claude (Anthropic)', gemini: 'Gemini (Google)', browser: 'Built into the browser (Chrome etc., no key)' },
       providerModels: {
         anthropic: 'Drafts use Claude Haiku 5.5 and final translations use Claude Opus 5.5.',
         gemini: 'Drafts use Gemini 3.5 Flash-Lite and final translations use Gemini 4 Hydrogen.',
+        browser:
+          'Uses the browser’s (for example Chrome’s) translation feature. No key and no cost. Drafts only; the glossary and meeting notes are not used. The first time a language pair is used, its language data must be downloaded (from the button in the banner).',
       },
       providerNoKey: 'There is no API key for this provider yet. Enter one under “API keys” above.',
+      providerUnsupported: 'Browser translation is not available in this browser (as of December 2026, it works in desktop Chrome 138+ and Edge 148+).',
+      providerUnsupportedSuffix: ' (not available in this browser)',
+      qualityBrowser: 'Browser translation gives drafts only (the quality setting applies to Claude and Gemini).',
       quality: 'Translation quality',
       qualityOptions: { haiku_only: 'Faster (draft only)', haiku_opus: 'Better quality (draft → final)' },
       qualityNote: 'Turn translation on or off with “Translation” at the top of the screen.',

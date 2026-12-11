@@ -17,6 +17,7 @@ import type {
   MeetingSession,
   RecordingPause,
   SessionUsageMetrics,
+  TranslationProviderAdapter,
   TranslationStatus,
   UtteranceSegment,
 } from './types/contracts';
@@ -32,8 +33,9 @@ import {
   DISPLAY_MODES,
   effectiveDisplayMode,
   FONT_SIZES,
+  effectiveTranslationMode,
   hasTranslationKey,
-  translationKeyFor,
+  usableTranslationProvider,
   hasSavedSettings,
   isTranslationEffective,
   loadLastOnMode,
@@ -62,6 +64,7 @@ import { initWelcome } from './ui/welcome';
 import { Timeline } from './ui/timeline';
 import { AnthropicTranslationProvider } from './translation/anthropicTranslationProvider';
 import { GeminiTranslationProvider } from './translation/geminiTranslationProvider';
+import { BrowserTranslationProvider, type TranslatorPair } from './translation/browserTranslationProvider';
 import { sttCostUsd } from './translation/pricing';
 import { TranslationEngine } from './translation/translationEngine';
 import { formatDateTime, formatDuration } from './utils/format';
@@ -272,6 +275,7 @@ let speed = Number(el.dummySpeed.value) || 1;
 const mockTranslator = new MockTranslationProvider(() => speed);
 const anthropicTranslator = new AnthropicTranslationProvider();
 const geminiTranslator = new GeminiTranslationProvider();
+const browserTranslator = new BrowserTranslationProvider();
 /** 記録中の翻訳エンジン（記録ごとに作る） */
 let recordEngine: TranslationEngine | null = null;
 /** デモ再生中の翻訳エンジン */
@@ -357,6 +361,8 @@ function applyTabRole(): void {
 /** 翻訳 ON/OFF と 3 モード表示切替の連動（CLAUDE.md §4-4） */
 function applySettingsToUi(): void {
   applyTranslationControls();
+  // ブラウザ内蔵翻訳をやめたら、その準備の帯は要らない（Step 7-C）
+  if (settings.translationProvider !== 'browser') banners.dismiss('tr-prepare');
   for (const b of fontButtons) b.classList.toggle('active', b.dataset.font === settings.ui.fontSize);
   timeline.setFontSize(settings.ui.fontSize);
 
@@ -392,8 +398,10 @@ function applyTranslationControls(): void {
   el.btnTranslation.title = demo
     ? S.header.translationDemoTitle
     : hasTranslationKey(settings)
-      ? S.header.translationModeTitle(S.header.providerNames[settings.translationProvider], settings.translationMode)
-      : S.header.translationNoKeyTitle(S.header.providerNames[settings.translationProvider]);
+      ? S.header.translationModeTitle(S.header.providerNames[settings.translationProvider], effectiveTranslationMode(settings))
+      : settings.translationProvider === 'browser'
+        ? S.header.translationUnsupportedTitle
+        : S.header.translationNoKeyTitle(S.header.providerNames[settings.translationProvider]);
 
   for (const b of displayButtons) {
     const mode = oneOf(b.dataset.display, DISPLAY_MODES, 'original_only');
@@ -405,14 +413,14 @@ function applyTranslationControls(): void {
   if (demo) {
     el.translationNote.textContent = '';
   } else if (settings.translationMode !== 'off' && !hasTranslationKey(settings)) {
-    el.translationNote.textContent = T.translationNoKey;
+    el.translationNote.textContent = settings.translationProvider === 'browser' ? T.translationUnsupported : T.translationNoKey;
   } else if (!effective || settings.translationMode === 'off') {
     el.translationNote.textContent = T.translationOff;
   } else {
     el.translationNote.textContent =
       T.translationOn(
         targetLanguageName(settings.targetLanguage),
-        T.providerMode(S.header.providerNames[settings.translationProvider], T.modeShort[settings.translationMode])
+        T.providerMode(S.header.providerNames[settings.translationProvider], T.modeShort[effectiveTranslationMode(settings) === 'haiku_opus' ? 'haiku_opus' : 'haiku_only'])
       ) +
       (settings.ui.displayMode === 'original_only' ? T.translationHidden : '');
   }
@@ -505,7 +513,10 @@ function updateSessionBar(): void {
     el.sessionStats.title = '';
   } else {
     el.sessionStats.textContent = `${T.segments(countSegments(s.blocks))}${T.separator}${T.cost(s.usage.estimatedCostUsd)}`;
-    el.sessionStats.title = `${formatDateTime(s.createdAtMs)}${T.separator}${T.costTitle(formatDuration(s.usage.sttAudioSeconds), s.usage.estimatedCostUsd)}`;
+    el.sessionStats.title =
+      `${formatDateTime(s.createdAtMs)}${T.separator}${T.costTitle(formatDuration(s.usage.sttAudioSeconds), s.usage.estimatedCostUsd)}` +
+      // ブラウザ内蔵翻訳は費用に入らない（docs/phase2_step7_plan.md §3-3。監査 W-4）
+      (settings.translationProvider === 'browser' ? `${T.separator}${T.browserFree}` : '');
   }
   el.btnCloseView.hidden = mode !== 'viewing';
   // デモの会話は書き出さない（保存しない会話のため）
@@ -632,8 +643,61 @@ function addUsage(sessionId: string, delta: Partial<SessionUsageMetrics>): void 
   controller.updateUsage(sessionId, next);
 }
 
-/** 翻訳エラーの警告（記録・デモの開始時に消す） */
-const TRANSLATION_BANNERS = ['tr-draft', 'tr-refine'];
+/** 設定の方式の翻訳（Phase 2 / Step 7-B・7-C） */
+function providerFor(s: AppSettings): TranslationProviderAdapter {
+  if (s.translationProvider === 'gemini') return geminiTranslator;
+  if (s.translationProvider === 'browser') return browserTranslator;
+  return anthropicTranslator;
+}
+
+/**
+ * ブラウザ内蔵翻訳の準備の帯（黄。Phase 2 / Step 7-C。docs/phase2_step7_plan.md §2 の 8）。
+ * 言語のデータのダウンロードは利用者がボタンを押したときだけ行う（自動で何も開かない・記録を止めない）。
+ * 閲覧専用のタブでは出さない（記録していないため）
+ */
+function showBrowserPrepareBanner(pairs: TranslatorPair[]): void {
+  if (pairs.length === 0 || readOnly) return;
+  const T = S.browserTranslation;
+  const list = pairs.map((p) => `${p.sourceLanguage} → ${p.targetLanguage}`).join(', ');
+  banners.show('tr-prepare', 'warn', T.prepareBody(list), {
+    title: T.prepareTitle,
+    action: { label: T.prepareAction, onClick: prepareBrowserTranslation },
+  });
+}
+
+/** 準備のボタン。create() を利用者のクリックの中で呼ぶため、ここで await をはさまずに prepare() を呼ぶ */
+function prepareBrowserTranslation(): void {
+  const T = S.browserTranslation;
+  // 準備の途中でブラウザ内蔵翻訳をやめたら、帯を出し直さない（監査 W-2）
+  const stillBrowser = (): boolean => settings.translationProvider === 'browser';
+  const job = browserTranslator.prepare((loaded) => {
+    if (!stillBrowser()) return;
+    const percent = Math.max(0, Math.min(100, Math.round(loaded * 100)));
+    banners.show('tr-prepare', 'info', T.preparing(percent), { title: T.preparingTitle });
+  });
+  banners.show('tr-prepare', 'info', T.preparing(null), { title: T.preparingTitle });
+  void job.then((r) => {
+    if (!stillBrowser()) return;
+    if (r.failed.length > 0) {
+      banners.show('tr-prepare', 'warn', T.prepareFailed(r.failed[0].message), {
+        title: T.prepareTitle,
+        action: readOnly ? undefined : { label: T.prepareAction, onClick: prepareBrowserTranslation },
+      });
+      return;
+    }
+    // 準備の間に、ほかの組み合わせが新しく準備待ちになっていたら、そのボタンを残す（「できました」で消さない: 監査 W-2）
+    const waiting = browserTranslator.pendingPairs;
+    if (waiting.length > 0) {
+      showBrowserPrepareBanner(waiting);
+      return;
+    }
+    banners.show('tr-prepare', 'info', T.prepared, { title: T.preparingTitle });
+  });
+}
+browserTranslator.onPendingChange(showBrowserPrepareBanner);
+
+/** 翻訳エラーの警告（記録・デモの開始時に消す。準備の帯は、まだ準備待ちの組み合わせがあれば記録の開始で出し直す: 監査 Nit） */
+const TRANSLATION_BANNERS = ['tr-draft', 'tr-refine', 'tr-prepare'];
 
 /** 翻訳エンジンを作る。結果は会議（sessionId）に書き込む。失敗は警告を出すだけで、文字起こしと保存は止めない（CLAUDE.md §3-3） */
 /** kind: 'anthropic' は本物の翻訳（方式は設定で Claude・Gemini を選ぶ。名前は前の版のまま）、'mock' はデモ */
@@ -645,19 +709,26 @@ function createEngine(sessionId: string, kind: 'anthropic' | 'mock'): Translatio
       title: S.banners.translationTitle,
       action: readOnly ? undefined : { label: S.banners.openSettings, onClick: () => settingsModal.open({ focus: 'translationKey' }) },
     });
+  // ブラウザ内蔵翻訳の準備が要るときは、準備の帯（ボタンつき）だけを出す（同じことを仮訳の警告でくり返さない。Step 7-C）
+  const showDraftError = showError('tr-draft', S.banners.draftLabel);
+  const onDraftError = (message: string): void => {
+    const waiting = browserTranslator.pendingPairs.some((p) => message.includes(S.browserTranslation.needsPreparation(p.sourceLanguage, p.targetLanguage)));
+    if (waiting) return;
+    showDraftError(message);
+  };
   // デモ（mock）はいつもデモ用の設定（キーは空）で翻訳し、使用量・費用を数えない。
   // viewSettings は渡さない: デモを閉じたあとに残った処理が本物の設定（キー・翻訳先）を読まないように（Step 1 の再監査 N-b）
   const getSettings = translationSettingsReader(kind, () => settings, demoTarget);
   return new TranslationEngine(
-    // 本物の翻訳は、呼ぶたびに設定の方式（Claude・Gemini）で選ぶ（記録中に設定を変えても次の発言から効く。Phase 2 / Step 7-B）
-    kind === 'anthropic' ? (s) => (s.translationProvider === 'gemini' ? geminiTranslator : anthropicTranslator) : mockTranslator,
+    // 本物の翻訳は、呼ぶたびに設定の方式（Claude・Gemini・ブラウザ内蔵）で選ぶ（記録中に設定を変えても次の発言から効く。Phase 2 / Step 7-B・7-C）
+    kind === 'anthropic' ? providerFor : mockTranslator,
     getSettings,
     {
       patch: (segmentId, patch) => controller.patchTranslation(sessionId, segmentId, patch),
       addUsage: (delta) => {
         if (kind === 'anthropic') addUsage(sessionId, delta);
       },
-      onDraftError: showError('tr-draft', S.banners.draftLabel),
+      onDraftError,
       onRefineError: showError('tr-refine', S.banners.refineLabel),
     },
     // ダミーの翻訳はキーを使わない（デモの設定のキーの欄は空）
@@ -796,6 +867,8 @@ async function startRecording(showGuide = false): Promise<void> {
     const sources = await chooseSources(showGuide);
     if (!sources) return;
     for (const key of ['rec-start', 'rec-capture', 'rec-ended', 'rec-stt-buffer', 'rec-stt-discarded', 'stt-reconnect', ...TRANSLATION_BANNERS]) banners.dismiss(key);
+    // ブラウザ内蔵翻訳の準備待ちの組み合わせが残っていれば、ボタンを出し直す（前の記録で押さなかったとき）
+    if (settings.translationProvider === 'browser') showBrowserPrepareBanner(browserTranslator.pendingPairs);
 
     let session: MeetingSession;
     try {
@@ -1073,12 +1146,8 @@ const keyPanel = initKeyPanel({
   onSave: (keys) => {
     if (readOnly) return false;
     const apiKeys = { elevenLabsApiKey: keys.elevenLabsApiKey, anthropicApiKey: keys.anthropicApiKey, geminiApiKey: keys.geminiApiKey };
-    // 選んでいる方式のキーがなく、もう一方のキーだけがあるなら、その方式に切り替える（Gemini だけ入れた人に訳が出るように。Phase 2 / Step 7-B）
-    const other = settings.translationProvider === 'gemini' ? 'anthropic' : 'gemini';
-    const translationProvider =
-      translationKeyFor({ ...settings, apiKeys }, settings.translationProvider) === '' && translationKeyFor({ ...settings, apiKeys }, other) !== ''
-        ? other
-        : settings.translationProvider;
+    // 選んでいる方式で翻訳できず、ほかの方式のキーだけがあるなら、その方式に切り替える（Gemini だけ入れた人に訳が出るように。Phase 2 / Step 7-B・7-C）
+    const translationProvider = usableTranslationProvider({ ...settings, apiKeys }, settings.translationProvider);
     const addedTranslationKey = !hasTranslationKey(settings) && hasTranslationKey({ ...settings, apiKeys, translationProvider });
     const next: AppSettings = {
       ...settings,

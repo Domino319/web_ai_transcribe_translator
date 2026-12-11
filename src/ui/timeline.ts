@@ -20,6 +20,7 @@ import { interleavePauses, normalizeSpeakerName, SPEAKER_NAME_MAX } from '../sto
 import { formatClock, languageBadge, speakerColorIndex, speakerDisplayName, speakerLabel } from '../utils/format';
 import { h } from './dom';
 import { S } from './strings';
+import { BROWSER_TRANSLATOR_MODEL } from '../translation/browserSupport';
 
 const T = S.timeline;
 
@@ -462,7 +463,8 @@ export class Timeline {
     }
     const models = seg.modelsUsed;
     if (models?.draft || models?.refine) {
-      span.title = [models.draft && T.modelDraft(models.draft), models.refine && T.modelRefine(models.refine)]
+      // ブラウザ内蔵翻訳はモデル名の代わりに「ブラウザ内蔵（費用なし）」（Phase 2 / Step 7-C）
+      span.title = [models.draft && T.modelDraft(models.draft === BROWSER_TRANSLATOR_MODEL ? T.browserModel : models.draft), models.refine && T.modelRefine(models.refine)]
         .filter(Boolean)
         .join(' / ');
     }

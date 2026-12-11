@@ -22,9 +22,10 @@ export type TranslationMode = 'off' | 'haiku_only' | 'haiku_opus';
 /**
  * 翻訳の方式（Phase 2 / Step 7-B で追加。docs/phase2_step7_plan.md §2 の 3）。
  * anthropic: Claude（Haiku → Opus）／ gemini: Gemini（docs/api_spec_verified.md §6.6.6）。
- * あとで 'browser'（Step 7-C）・'openai' を足す。保存された値が不正・欠けているときは 'anthropic'（Step 7-B より前の動き）
+ * browser: ブラウザ内蔵翻訳（Chrome の Translator API。キー・費用なし・仮訳のみ。Phase 2 / Step 7-C。docs/api_spec_verified.md §6.1）。
+ * あとで 'openai' を足す。保存された値が不正・欠けているときは 'anthropic'（Step 7-B より前の動き）
  */
-export type TranslationProviderId = 'anthropic' | 'gemini';
+export type TranslationProviderId = 'anthropic' | 'gemini' | 'browser';
 
 /** 字幕エリアの表示モード */
 export type DisplayMode = 'dual' | 'translation_only' | 'original_only';
@@ -317,9 +318,10 @@ export interface TranslationResult {
 export interface TranslationProviderAdapter {
   /**
    * 各段で要求するモデル（推定コストの単価を引くのに使う。応答の model が別の文字列で返っても 0 にしないため: pricing.ts）。
-   * Phase 2 / Step 7-B で追加
+   * Phase 2 / Step 7-B で追加。refine が null の方式は仕上げの段を持たない（ブラウザ内蔵翻訳。Step 7-C）。
+   * そのときは翻訳の質に「仕上げあり」を選んでいても仮訳で確定し、refineSegments を呼ばない
    */
-  readonly models: { readonly draft: string; readonly refine: string };
+  readonly models: { readonly draft: string; readonly refine: string | null };
 
   /** 仮訳（速さ重視の段。Claude なら Haiku） */
   translateDraft(params: {

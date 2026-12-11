@@ -3,6 +3,7 @@
  * @security API キーはこの localStorage 以外へ保存・送信・ログ出力しないこと（CLAUDE.md §3-1）。
  */
 import type { AppSettings, DisplayMode, FontSize, TranslationMode, TranslationProviderId, UiLanguage, UiLanguagePreference } from '../types/contracts';
+import { isBrowserTranslationSupported } from '../translation/browserSupport';
 import { browserLanguages, resolveUiLanguage, UI_LANGUAGE_PREFERENCES } from './uiLanguage';
 
 const SETTINGS_KEY = 'meeting-translator.settings.v1';
@@ -79,7 +80,9 @@ export function oneOf<T extends string>(v: unknown, allowed: readonly T[], fallb
 
 export const TRANSLATION_MODES: readonly TranslationMode[] = ['off', 'haiku_only', 'haiku_opus'];
 /** 翻訳の方式（Phase 2 / Step 7-B） */
-export const TRANSLATION_PROVIDERS: readonly TranslationProviderId[] = ['anthropic', 'gemini'];
+export const TRANSLATION_PROVIDERS: readonly TranslationProviderId[] = ['anthropic', 'gemini', 'browser'];
+/** キーを使う方式（Phase 2 / Step 7-C。ブラウザ内蔵翻訳はキーを使わない） */
+export const KEYED_TRANSLATION_PROVIDERS: readonly TranslationProviderId[] = ['anthropic', 'gemini'];
 export const DISPLAY_MODES: readonly DisplayMode[] = ['dual', 'translation_only', 'original_only'];
 export const FONT_SIZES: readonly FontSize[] = ['sm', 'md', 'lg'];
 
@@ -210,8 +213,9 @@ export function hasAnthropicKey(settings: AppSettings): boolean {
   return settings.apiKeys.anthropicApiKey.trim() !== '';
 }
 
-/** 方式ごとの翻訳のキー（Phase 2 / Step 7-B） */
+/** 方式ごとの翻訳のキー（Phase 2 / Step 7-B。キーを使わない方式は空） */
 export function translationKeyFor(settings: AppSettings, provider: TranslationProviderId): string {
+  if (provider === 'browser') return '';
   return provider === 'gemini' ? settings.apiKeys.geminiApiKey.trim() : settings.apiKeys.anthropicApiKey.trim();
 }
 
@@ -220,14 +224,32 @@ export function translationApiKey(settings: AppSettings): string {
   return translationKeyFor(settings, settings.translationProvider);
 }
 
-/** 選んでいる方式の翻訳のキーがあるか（Phase 2 / Step 7-B。それより前は Anthropic のキーだけを見ていた） */
+/**
+ * 選んでいる方式で翻訳できるか（キーを使う方式はキーがあるか。Phase 2 / Step 7-B。それより前は Anthropic のキーだけを見ていた）。
+ * ブラウザ内蔵翻訳はキーを使わないので、このブラウザに Translator API があるかで決める（Step 7-C）
+ */
 export function hasTranslationKey(settings: AppSettings): boolean {
+  if (settings.translationProvider === 'browser') return isBrowserTranslationSupported();
   return translationApiKey(settings) !== '';
 }
 
-/** どれか 1 つでも翻訳のキーがあるか（Phase 2 / Step 7-B） */
+/** どれか 1 つでも翻訳のキーがあるか（Phase 2 / Step 7-B。キーを使う方式だけを見る） */
 export function hasAnyTranslationKey(settings: AppSettings): boolean {
-  return TRANSLATION_PROVIDERS.some((p) => translationKeyFor(settings, p) !== '');
+  return KEYED_TRANSLATION_PROVIDERS.some((p) => translationKeyFor(settings, p) !== '');
+}
+
+/**
+ * 選んだ方式で翻訳できなければ、キーのある方式に切り替える（Phase 2 / Step 7-B の W-2 を一般化。Step 7-C）。
+ * キーの設定パネル・設定画面で、Gemini のキーだけを入れた人に訳が出るように使う。どれもなければ選んだ方式のまま
+ */
+export function usableTranslationProvider(settings: AppSettings, chosen: TranslationProviderId): TranslationProviderId {
+  if (hasTranslationKey({ ...settings, translationProvider: chosen })) return chosen;
+  return KEYED_TRANSLATION_PROVIDERS.find((p) => translationKeyFor(settings, p) !== '') ?? chosen;
+}
+
+/** 実際に使う段（仕上げの段がない方式では「仕上げあり」でも仮訳のみ。Phase 2 / Step 7-C） */
+export function effectiveTranslationMode(settings: AppSettings): TranslationMode {
+  return settings.translationProvider === 'browser' && settings.translationMode === 'haiku_opus' ? 'haiku_only' : settings.translationMode;
 }
 
 /**
