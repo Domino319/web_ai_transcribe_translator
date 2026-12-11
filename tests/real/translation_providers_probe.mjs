@@ -71,10 +71,10 @@ if (OA_KEY) {
   oa(`OpenAI responses（本物のキー・${OA_MODEL}）`, OA_KEY);
   oaModels('OpenAI GET /v1/models（本物のキー）', OA_KEY);
 } else console.log('（OpenAI のキーなし: tests/real/keys/oa_key.txt）');
-if (GM_KEY) {
+if (GM_KEY && !process.env.SKIP_GM) {
   gmI(`Gemini interactions（本物のキー・${GM_MODEL}）`, GM_KEY);
   gmG(`Gemini generateContent（本物のキー・${GM_MODEL}）`, GM_KEY);
-} else console.log('（Gemini のキーなし: tests/real/keys/gm_key.txt）');
+} else console.log(GM_KEY ? '（Gemini の本物の呼び出しは SKIP_GM で省いた）' : '（Gemini のキーなし: tests/real/keys/gm_key.txt）');
 
 const b = await openBrowser();
 try {

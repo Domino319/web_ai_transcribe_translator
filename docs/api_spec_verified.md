@@ -643,3 +643,10 @@ Phase 2 で検討する翻訳方式（ブラウザ内蔵翻訳・OpenAI・Gemini
   - `translate('Hello, everyone.')` → 「こんにちは、皆さん。」。`inputQuota` は `Infinity`。`destroy`・`measureInputUsage` は関数としてある。対応しない組み合わせの `create()` は `NotSupportedError`。
   - アプリ（Step 7-C の実装）を偽物なしで動かし、記録中の英語の発言が「おはよう、みなさん。」と訳された（tests/e2e/step7c_browser_ui.mjs の 5）。
 - **実装での扱い:** 原文の言語は Scribe の判定を使い、`nb`・`nn` は `no` にする。`unknown` は訳さない。`NotAllowedError` のときは訳さずに準備の帯（ボタン）を出し、押したときに `create()` を呼ぶ（クリックの中で、await をはさまずに）。`QuotaExceededError` は「長すぎる」として、その発言だけ訳さない。
+
+#### 6.6.7 本物の OpenAI のキーでの実測（2026-12-11・残高 $0・ヘッドレス Chrome の fetch・Origin は http://localhost）
+- **キー:** 利用者が https://platform.openai.com/api-keys で作ったキー。形は `sk-proj-` で始まる 164 文字。権限は既定（All）。**前払いの残高は $0**（利用者に確認）。新しい API のアカウントは前払いで、最低の購入は $5（https://help.openai.com/en/articles/8264644-how-can-i-set-up-prepaid-billing 。2026-12 に読んだ）。
+- **`GET /v1/models`:** 残高 $0 でも **200**（868 ms）。キーの確かめに使える（費用なし）。見えるモデルは 100 件。`gpt-6-luna`・`gpt-6.2-astra`（6.4 の候補）はどちらも一覧にある（`shutdown_date` なし）。
+- **`POST /v1/responses`（`gpt-6-luna`）・残高 $0:** **429**、本文は `{"error":{"code":"credit_balance_exhausted","type":"insufficient_quota","message":"You have no credits remaining. Add credits …"}}`。**ブラウザから状態と本文が読めた**（CORS のヘッダーが付く）。→ 残高がないことは「通信エラー」ではなく、理由つきで帯に出せる。429 だが待っても直らないので、再試行せずにその方式だけを止める扱い（Gemini の待つ時間の分からない上限と同じ）にする。
+- **偽のキーの `POST /v1/responses`:** 前回（6.6.2）と同じく `TypeError: Failed to fetch`（401 に CORS のヘッダーが付かない）。→ キーの誤りは `/v1/models` で先に確かめる設計のまま。
+- **未了（残高が要る）:** 仮訳・仕上げの成功の形・所要時間・`usage`・費用、`store: false`。権限を絞ったキー（6.6.4 の 2）も未了。
