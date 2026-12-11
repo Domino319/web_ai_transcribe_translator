@@ -32,6 +32,12 @@ export function speakerLabel(speakerId: string): string {
   return m ? `Speaker ${Number(m[1]) + 1}` : speakerId;
 }
 
+/** 話者の表示名（名前を付けていればその名前、なければ Speaker 1 など。Phase 2 / Step 7-A） */
+export function speakerDisplayName(speakerId: string, names?: Readonly<Record<string, string>>): string {
+  const name = names?.[speakerId];
+  return name ? name : speakerLabel(speakerId);
+}
+
 /** 話者ごとの色分けインデックス（0〜7） */
 export function speakerColorIndex(speakerId: string): number {
   const m = /^speaker_(\d+)$/.exec(speakerId);

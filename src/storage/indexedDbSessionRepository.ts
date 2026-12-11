@@ -25,6 +25,8 @@ import type {
 import { newId } from '../utils/format';
 import {
   addPauseTo,
+  normalizeSpeakerName,
+  setSpeakerName,
   appendSegmentToBlocks,
   applyTranslationPatch,
   summarizeSession as toSummary,
@@ -261,6 +263,12 @@ export class IndexedDbSessionRepository implements SessionRepository {
       tx.objectStore(STORE_SUMMARIES).getAll() as IDBRequest<MeetingSessionSummary[]>
     );
     return all.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  }
+
+  async renameSpeaker(sessionId: string, speakerId: string, name: string): Promise<void> {
+    await this.mutateSession(sessionId, (session) => {
+      setSpeakerName(session, speakerId, normalizeSpeakerName(name));
+    });
   }
 
   async updateTitle(sessionId: string, title: string): Promise<void> {

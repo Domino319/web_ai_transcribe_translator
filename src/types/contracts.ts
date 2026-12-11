@@ -206,6 +206,12 @@ export interface MeetingSession {
    * 区間をまたいで同じ話者の発言を 1 ブロックに結合しない（sessionBlocks.ts の appendSegmentToBlocks）
    */
   pauses?: RecordingPause[];
+  /**
+   * 話者の名前（Phase 2 / Step 7-A で追加。speakerId → 名前）。名前を付けた話者だけを持つ。
+   * 表示・書き出しで `Speaker 1` の代わりに使う。翻訳の LLM には送らない（docs/phase2_step7_plan.md §2 の 2）。
+   * 古い記録には無い（undefined は、名前を付けた話者がないのと同じ）
+   */
+  speakerNames?: Record<string, string>;
 }
 
 /** 記録を一時停止した区間（Phase 2 / Step 6.5） */
@@ -343,6 +349,11 @@ export interface SessionRepository {
   updateTitle(sessionId: string, title: string): Promise<void>;
   /** 一時停止した区間を足す（Phase 2 / Step 6.5 で追加。同じ startedAtMs の区間がすでにあれば足さない） */
   addPause(sessionId: string, pause: RecordingPause): Promise<void>;
+  /**
+   * 話者の名前を変える（Phase 2 / Step 7-A で追加）。その会議のその話者の全部の発言に効く。
+   * 名前は normalizeSpeakerName で整えた値を渡す。空文字なら名前を消し、元の表示（Speaker 1 など）に戻す
+   */
+  renameSpeaker(sessionId: string, speakerId: string, name: string): Promise<void>;
 }
 
 // ============================================================================

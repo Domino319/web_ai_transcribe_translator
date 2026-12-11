@@ -60,6 +60,30 @@ export function addPauseTo(session: MeetingSession, pause: RecordingPause): bool
   return true;
 }
 
+/** 話者の名前の長さの上限（文字数。Phase 2 / Step 7-A） */
+export const SPEAKER_NAME_MAX = 40;
+
+/** 話者の名前を整える（前後の空白・改行などの制御文字を除き、上限の長さで切る） */
+export function normalizeSpeakerName(name: string): string {
+  const cleaned = name.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
+  return Array.from(cleaned).slice(0, SPEAKER_NAME_MAX).join('').trim();
+}
+
+/**
+ * 話者の名前を付ける・消す（Phase 2 / Step 7-A）。name は normalizeSpeakerName で整えた値。空なら消す。
+ * @returns 変わったら true
+ */
+export function setSpeakerName(session: MeetingSession, speakerId: string, name: string): boolean {
+  const current = session.speakerNames?.[speakerId] ?? '';
+  if (current === name) return false;
+  const names = { ...(session.speakerNames ?? {}) };
+  if (name === '') delete names[speakerId];
+  else names[speakerId] = name;
+  if (Object.keys(names).length === 0) delete session.speakerNames;
+  else session.speakerNames = names;
+  return true;
+}
+
 export type BlockOrPause = { type: 'block'; block: SpeakerTurnBlock } | { type: 'pause'; pause: RecordingPause };
 
 /**

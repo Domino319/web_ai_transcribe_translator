@@ -17,6 +17,8 @@ import type {
 import { createEmptyUsage } from '../storage/indexedDbSessionRepository';
 import {
   addPauseTo,
+  normalizeSpeakerName,
+  setSpeakerName,
   appendSegmentToBlocks,
   applyTranslationPatch,
   findSegment,
@@ -38,6 +40,8 @@ export type SessionEvent =
   | { type: 'title'; title: string }
   /** 記録中の会議に一時停止の区間を足した（再開したとき。Phase 2 / Step 6.5） */
   | { type: 'pause'; pause: RecordingPause }
+  /** 表示中の会議の話者の名前が変わった（Phase 2 / Step 7-A。names は変えたあとの全部の名前） */
+  | { type: 'speakerNames'; names: Record<string, string> }
   /** 終了済み会議の保存先が消えていたため、未保存の発話を破棄した */
   | { type: 'discarded'; sessionId: string; title: string; segmentCount: number }
   /**
@@ -63,7 +67,8 @@ type PendingWrite =
   | { type: 'segment'; segment: UtteranceSegment }
   | { type: 'translation'; segmentId: string; patch: SegmentTranslationPatch }
   | { type: 'title'; title: string }
-  | { type: 'pause'; pause: RecordingPause };
+  | { type: 'pause'; pause: RecordingPause }
+  | { type: 'speaker'; speakerId: string; name: string };
 
 /** このページで開始した会議の保存状態 */
 interface SessionSave {
@@ -216,6 +221,7 @@ export class SessionController {
         if (write?.type === 'segment') await this.repo.appendCommittedSegment(save.storedId, write.segment);
         else if (write?.type === 'title') await this.repo.updateTitle(save.storedId, write.title);
         else if (write?.type === 'pause') await this.repo.addPause(save.storedId, write.pause);
+        else if (write?.type === 'speaker') await this.repo.renameSpeaker(save.storedId, write.speakerId, write.name);
         else if (write) await this.repo.updateSegmentTranslation(save.storedId, write.segmentId, write.patch);
         else if (usage) await this.repo.updateUsage(save.storedId, usage);
       } catch (e) {
@@ -240,7 +246,7 @@ export class SessionController {
           this.emit({ type: 'discarded', sessionId: liveId, title: save.title, segmentCount });
           return;
         }
-        // 消えた発話の翻訳・消えた会議の使用量とタイトルは保存先がないため、書き込み済みとして扱う
+        // 消えた発話の翻訳・消えた会議の使用量・タイトル・一時停止の区間・話者の名前は保存先がないため、書き込み済みとして扱う
       }
       if (write) save.writes.shift();
       else if (save.usage === usage) save.usage = null;
@@ -422,6 +428,8 @@ export class SessionController {
         session.title = write.title;
       } else if (write.type === 'pause') {
         addPauseTo(session, write.pause);
+      } else if (write.type === 'speaker') {
+        setSpeakerName(session, write.speakerId, write.name);
       } else {
         applyTranslationPatch(session.blocks, write.segmentId, write.patch);
       }
@@ -581,6 +589,40 @@ export class SessionController {
       session.title = next;
       this.emit({ type: 'title', title: next });
     }
+    return true;
+  }
+
+  /**
+   * 表示中の会議の話者の名前を変える（Phase 2 / Step 7-A。記録中・記録後・履歴から開いた会議・デモ）。
+   * 空にすると名前を消し、元の表示（Speaker 1 など）に戻す。デモは保存しない（表示だけ変える: CLAUDE.md §4-C-3）。
+   * このページで記録した会議は、ほかの書き込みと同じ順番で保存する（保存に失敗しても表示は変え、あとで再試行する）。
+   * それ以外の会議は IndexedDB に書き込んでから表示を変える（失敗したら例外を投げ、表示は変えない）。
+   * @returns 変えたら true（同じ名前なら false）
+   */
+  async renameSpeaker(speakerId: string, name: string): Promise<boolean> {
+    const session = this._session;
+    if (!session) return false;
+    const next = normalizeSpeakerName(name);
+    if ((session.speakerNames?.[speakerId] ?? '') === next) return false;
+    const show = (): void => {
+      setSpeakerName(session, speakerId, next);
+      this.emit({ type: 'speakerNames', names: { ...(session.speakerNames ?? {}) } });
+    };
+    if (this.isEphemeral) {
+      show();
+      return true;
+    }
+    const own = this.saves.has(session.sessionId)
+      ? ([session.sessionId, this.saves.get(session.sessionId)] as const)
+      : this.findSaveByStoredId(session.sessionId);
+    if (own && own[1] && !own[1].deleted) {
+      show();
+      this.enqueueWrite(own[0], { type: 'speaker', speakerId, name: next });
+      return true;
+    }
+    await this.serialized(() => this.repo.renameSpeaker(session.sessionId, speakerId, next));
+    // 書き込みの間に別の会議を開いた場合は、その会議の表示を変えない
+    if (this._session === session) show();
     return true;
   }
 

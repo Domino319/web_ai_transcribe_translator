@@ -216,10 +216,26 @@ const controller = new SessionController(repo, (e) => {
   }
   banners.show('storage', 'error', S.banners.storageBody(e.message), { title: S.banners.storageTitle });
 });
-const timeline = new Timeline(el.timeline, el.timelineList, el.newBadge, (following) => {
-  el.btnFollow.textContent = following ? S.header.follow : S.header.resume;
-  el.btnFollow.classList.toggle('active', !following);
-});
+const timeline = new Timeline(
+  el.timeline,
+  el.timelineList,
+  el.newBadge,
+  (following) => {
+    el.btnFollow.textContent = following ? S.header.follow : S.header.resume;
+    el.btnFollow.classList.toggle('active', !following);
+  },
+  {
+    // 話者名の変更（Phase 2 / Step 7-A）。閲覧専用のタブでは変えない。デモは表示だけ変える（保存しない）
+    canEdit: () => !readOnly && controller.session !== null,
+    onRename: (speakerId, name) => {
+      controller.renameSpeaker(speakerId, name).catch((e: unknown) => {
+        banners.show('rename-speaker', 'error', S.sessionBar.speakerRenameFailed(e instanceof Error ? e.message : String(e)), {
+          title: S.banners.storageTitle,
+        });
+      });
+    },
+  }
+);
 
 let stt: DummySttAdapter | null = null;
 /** 実音声の記録（記録中のみ） */
@@ -319,6 +335,7 @@ function applyTabRole(): void {
   welcome.setKeyButton.title = note;
   welcome.languageSelect.disabled = readOnly;
   welcome.languageSelect.title = note;
+  timeline.setSpeakerEditable(!readOnly);
   el.btnSettings.title = note;
   applySettingsToUi();
   updateView();
@@ -528,7 +545,12 @@ controller.subscribe((e) => {
     case 'reset':
       // 表示を切り替えたらタイトルの入力をやめる（別の会議の名前にしないため）
       endRename(false);
-      timeline.reset(controller.session?.blocks ?? [], S.timeline.waiting, controller.session?.pauses ?? []);
+      timeline.reset(
+        controller.session?.blocks ?? [],
+        S.timeline.waiting,
+        controller.session?.pauses ?? [],
+        controller.session?.speakerNames ?? {}
+      );
       // 表示を作り直したので、表示の更新に失敗した知らせは不要になる
       banners.dismiss('settle');
       break;
@@ -537,6 +559,9 @@ controller.subscribe((e) => {
       break;
     case 'pause':
       timeline.addPause(e.pause);
+      return;
+    case 'speakerNames':
+      timeline.setSpeakerNames(e.names);
       return;
     case 'partial':
       timeline.setPartial(e.partial);

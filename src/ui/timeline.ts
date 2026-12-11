@@ -16,8 +16,8 @@ import type {
   TranslationStatus,
   UtteranceSegment,
 } from '../types/contracts';
-import { interleavePauses } from '../storage/sessionBlocks';
-import { formatClock, languageBadge, speakerColorIndex, speakerLabel } from '../utils/format';
+import { interleavePauses, normalizeSpeakerName, SPEAKER_NAME_MAX } from '../storage/sessionBlocks';
+import { formatClock, languageBadge, speakerColorIndex, speakerDisplayName, speakerLabel } from '../utils/format';
 import { h } from './dom';
 import { S } from './strings';
 
@@ -32,6 +32,14 @@ function createPauseEl(pause: RecordingPause): HTMLElement {
     attrs: { role: 'separator' },
     text: T.pauseMark(formatClock(pause.startedAtMs), formatClock(pause.endedAtMs)),
   });
+}
+
+/** 話者名の変更（Phase 2 / Step 7-A）。Timeline は入力欄を出すだけで、保存は呼び出し側が行う */
+export interface SpeakerRenameHooks {
+  /** 今、名前を変えられるか（閲覧専用のタブでは変えない） */
+  canEdit: () => boolean;
+  /** 入力が確定した（name は整える前の値。同じ名前のときは呼ばない） */
+  onRename: (speakerId: string, name: string) => void;
 }
 
 /** display: none で隠れていないか */
@@ -57,12 +65,19 @@ export class Timeline {
   private pausedByExpand = false;
   private newCount = 0;
   private lastScrollTop = 0;
+  /** 話者の名前（speakerId → 名前。Phase 2 / Step 7-A） */
+  private speakerNames: Readonly<Record<string, string>> = {};
+  /** 話者名の入力欄（開いているときだけ）。ブロックの描き直しで消えないよう、一覧の外（スクロールする枠の中）に置く */
+  private nameEditor: { input: HTMLInputElement; speakerId: string } | null = null;
+  /** 話者名を押して変えられるか（閲覧専用のタブでは false。Gemini の監査 W-3） */
+  private speakerEditable = true;
 
   constructor(
     private readonly scroller: HTMLElement,
     private readonly list: HTMLElement,
     private readonly badge: HTMLButtonElement,
-    private readonly onFollowChange: (following: boolean) => void
+    private readonly onFollowChange: (following: boolean) => void,
+    private readonly speakerRename?: SpeakerRenameHooks
   ) {
     scroller.addEventListener('wheel', (e) => this.onWheel(e), { passive: true });
     scroller.addEventListener('scroll', () => this.onScroll(), { passive: true });
@@ -102,7 +117,15 @@ export class Timeline {
 
   // ---------------------------------------------------------------- 内容更新
 
-  reset(blocks: SpeakerTurnBlock[], emptyMessage: string, pauses: readonly RecordingPause[] = []): void {
+  reset(
+    blocks: SpeakerTurnBlock[],
+    emptyMessage: string,
+    pauses: readonly RecordingPause[] = [],
+    speakerNames: Readonly<Record<string, string>> = {}
+  ): void {
+    // 表示を作り直すときは話者名の入力をやめる（別の会議の話者の名前にしないため）
+    this.closeNameEditor(false);
+    this.speakerNames = { ...speakerNames };
     this.list.replaceChildren();
     this.blockEls.clear();
     this.expanded.clear();
@@ -175,6 +198,31 @@ export class Timeline {
     this.updateBadge();
   }
 
+  /** 話者の名前を変えたあと、表示中の話者名を書き換える（Phase 2 / Step 7-A。names は全部の名前） */
+  setSpeakerNames(names: Readonly<Record<string, string>>): void {
+    this.mutate(() => {
+      this.speakerNames = { ...names };
+      for (const label of Array.from(this.list.querySelectorAll<HTMLElement>('.spk[data-speaker-id]'))) {
+        const id = label.dataset.speakerId ?? '';
+        label.textContent = speakerDisplayName(id, this.speakerNames);
+      }
+    });
+  }
+
+  /** 話者名を押して変えられる見た目にするか（閲覧専用のタブでは変えない。Phase 2 / Step 7-A） */
+  setSpeakerEditable(editable: boolean): void {
+    this.speakerEditable = editable;
+    this.scroller.classList.toggle('spk-editable', editable && this.speakerRename !== undefined);
+    // 変えられないときは押せない（無効の）ボタンにし、「押すと変えられます」の説明も出さない（Gemini の監査 W-3）
+    for (const label of Array.from(this.list.querySelectorAll<HTMLButtonElement>('button.spk-edit'))) this.applyEditable(label);
+    if (!editable) this.closeNameEditor(false);
+  }
+
+  private applyEditable(label: HTMLButtonElement): void {
+    label.disabled = !this.speakerEditable;
+    label.title = this.speakerEditable ? T.renameSpeakerTitle : '';
+  }
+
   /**
    * partial を表示する（保存・翻訳はしない）。
    * 直前ブロックと同一話者なら、そのブロックの原文セル末尾に `.partial-text` として続けて表示し、
@@ -242,7 +290,7 @@ export class Timeline {
       'div',
       { class: 'turn-meta' },
       h('span', { class: 'live-dot', text: '●' }),
-      h('span', { class: 'spk', text: speakerLabel(partial.speakerId) }),
+      h('span', { class: 'spk', text: speakerDisplayName(partial.speakerId, this.speakerNames), attrs: { 'data-speaker-id': partial.speakerId } }),
       partial.detectedLanguage ? h('span', { class: 'lang', text: languageBadge(partial.detectedLanguage) }) : null,
       h('span', { class: 'live-label', text: T.speaking })
     );
@@ -275,7 +323,7 @@ export class Timeline {
         'div',
         { class: 'turn-meta' },
         h('time', { text: formatClock(block.startedAtMs) }),
-        h('span', { class: 'spk', text: speakerLabel(block.speakerId) }),
+        this.speakerLabelEl(block.speakerId),
         withLang ? h('span', { class: 'lang', text: langs }) : null,
         extra
       );
@@ -307,6 +355,72 @@ export class Timeline {
       this.inlinePartialEl = null;
       this.renderInlinePartial();
     }
+  }
+
+  /** ブロックの話者名。名前を変えられるときは押せるボタンにする（Phase 2 / Step 7-A） */
+  private speakerLabelEl(speakerId: string): HTMLElement {
+    const text = speakerDisplayName(speakerId, this.speakerNames);
+    if (!this.speakerRename) return h('span', { class: 'spk', text, attrs: { 'data-speaker-id': speakerId } });
+    const label = h('button', { class: 'spk spk-edit', text, attrs: { type: 'button', 'data-speaker-id': speakerId } });
+    this.applyEditable(label);
+    return label;
+  }
+
+  /** 話者名の入力欄を開く（押した話者名の上に重ねる） */
+  private openNameEditor(label: HTMLElement): void {
+    const hooks = this.speakerRename;
+    const speakerId = label.dataset.speakerId;
+    if (!hooks || !speakerId || !hooks.canEdit()) return;
+    this.closeNameEditor(true);
+    const input = h('input', {
+      class: 'spk-input',
+      attrs: {
+        type: 'text',
+        maxlength: String(SPEAKER_NAME_MAX),
+        placeholder: speakerLabel(speakerId),
+        'aria-label': T.renameSpeakerLabel(speakerLabel(speakerId)),
+        title: T.renameSpeakerHint,
+      },
+    }) as HTMLInputElement;
+    input.value = this.speakerNames[speakerId] ?? '';
+    const box = this.scroller.getBoundingClientRect();
+    const r = label.getBoundingClientRect();
+    input.style.top = `${r.top - box.top + this.scroller.scrollTop - 2}px`;
+    input.style.left = `${Math.max(0, r.left - box.left + this.scroller.scrollLeft - 4)}px`;
+    input.addEventListener('keydown', (e) => {
+      // 入力欄の中のカーソル移動（Home・ArrowUp など）で、タイムラインの追従を止めない（Gemini の監査 W-1）
+      e.stopPropagation();
+      if (e.isComposing) return;
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        this.closeNameEditor(true);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        this.closeNameEditor(false);
+      }
+    });
+    input.addEventListener('blur', () => this.closeNameEditor(true));
+    // 入力欄の中のクリックで、翻訳のみモードの原文の展開が起きないように
+    input.addEventListener('click', (e) => e.stopPropagation());
+    this.nameEditor = { input, speakerId };
+    this.scroller.append(input);
+    // 右の列や狭い画面で、入力欄が枠の右端からはみ出さないように詰める（Gemini の監査 W-2）
+    const maxLeft = this.scroller.scrollLeft + this.scroller.clientWidth - input.offsetWidth - 4;
+    if (input.offsetLeft > maxLeft) input.style.left = `${Math.max(0, maxLeft)}px`;
+    input.focus();
+    input.select();
+  }
+
+  /** 話者名の入力欄を閉じる。commit なら、名前が変わったときだけ呼び出し側に知らせる */
+  private closeNameEditor(commit: boolean): void {
+    const editor = this.nameEditor;
+    if (!editor) return;
+    this.nameEditor = null;
+    const value = editor.input.value;
+    editor.input.remove();
+    if (!commit || !this.speakerRename) return;
+    if (normalizeSpeakerName(value) === (this.speakerNames[editor.speakerId] ?? '')) return;
+    this.speakerRename.onRename(editor.speakerId, value);
   }
 
   private renderTranslation(seg: UtteranceSegment, repeatMarker: boolean): HTMLElement {
@@ -357,6 +471,12 @@ export class Timeline {
 
   /** 翻訳のみモード: ブロッククリックで原文をアコーディオン展開 */
   private onListClick(e: MouseEvent): void {
+    // 話者名を押したら名前の入力欄を開く（翻訳のみモードでも原文は展開しない。Phase 2 / Step 7-A）
+    const label = e.target instanceof Element ? e.target.closest<HTMLElement>('.spk-edit') : null;
+    if (label) {
+      if (this.scroller.classList.contains('spk-editable')) this.openNameEditor(label);
+      return;
+    }
     if (this.displayMode !== 'translation_only') return;
     const sel = window.getSelection();
     if (sel && !sel.isCollapsed) return; // テキスト選択中は展開しない

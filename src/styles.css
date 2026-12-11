@@ -234,6 +234,39 @@ html, body {
 }
 .turn-meta time { font-variant-numeric: tabular-nums; }
 .turn-meta .spk { font-weight: 700; color: var(--spk); }
+/* 話者名の変更（Phase 2 / Step 7-A）。押せるのは名前を変えられるときだけ */
+.timeline { position: relative; }
+button.spk-edit {
+  font: inherit;
+  /* 長い名前でも左に寄せて折り返す（Gemini の監査 Nit） */
+  text-align: left;
+  overflow-wrap: anywhere;
+  font-weight: 700;
+  color: var(--spk);
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  padding: 0 3px;
+  margin: 0 -3px;
+  cursor: default;
+}
+.spk-editable button.spk-edit { cursor: pointer; }
+button.spk-edit:disabled { opacity: 1; }
+.spk-editable button.spk-edit:hover { border-color: var(--border); background: var(--surface-2); }
+.spk-input {
+  position: absolute;
+  z-index: 3;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  width: 14em;
+  max-width: calc(100% - 8px);
+  padding: 1px 4px;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+}
 .turn-meta .lang {
   font-size: 10px;
   padding: 0 4px;

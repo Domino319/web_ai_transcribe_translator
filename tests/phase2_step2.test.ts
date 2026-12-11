@@ -7,7 +7,7 @@
 import type { MeetingSession, MeetingSessionSummary, RecordingPause, SessionRepository, SessionUsageMetrics, SpeakerTurnBlock, UtteranceSegment } from '../src/types/contracts';
 import { SessionController } from '../src/app/sessionController';
 import { toAllSessionsExportJson } from '../src/storage/exporters';
-import { addPauseTo, appendSegmentToBlocks, applyTranslationPatch, summarizeSession } from '../src/storage/sessionBlocks';
+import { addPauseTo, appendSegmentToBlocks, applyTranslationPatch, normalizeSpeakerName, setSpeakerName, summarizeSession } from '../src/storage/sessionBlocks';
 import { historyGroup, historyMeta, historyTime, historyWhen, languageName, normalizeForSearch } from '../src/ui/historyFormat';
 import { S } from '../src/ui/strings';
 
@@ -138,6 +138,10 @@ class MemoryRepo implements SessionRepository {
   async addPause(sessionId: string, pause: RecordingPause): Promise<void> {
     this.calls.push(`pause:${sessionId}`);
     addPauseTo(this.need(sessionId), pause);
+  }
+  async renameSpeaker(sessionId: string, speakerId: string, name: string): Promise<void> {
+    this.calls.push(`speaker:${sessionId}`);
+    setSpeakerName(this.need(sessionId), speakerId, normalizeSpeakerName(name));
   }
   private need(sessionId: string): MeetingSession {
     const s = this.sessions.get(sessionId);

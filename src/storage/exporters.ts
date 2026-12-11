@@ -1,6 +1,6 @@
 /** ローカルエクスポート（JSON / Markdown）。ファイルはブラウザ内で生成し、外部送信しない。 */
 import type { AllSessionsExportJson, MeetingSession, SessionExportJson, UtteranceSegment } from '../types/contracts';
-import { formatClock, formatDateTime, formatFileStamp, languageBadge, speakerLabel } from '../utils/format';
+import { formatClock, formatDateTime, formatFileStamp, languageBadge, speakerDisplayName } from '../utils/format';
 import { S, type Strings } from '../ui/strings';
 import { interleavePauses } from './sessionBlocks';
 
@@ -58,7 +58,7 @@ export function toMarkdown(session: MeetingSession, T: Strings['exportMd'] = S.e
       continue;
     }
     for (const seg of item.block.segments) {
-      const head = `[${formatClock(seg.timestampMs)}] ${speakerLabel(seg.speakerId)} (${languageBadge(seg.detectedLanguage)})`;
+      const head = `[${formatClock(seg.timestampMs)}] ${speakerDisplayName(seg.speakerId, session.speakerNames)} (${languageBadge(seg.detectedLanguage)})`;
       const original = oneLine(seg.originalText);
       const translation = hasAnyTranslation ? bestTranslation(seg) : undefined;
       lines.push(translation ? `${head}: ${original} / ${oneLine(translation)}` : `${head}: ${original}`);

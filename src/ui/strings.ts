@@ -412,6 +412,7 @@ const JA = {
     renameTitle: 'クリックでタイトルを変える',
     renameLabel: '会議のタイトル',
     renameFailed: (message: string): string => `タイトルを変えられませんでした: ${message}`,
+    speakerRenameFailed: (message: string): string => `話者の名前を変えられませんでした: ${message}`,
     closeView: 'この会議を閉じる',
   },
 
@@ -420,6 +421,10 @@ const JA = {
     waiting: '会議の音声を待っています。話し始めると、ここに文字が出ます。',
     /** 一時停止した区間の区切りの行（Phase 2 / Step 6.5） */
     pauseMark: (from: string, to: string): string => `⏸ 一時停止 ${from}〜${to}（この間は記録していません）`,
+    /** 話者名の変更（Phase 2 / Step 7-A） */
+    renameSpeakerTitle: '押すと名前を変えられます（この会議のこの話者の発言すべてに効きます）',
+    renameSpeakerLabel: (speaker: string): string => `${speaker} の名前`,
+    renameSpeakerHint: 'Enter で決定・Esc で取り消し。空にすると元の名前に戻ります',
     colOriginal: '原文 (Original)',
     colTranslation: '翻訳 (Translation)',
     newBadge: '↓ 新着の発言があります',
@@ -1050,12 +1055,16 @@ const EN: Strings = {
     renameTitle: 'Click to rename',
     renameLabel: 'Meeting title',
     renameFailed: (message: string): string => `Could not rename: ${message}`,
+    speakerRenameFailed: (message: string): string => `Could not rename the speaker: ${message}`,
     closeView: 'Close this meeting',
   },
 
   timeline: {
     waiting: 'Waiting for the meeting audio. Text will appear here when people start talking.',
     pauseMark: (from: string, to: string): string => `⏸ Paused ${from}–${to} (not recorded)`,
+    renameSpeakerTitle: 'Click to rename (applies to everything this speaker said in this meeting)',
+    renameSpeakerLabel: (speaker: string): string => `Name for ${speaker}`,
+    renameSpeakerHint: 'Enter to save, Esc to cancel. Leave empty to restore the original name.',
     colOriginal: 'Original',
     colTranslation: 'Translation',
     newBadge: '↓ New lines',

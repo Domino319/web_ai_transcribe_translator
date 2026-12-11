@@ -155,6 +155,9 @@ class MemoryRepo implements SessionRepository {
     this.calls.push('pause');
     addPauseTo(this.need(sessionId), pause);
   }
+  async renameSpeaker(): Promise<void> {
+    this.calls.push('speaker');
+  }
   private need(sessionId: string): MeetingSession {
     const s = this.sessions.get(sessionId);
     if (!s) throw new Error(`Session not found: ${sessionId}`);
