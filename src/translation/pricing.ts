@@ -6,6 +6,9 @@
  *   diarize の追加料金は未確認（§4 U6）のため含めない。
  * - Claude Haiku 5.5（プロンプト 100K トークン以下）: 入力 $0.10・出力 $0.50・キャッシュ読み込み $0.01（$/MTok）
  * - Claude Opus 5.5: 入力 $4・出力 $20・キャッシュ読み込み $0.20（$/MTok）
+ * - Gemini（Phase 2 / Step 7-B。docs/api_spec_verified.md §6.6.6 の 2026-12-11 時点。有料の Standard の単価。無料枠では請求されない）:
+ *   gemini-3.5-flash-lite 入力 $0.30・出力 $2.50・キャッシュ $0.03、gemini-4-hydrogen 入力 $1.50・出力 $7.50・キャッシュ $0.075。
+ *   思考のトークンは出力として課金される（出力に含めて数える: geminiClient.ts）。キャッシュの保存料（時間あたり）は含めない
  *
  * 近似（目安表示のため）:
  * - キャッシュ書き込みの割増（5 分 TTL で 1.25 倍）は含めず、通常の入力として数える。
@@ -16,6 +19,7 @@
 import type { TranslationResult } from '../types/contracts';
 import { MOCK_DRAFT_MODEL, MOCK_REFINE_MODEL } from '../mock/mockTranslation';
 import { HAIKU_MODEL, OPUS_MODEL } from './anthropicClient';
+import { GEMINI_DRAFT_MODEL, GEMINI_REFINE_MODEL } from './geminiClient';
 
 const PER_MTOK = 1_000_000;
 
@@ -33,6 +37,9 @@ interface ModelPrice {
 const MODEL_PRICES: Readonly<Record<string, ModelPrice>> = {
   [HAIKU_MODEL]: { input: 0.1, output: 0.5, cacheRead: 0.01 },
   [OPUS_MODEL]: { input: 4, output: 20, cacheRead: 0.2 },
+  /** §6.6.6（2026-12-11, $/MTok） */
+  [GEMINI_DRAFT_MODEL]: { input: 0.3, output: 2.5, cacheRead: 0.03 },
+  [GEMINI_REFINE_MODEL]: { input: 1.5, output: 7.5, cacheRead: 0.075 },
 };
 
 /** 文字起こしの送信秒数 → 推定コスト（USD） */
@@ -48,7 +55,7 @@ const DUMMY_MODELS: ReadonlySet<string> = new Set([MOCK_DRAFT_MODEL, MOCK_REFINE
  * 翻訳 1 回の結果 → 推定コスト（USD）。
  * 料金は要求したモデルで引く（応答の model が別の文字列で返っても 0 にならないように: Step 3 監査 N-3）。
  * ダミー翻訳の応答（r.model が mock-haiku・mock-opus）は 0。
- * @param requestedModel 要求したモデル（HAIKU_MODEL・OPUS_MODEL）
+ * @param requestedModel 要求したモデル（プロバイダーの models の draft・refine）
  * @param r inputTokens はキャッシュ読み込みを含まない入力（通常の入力＋キャッシュ書き込み）。model は応答の model
  */
 export function translationCostUsd(

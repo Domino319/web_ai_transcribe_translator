@@ -2,7 +2,7 @@
  * AppSettings の localStorage 永続化
  * @security API キーはこの localStorage 以外へ保存・送信・ログ出力しないこと（CLAUDE.md §3-1）。
  */
-import type { AppSettings, DisplayMode, FontSize, TranslationMode, UiLanguage, UiLanguagePreference } from '../types/contracts';
+import type { AppSettings, DisplayMode, FontSize, TranslationMode, TranslationProviderId, UiLanguage, UiLanguagePreference } from '../types/contracts';
 import { browserLanguages, resolveUiLanguage, UI_LANGUAGE_PREFERENCES } from './uiLanguage';
 
 const SETTINGS_KEY = 'meeting-translator.settings.v1';
@@ -33,8 +33,9 @@ export const KEYTERMS_MAX_TOTAL_CHARS = 1000;
  */
 export function createDefaultSettings(uiLanguage: UiLanguage = 'ja'): AppSettings {
   return {
-    apiKeys: { elevenLabsApiKey: '', anthropicApiKey: '' },
+    apiKeys: { elevenLabsApiKey: '', anthropicApiKey: '', geminiApiKey: '' },
     translationMode: 'off',
+    translationProvider: 'anthropic',
     targetLanguage: uiLanguage,
     skipSameLanguage: true,
     keyterms: [],
@@ -77,6 +78,8 @@ export function oneOf<T extends string>(v: unknown, allowed: readonly T[], fallb
 }
 
 export const TRANSLATION_MODES: readonly TranslationMode[] = ['off', 'haiku_only', 'haiku_opus'];
+/** 翻訳の方式（Phase 2 / Step 7-B） */
+export const TRANSLATION_PROVIDERS: readonly TranslationProviderId[] = ['anthropic', 'gemini'];
 export const DISPLAY_MODES: readonly DisplayMode[] = ['dual', 'translation_only', 'original_only'];
 export const FONT_SIZES: readonly FontSize[] = ['sm', 'md', 'lg'];
 
@@ -92,8 +95,12 @@ export function normalizeSettings(raw: unknown): AppSettings {
     apiKeys: {
       elevenLabsApiKey: str(keys.elevenLabsApiKey, ''),
       anthropicApiKey: str(keys.anthropicApiKey, ''),
+      // Step 7-B より前に保存した設定にはない
+      geminiApiKey: str(keys.geminiApiKey, ''),
     },
     translationMode: oneOf(raw.translationMode, TRANSLATION_MODES, d.translationMode),
+    // Step 7-B より前に保存した設定にはない。不正な値・欠けているときは Claude（それまでの動き）
+    translationProvider: oneOf(raw.translationProvider, TRANSLATION_PROVIDERS, d.translationProvider),
     targetLanguage: str(raw.targetLanguage, d.targetLanguage) || d.targetLanguage,
     skipSameLanguage: bool(raw.skipSameLanguage, d.skipSameLanguage),
     keyterms: Array.isArray(raw.keyterms)
@@ -203,13 +210,33 @@ export function hasAnthropicKey(settings: AppSettings): boolean {
   return settings.apiKeys.anthropicApiKey.trim() !== '';
 }
 
+/** 方式ごとの翻訳のキー（Phase 2 / Step 7-B） */
+export function translationKeyFor(settings: AppSettings, provider: TranslationProviderId): string {
+  return provider === 'gemini' ? settings.apiKeys.geminiApiKey.trim() : settings.apiKeys.anthropicApiKey.trim();
+}
+
+/** 選んでいる方式の翻訳のキー（Phase 2 / Step 7-B） */
+export function translationApiKey(settings: AppSettings): string {
+  return translationKeyFor(settings, settings.translationProvider);
+}
+
+/** 選んでいる方式の翻訳のキーがあるか（Phase 2 / Step 7-B。それより前は Anthropic のキーだけを見ていた） */
+export function hasTranslationKey(settings: AppSettings): boolean {
+  return translationApiKey(settings) !== '';
+}
+
+/** どれか 1 つでも翻訳のキーがあるか（Phase 2 / Step 7-B） */
+export function hasAnyTranslationKey(settings: AppSettings): boolean {
+  return TRANSLATION_PROVIDERS.some((p) => translationKeyFor(settings, p) !== '');
+}
+
 /**
- * 翻訳が実効的に有効か（翻訳 ON かつ Anthropic キー設定済み）。CLAUDE.md §4-4
+ * 翻訳が実効的に有効か（翻訳 ON かつ選んでいる方式のキー設定済み）。CLAUDE.md §4-4
  * @param demo デモの会議か。デモの翻訳はダミーでキーを使わないため、キーの有無を見ない
  *   （設定のキーの欄に偽の値を入れて判定を通さない: Step 1 監査 N-1）
  */
 export function isTranslationEffective(settings: AppSettings, demo = false): boolean {
-  return settings.translationMode !== 'off' && (demo || hasAnthropicKey(settings));
+  return settings.translationMode !== 'off' && (demo || hasTranslationKey(settings));
 }
 
 /** 実際に画面へ適用する表示モード（翻訳が実効 OFF なら強制的に原文のみ） */

@@ -26,7 +26,7 @@
           <tr><th>Content</th><th>Where it is stored</th><th>How to delete it</th></tr>
         </thead>
         <tbody>
-          <tr><td>API keys (ElevenLabs, Anthropic)</td><td>Your browser’s localStorage</td><td>“Clear” in Settings, or deleting the site data in your browser</td></tr>
+          <tr><td>API keys (ElevenLabs, Anthropic, Google)</td><td>Your browser’s localStorage</td><td>“Clear” in Settings, or deleting the site data in your browser</td></tr>
           <tr><td>Target language, glossary, meeting notes, display settings, etc.</td><td>Your browser’s localStorage</td><td>Same as above</td></tr>
           <tr><td>Meeting recordings (meeting title, transcripts, translations, detected languages, times, speaker numbers, estimated cost)</td><td>Your browser’s IndexedDB</td><td>“Delete” in History, or “Delete all keys and recordings” in Settings</td></tr>
         </tbody>
@@ -38,6 +38,7 @@
       <ul>
         <li><strong>ElevenLabs, Inc.</strong>: meeting audio (in Settings, you can choose not to send audio during silence), glossary, temporary token. Purpose: transcription. <a href="https://elevenlabs.io/privacy-policy" target="_blank" rel="noopener noreferrer">ElevenLabs privacy policy</a></li>
         <li><strong>Anthropic, PBC</strong> (only if you use translation): transcribed text, meeting notes, glossary, your Anthropic API key. Purpose: translation. <a href="https://www.anthropic.com/legal/privacy" target="_blank" rel="noopener noreferrer">Anthropic privacy policy</a></li>
+        <li><strong>Google LLC</strong> (only if you choose Gemini for translation): transcribed text, meeting notes, glossary, your Gemini API key. Purpose: translation. With a free-tier key, the content you send and the translations are used to improve Google’s products and may be read by human reviewers (<a href="https://ai.google.dev/gemini-api/terms" target="_blank" rel="noopener noreferrer">Gemini API terms</a>, as of December 2026). <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">Google privacy policy</a></li>
       </ul>
 
       <h2>4. What the operator’s server handles</h2>
@@ -58,7 +59,7 @@
       <h2>7. Changes</h2>
       <p>If this policy is changed, the change will be posted on the Service.</p>
 
-      <p class="date">Operator: the Vertalingo operator<br />Established: December 8, 2026</p>
+      <p class="date">Operator: the Vertalingo operator<br />Established: December 8, 2026<br />Revised: December 11, 2026 (added Google as a translation destination)</p>
 
       <footer class="legal-foot">
         <nav><a href="/">Back to the app</a><a href="/en/terms">Terms of Use</a></nav>

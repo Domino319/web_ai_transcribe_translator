@@ -116,8 +116,8 @@ const headers = read('public/_headers');
 const csp = /Content-Security-Policy:\s*(.+)/.exec(headers)?.[1] ?? '';
 const connect = (/connect-src ([^;]+)/.exec(csp)?.[1] ?? '').trim().split(/\s+/);
 check(
-  '送信先: CSP の connect-src は自分・Anthropic・ElevenLabs だけ（増えたらプライバシーポリシーを直す: §3-8）',
-  JSON.stringify(connect) === JSON.stringify(["'self'", 'https://api.anthropic.com', 'wss://api.elevenlabs.io']),
+  '送信先: CSP の connect-src は自分・Anthropic・Google（Gemini）・ElevenLabs だけ（増えたらプライバシーポリシーを直す: §3-8）',
+  JSON.stringify(connect) === JSON.stringify(["'self'", 'https://api.anthropic.com', 'https://generativelanguage.googleapis.com', 'wss://api.elevenlabs.io']),
   JSON.stringify(connect)
 );
 check('CSP: 外部のスクリプト・スタイルを読まない', /script-src 'self';/.test(csp) && /style-src 'self';/.test(csp));

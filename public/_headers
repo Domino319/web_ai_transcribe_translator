@@ -2,12 +2,13 @@
 # - Worker が返す /api/* の応答には効かない（Cloudflare docs: _headers は Worker の応答に適用されない）。/api/* は src/worker/index.ts で付ける。
 # - API キーを localStorage に置くため、外部スクリプトの読み込みと、決められた API 以外への送信を CSP で禁止する。
 #   connect-src: 自分（/api）・Anthropic（翻訳: docs/api_spec_verified.md §3.2）・ElevenLabs（文字起こし WebSocket: §2）
+#   ・Google の Gemini API（翻訳: §6.6。Phase 2 / Step 7-B で追加。privacy.html の 3 も同時に直した）
 # - Phase 2 / Step 3 で見直し: 利用規約・プライバシーポリシーのページ（/terms・/privacy）も同じ CSP で動く（インラインのスクリプト・スタイルなし）。
 #   外部へのリンク（紹介リンク・規約・各社のポリシー）は移動だけで、CSP の送信先は増えない。送信先を増やすときは privacy.html も直す（CLAUDE.md §3-8）。
 #   Phase 2 / Step 6-B: 英語版（/en/terms・/en/privacy）も下の /* に含まれ、同じ CSP で動く。
 #   独自ドメインで HTTPS だけを使うよう、HSTS を付ける（サブドメインには広げない）。
 /*
-  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://api.anthropic.com wss://api.elevenlabs.io; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://api.anthropic.com https://generativelanguage.googleapis.com wss://api.elevenlabs.io; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer
   Permissions-Policy: camera=(), geolocation=(), microphone=(self), display-capture=(self)

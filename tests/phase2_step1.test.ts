@@ -164,6 +164,7 @@ check('デモでも翻訳 OFF なら OFF', !isTranslationEffective({ ...noKey, t
 
 const seenKeys: string[] = [];
 const fakeProvider: TranslationProviderAdapter = {
+  models: { draft: 'mock-draft', refine: 'mock-refine' },
   translateDraft: async (p) => {
     seenKeys.push(p.apiKey);
     return { translatedText: '訳', model: 'mock-haiku', inputTokens: 1, outputTokens: 1 };
@@ -210,6 +211,7 @@ const lateCalls: { apiKey: string; target: string; afterClose: boolean }[] = [];
 let releaseDraft: () => void = () => undefined;
 const draftGate = new Promise<void>((r) => (releaseDraft = r));
 const slowProvider: TranslationProviderAdapter = {
+  models: { draft: 'mock-draft', refine: 'mock-refine' },
   translateDraft: async (p) => {
     await draftGate; // デモを閉じるまで仮訳を返さない
     lateCalls.push({ apiKey: p.apiKey, target: p.targetLanguage, afterClose: !demoOpen });

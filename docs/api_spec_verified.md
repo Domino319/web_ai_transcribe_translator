@@ -613,3 +613,15 @@ Phase 2 で検討する翻訳方式（ブラウザ内蔵翻訳・OpenAI・Gemini
 - **generateContent（`POST /v1beta/models/gemini-3.5-flash-lite:generateContent`）:** 551 ms（1 回だけ）。出力は `candidates[0].content.parts[0].text`（`thoughtSignature` が付く）。`usageMetadata` は `promptTokenCount`・`candidatesTokenCount`・`totalTokenCount`。`finishReason: "STOP"`。
 - **訳文:** どちらも「こんにちは、今日の計画会議を始めます。」→「Hello, let's start today's planning meeting.」。
 - **無料枠の上限:** 利用者から「無料枠はレート制限が厳しい」との指摘。調査の呼び出しは確かめる点ごとに 1 回にとどめる。429 の形は、上限に当たったときに記録する（6.6.4 の 4 は未了）。
+
+#### 6.6.6 Step 7-B の前の読み直しと実測（2026-12-11・Node の fetch・本物の auth key・無料枠）
+出典（読み直し）: https://aistudio.google.com/docs/models 、 https://aistudio.google.com/docs/pricing 、 https://aistudio.google.com/docs/thinking 、 https://aistudio.google.com/docs/api-errors 、 https://aistudio.google.com/docs/rate-limits 、 https://aistudio.google.com/api-reference/generate-content/generate-content 、 https://aistudio.google.com/api-reference/models 、 https://aistudio.google.com/docs/models/gemini-3.5-flash-lite
+- **モデル（読み直し）:** `gemini-3.5-flash-lite`（Stable・無料枠あり・$0.30 / $2.50・キャッシュ $0.03）、`gemini-3.8-flash`（Stable・無料枠あり・2026-12-31 まで $0.75 / $3.75、2027-01-01 から $1.50 / $7.50）、`gemini-4-hydrogen`（Stable・Preview の印がない・無料枠あり・$1.50 / $7.50・キャッシュ $0.075）、`gemini-4-carbon`（無料枠なし）。**思考のトークンは出力として課金**（「Output price (including thinking tokens)」）。無料枠は「Content used to improve our products」、有料は「not used」（モデルごとの表でも同じ）。無料枠の RPM・RPD はページに書かれていない（「View your active rate limits in AI Studio」。上限はキーではなくプロジェクトごと。RPD は太平洋時間の 0 時に戻る）。
+- **思考の設定:** generateContent は `generationConfig.thinkingConfig.thinkingLevel`（`MINIMAL`・`LOW`・`MEDIUM`・`HIGH`・`XHIGH`）。既定は flash-lite が `minimal`、3.8-flash が `medium`、4-hydrogen が `high`。`minimal` は 3.8-flash と Gemini 4 で使えない。思考を完全に切る設定は書かれていない。
+- **実測（generateContent・flash-lite・MINIMAL・1 文）:** 667・704・830 ms。`candidates[0].content.parts[].text`、`finishReason: "STOP"`、`usageMetadata` は `promptTokenCount`・`candidatesTokenCount`・`totalTokenCount`（思考がないときは `thoughtsTokenCount` が出ない）。
+- **実測（Interactions・flash-lite・minimal・`store: false`）:** 1,207・847・821 ms。generateContent と大差はない。
+- **実測（仕上げの候補・1 文・LOW）:** `gemini-3.8-flash` は **20,589 ms と 41,075 ms**（2 回とも極端に遅い。無料枠の混み具合の可能性があるが、仕上げには使えない）。`gemini-4-hydrogen` は 4,080 ms（`thoughtsTokenCount: 197`）。
+- **実測（エラー）:** 3.8-flash に `MINIMAL` を送ると 400 `{"error":{"code":400,"message":"Thinking level MINIMAL is not supported…","status":"INVALID_ARGUMENT"}}`（generateContent のエラーは Google の形: `code` が数値、`status` が文字列。キーの誤りは 400 と `details[].reason: "API_KEY_INVALID"`: 6.6.1）。429 の形は未確認（上限に当たったら記録する）。
+- **モデルの一覧（`GET /v1beta/models`）:** 本物のキーで 200（379 ms）。トークンを使わないのでキーの確認に使える（課金の有無はページに書かれていないが、生成をしない）。
+- **ブラウザでキーを使うこと:** 読み直したページにも、通常のキーをブラウザで使ってよいかの記述はない（6.3 の注意のまま）。
+- **Builder への所見:** 入口は generateContent（速さは同程度で、エラーの形を実測済み）。仮訳は `gemini-3.5-flash-lite`＋`MINIMAL`。仕上げは計画の `gemini-3.8-flash` では遅すぎるので `gemini-4-hydrogen`＋`LOW` を勧める（思考の分の出力課金に注意）。

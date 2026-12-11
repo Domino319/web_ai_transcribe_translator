@@ -16,6 +16,7 @@ type DraftP = Parameters<TranslationProviderAdapter['translateDraft']>[0];
 type RefineP = Parameters<TranslationProviderAdapter['refineSegments']>[0];
 
 class FakeProvider implements TranslationProviderAdapter {
+  readonly models = { draft: HAIKU_MODEL, refine: OPUS_MODEL };
   draftCalls: DraftP[] = [];
   refineCalls: RefineP[] = [];
   draftDelay: (text: string) => number = () => 20;

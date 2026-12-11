@@ -39,7 +39,9 @@ export function demoSettings(base: AppSettings, demoTarget: DemoTargetLanguage):
     ...base,
     translationMode: 'haiku_opus',
     targetLanguage: demoTarget,
-    apiKeys: { elevenLabsApiKey: '', anthropicApiKey: '' },
+    // 方式は Claude に固定（デモはダミーの翻訳で、どの方式のキーも使わない）
+    translationProvider: 'anthropic',
+    apiKeys: { elevenLabsApiKey: '', anthropicApiKey: '', geminiApiKey: '' },
   };
 }
 
@@ -72,6 +74,8 @@ function dummyTranslation(line: DummyLine | undefined, original: string, target:
 }
 
 export class MockTranslationProvider implements TranslationProviderAdapter {
+  readonly models = { draft: MOCK_DRAFT_MODEL, refine: MOCK_REFINE_MODEL } as const;
+
   constructor(private readonly speed: () => number) {}
 
   async translateDraft(params: Parameters<TranslationProviderAdapter['translateDraft']>[0]): Promise<TranslationResult> {

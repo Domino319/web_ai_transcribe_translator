@@ -11,8 +11,20 @@
 // 1. 基本列挙・設定型（BYOK / UI / VAD / 2段階翻訳）
 // ============================================================================
 
-/** 翻訳エンジンの動作モード */
+/**
+ * 翻訳エンジンの動作モード。
+ * Phase 2 / Step 7-B で翻訳の方式を選べるようにした。値の名前は保存済みの設定と互換を保つため変えず、意味を広げる:
+ * - haiku_only: 仮訳のみ（どの方式でも、速さ重視の段だけ）
+ * - haiku_opus: 仮訳 → 仕上げの 2 段階（仕上げの段を持たない方式では仮訳のみと同じ）
+ */
 export type TranslationMode = 'off' | 'haiku_only' | 'haiku_opus';
+
+/**
+ * 翻訳の方式（Phase 2 / Step 7-B で追加。docs/phase2_step7_plan.md §2 の 3）。
+ * anthropic: Claude（Haiku → Opus）／ gemini: Gemini（docs/api_spec_verified.md §6.6.6）。
+ * あとで 'browser'（Step 7-C）・'openai' を足す。保存された値が不正・欠けているときは 'anthropic'（Step 7-B より前の動き）
+ */
+export type TranslationProviderId = 'anthropic' | 'gemini';
 
 /** 字幕エリアの表示モード */
 export type DisplayMode = 'dual' | 'translation_only' | 'original_only';
@@ -35,6 +47,8 @@ export type UiLanguagePreference = 'auto' | UiLanguage;
 export interface ApiKeyConfig {
   elevenLabsApiKey: string;
   anthropicApiKey: string;
+  /** Gemini の API キー（Phase 2 / Step 7-B で追加。任意。空なら未設定） */
+  geminiApiKey: string;
 }
 
 /** 無音カット（VAD）およびマイク入力設定 */
@@ -71,6 +85,8 @@ export interface OpusRefinementConfig {
 export interface AppSettings {
   apiKeys: ApiKeyConfig;
   translationMode: TranslationMode;
+  /** 翻訳の方式（Phase 2 / Step 7-B で追加。既定 'anthropic'） */
+  translationProvider: TranslationProviderId;
   /** 翻訳先の基準言語（ISO 639-1 準拠, デフォルト 'ja'） */
   targetLanguage: string;
   /** 検出言語 === targetLanguage の場合に翻訳をスキップするか（デフォルト true） */
@@ -115,14 +131,18 @@ export interface AudioMonitorState {
   hasTabAudioTrack: boolean;
 }
 
-/** セッション単位の推定 API 使用量・コスト */
+/**
+ * セッション単位の推定 API 使用量・コスト。
+ * haiku* は仮訳の段、opus* は仕上げの段のトークン（Phase 2 / Step 7-B で方式を選べるようにしたが、保存済みの記録と互換を保つため名前は変えない）。
+ * estimatedCostUsd は、使った方式のモデルの単価で足した合計
+ */
 export interface SessionUsageMetrics {
   /** ElevenLabs へ実際に送信した音声時間（秒） */
   sttAudioSeconds: number;
-  /** Haiku の累計入力・出力トークン */
+  /** 仮訳の段（Claude なら Haiku）の累計入力・出力トークン */
   haikuInputTokens: number;
   haikuOutputTokens: number;
-  /** Opus の累計入力・キャッシュ読込・出力トークン */
+  /** 仕上げの段（Claude なら Opus）の累計入力・キャッシュ読込・出力トークン */
   opusInputTokens: number;
   opusCacheReadTokens: number;
   opusOutputTokens: number;
@@ -290,9 +310,18 @@ export interface TranslationResult {
   cacheReadTokens?: number;
 }
 
-/** 翻訳層の抽象インターフェース（STT 層からは直接依存しない） */
+/**
+ * 翻訳層の抽象インターフェース（STT 層からは直接依存しない）。
+ * Phase 2 / Step 7-B で方式（Claude・Gemini）に依存しない形にした。apiKey は選んだ方式のキー（キーを使わない方式では空）
+ */
 export interface TranslationProviderAdapter {
-  /** Haiku による即時仮訳 */
+  /**
+   * 各段で要求するモデル（推定コストの単価を引くのに使う。応答の model が別の文字列で返っても 0 にしないため: pricing.ts）。
+   * Phase 2 / Step 7-B で追加
+   */
+  readonly models: { readonly draft: string; readonly refine: string };
+
+  /** 仮訳（速さ重視の段。Claude なら Haiku） */
   translateDraft(params: {
     apiKey: string;
     text: string;
@@ -303,7 +332,7 @@ export interface TranslationProviderAdapter {
     recentContext: Array<{ speakerId: string; original: string; translation?: string }>;
   }): Promise<TranslationResult>;
 
-  /** Opus によるターン／バッチ単位の高精度精製 */
+  /** 仕上げ（ターン／バッチ単位の高精度の段。Claude なら Opus） */
   refineSegments(params: {
     apiKey: string;
     segments: Array<{

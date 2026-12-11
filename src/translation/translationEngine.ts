@@ -1,5 +1,8 @@
 /**
- * 疎結合の 2 段階翻訳エンジン（Phase 1 / Step 3）
+ * 疎結合の 2 段階翻訳エンジン（Phase 1 / Step 3。Phase 2 / Step 7-B で方式（Claude・Gemini）を選べるようにした）
+ *
+ * 方式は設定（translationProvider）で選び、発言ごとにその時点の方式のプロバイダー・キーを使う（記録の途中で変えたら次の発言から）。
+ * 以下の「Haiku」「Opus」は Claude の場合の名前で、Gemini では仮訳・仕上げの段のモデル（geminiTranslationProvider.ts）。
  *
  * 文字起こし層からは committed の発言を受け取るだけで、文字起こし・保存の流れには一切影響しない（CLAUDE.md §3-3）。
  * - 呼ぶのは committed のときだけ（partial では呼ばない: CLAUDE.md §4-5）。
@@ -21,12 +24,14 @@ import type {
   AppSettings,
   SessionUsageMetrics,
   TranslationProviderAdapter,
+  TranslationProviderId,
   TranslationResult,
   UtteranceSegment,
 } from '../types/contracts';
 import type { SegmentTranslationPatch } from '../storage/sessionBlocks';
-import { AnthropicError, HAIKU_MODEL, OPUS_MODEL } from './anthropicClient';
+import { translationApiKey } from '../settings/settingsStore';
 import { translationCostUsd } from './pricing';
+import { TranslationApiError } from './translationError';
 import { S } from '../ui/strings';
 
 /** 同じ話者の発言が続いている間、新しい発言がこの時間なければ、ためた分を精製に送る */
@@ -52,6 +57,12 @@ export function isShortUtterance(text: string, language: string, settings: AppSe
   return text.trim().split(/\s+/).filter(Boolean).length < cfg.minWordsSpaced;
 }
 
+/**
+ * 設定から、その時点で使うプロバイダーを選ぶ関数（Phase 2 / Step 7-B）。
+ * 1 つのプロバイダーを渡したときは、方式によらずそれを使う（デモのダミー翻訳）
+ */
+export type TranslationProviderResolver = (settings: AppSettings) => TranslationProviderAdapter;
+
 export interface TranslationEngineHooks {
   patch: (segmentId: string, patch: SegmentTranslationPatch) => void;
   addUsage: (delta: Partial<SessionUsageMetrics>) => void;
@@ -73,6 +84,13 @@ interface HistoryEntry {
   draft?: string;
   draftModel?: string;
   refined?: string;
+}
+
+/** その時点の方式・プロバイダー・キー（1 回の呼び出しのあいだ変えない） */
+interface Route {
+  provider: TranslationProviderAdapter;
+  providerId: TranslationProviderId;
+  apiKey: string;
 }
 
 /** 同時実行数の上限つきで順番に実行する */
@@ -105,7 +123,8 @@ export class TranslationEngine {
   /** 記録の停止後（これ以降にたまった精製はすぐ送る） */
   private flushed = false;
   /** 一時停止の原因になったキーと、その説明（同じキーで直らないエラー・429 で再試行をあきらめたとき） */
-  private fatal: { apiKey: string; message: string; untilMs: number; note: string } | null = null;
+  private fatal: { providerId: TranslationProviderId; apiKey: string; message: string; untilMs: number; note: string } | null = null;
+  private readonly resolve: TranslationProviderResolver;
   private readonly draftLimiter = new Limiter(MAX_DRAFT_IN_FLIGHT);
   private readonly refineLimiter = new Limiter(MAX_REFINE_IN_FLIGHT);
 
@@ -114,15 +133,22 @@ export class TranslationEngine {
    *   プロバイダーには設定のキーの欄（デモでは空）をそのまま渡す
    */
   constructor(
-    private readonly provider: TranslationProviderAdapter,
+    provider: TranslationProviderAdapter | TranslationProviderResolver,
     private readonly getSettings: () => AppSettings,
     private readonly hooks: TranslationEngineHooks,
     private readonly options: { keyless?: boolean } = {}
-  ) {}
+  ) {
+    this.resolve = typeof provider === 'function' ? provider : () => provider;
+  }
+
+  /** その時点の方式・プロバイダー・キー（キーを使わないプロバイダーには設定のキーの欄をそのまま渡す） */
+  private route(settings: AppSettings): Route {
+    return { provider: this.resolve(settings), providerId: settings.translationProvider, apiKey: translationApiKey(settings) };
+  }
 
   /** 翻訳に使うキーがあるか（キーを使わないプロバイダーなら常に true） */
   private hasKey(settings: AppSettings): boolean {
-    return this.options.keyless === true || settings.apiKeys.anthropicApiKey.trim() !== '';
+    return this.options.keyless === true || translationApiKey(settings) !== '';
   }
 
   /**
@@ -170,15 +196,16 @@ export class TranslationEngine {
       this.hooks.patch(entry.segmentId, { translationStatus: 'off' });
       return;
     }
-    const paused = this.pausedMessage(settings);
+    const route = this.route(settings);
+    const paused = this.pausedMessage(route);
     if (paused) {
       this.hooks.patch(entry.segmentId, { translationStatus: 'error', translationError: paused });
       return;
     }
     let result: TranslationResult;
     try {
-      result = await this.provider.translateDraft({
-        apiKey: settings.apiKeys.anthropicApiKey,
+      result = await route.provider.translateDraft({
+        apiKey: route.apiKey,
         text: entry.original,
         sourceLanguage: entry.sourceLanguage,
         targetLanguage: settings.targetLanguage,
@@ -187,8 +214,8 @@ export class TranslationEngine {
         recentContext: this.contextBefore(entry, { maxSegments: DRAFT_CONTEXT_SEGMENTS }),
       });
     } catch (e) {
-      this.addBilledUsage(e, 'draft');
-      const message = this.noteFailure(e, settings);
+      this.addBilledUsage(e, 'draft', route);
+      const message = this.noteFailure(e, route);
       this.hooks.patch(entry.segmentId, { translationStatus: 'error', translationError: message });
       this.hooks.onDraftError(message);
       return;
@@ -197,7 +224,7 @@ export class TranslationEngine {
       // Haiku の入力はキャッシュ読み込みを含めた合計で数える（SessionUsageMetrics に読み込みの欄がないため）
       haikuInputTokens: result.inputTokens + (result.cacheReadTokens ?? 0),
       haikuOutputTokens: result.outputTokens,
-      estimatedCostUsd: translationCostUsd(HAIKU_MODEL, result),
+      estimatedCostUsd: translationCostUsd(route.provider.models.draft, result),
     });
     entry.draft = result.translatedText;
     entry.draftModel = result.model;
@@ -271,15 +298,16 @@ export class TranslationEngine {
       keepDraft();
       return;
     }
-    const paused = this.pausedMessage(settings);
+    const route = this.route(settings);
+    const paused = this.pausedMessage(route);
     if (paused) {
       keepDraft(paused);
       return;
     }
     let res: Awaited<ReturnType<TranslationProviderAdapter['refineSegments']>>;
     try {
-      res = await this.provider.refineSegments({
-        apiKey: settings.apiKeys.anthropicApiKey,
+      res = await route.provider.refineSegments({
+        apiKey: route.apiKey,
         segments: items.map((it) => ({
           segmentId: it.segmentId,
           speakerId: it.speakerId,
@@ -296,8 +324,8 @@ export class TranslationEngine {
         enablePromptCaching: settings.opusRefinement.enablePromptCaching,
       });
     } catch (e) {
-      this.addBilledUsage(e, 'refine');
-      const message = this.noteFailure(e, settings);
+      this.addBilledUsage(e, 'refine', route);
+      const message = this.noteFailure(e, route);
       keepDraft(S.translationEngine.refineFailed(message));
       this.hooks.onRefineError(message);
       return;
@@ -306,7 +334,7 @@ export class TranslationEngine {
       opusInputTokens: res.inputTokens,
       opusCacheReadTokens: res.cacheReadTokens,
       opusOutputTokens: res.outputTokens,
-      estimatedCostUsd: translationCostUsd(OPUS_MODEL, res),
+      estimatedCostUsd: translationCostUsd(route.provider.models.refine, res),
     });
     for (const it of items) {
       const text = res.refinedBySegmentId[it.segmentId];
@@ -355,11 +383,12 @@ export class TranslationEngine {
 
   /**
    * 一時停止中なら、その説明（キーが変わるか、止めた時間がたったら解除）。
-   * 同じキーで直らないエラー（fatal）と、429 で再試行をあきらめたとき（W-2）に止める
+   * 同じキーで直らないエラー（fatal）と、429 で再試行をあきらめたとき（W-2）に止める。
+   * 方式を変えたときも解除する（Phase 2 / Step 7-B）
    */
-  private pausedMessage(settings: AppSettings): string | null {
+  private pausedMessage(route: Route): string | null {
     if (!this.fatal) return null;
-    if (this.fatal.apiKey !== settings.apiKeys.anthropicApiKey || Date.now() >= this.fatal.untilMs) {
+    if (this.fatal.providerId !== route.providerId || this.fatal.apiKey !== route.apiKey || Date.now() >= this.fatal.untilMs) {
       this.fatal = null;
       return null;
     }
@@ -370,15 +399,15 @@ export class TranslationEngine {
    * 失敗を記録し、表示用の説明を返す（発言の説明と警告バナーに使う）。
    * 429 で一時停止したときは、会議中に操作しなくてよいことが分かるよう、止めた理由と再開の見込みを書き足す
    */
-  private noteFailure(e: unknown, settings: AppSettings): string {
+  private noteFailure(e: unknown, route: Route): string {
     const message = messageOf(e);
-    if (!(e instanceof AnthropicError)) return message;
-    const apiKey = settings.apiKeys.anthropicApiKey;
+    if (!(e instanceof TranslationApiError)) return message;
+    const { providerId, apiKey } = route;
     if (e.kind === 'fatal') {
       // 確認先（キー・残高・支出上限）はエラー文に入っている。キーを変えるとすぐ再開する動きは残すが、案内はしない
       const T = S.translationEngine;
       const every = T.every(FATAL_PAUSE_MS);
-      this.fatal = { apiKey, message, untilMs: Date.now() + FATAL_PAUSE_MS, note: T.checking(every) };
+      this.fatal = { providerId, apiKey, message, untilMs: Date.now() + FATAL_PAUSE_MS, note: T.checking(every) };
       return T.stopped(message, every);
     }
     if (e.pause) {
@@ -386,8 +415,12 @@ export class TranslationEngine {
       // retry-after あり: 一時的な送りすぎ。その時間で治る
       // retry-after なし: 月間の支出上限の可能性（§3.6: 解除されるまで続く）。FATAL_PAUSE_MS ごとに確かめる
       const note =
-        retryAfter !== null ? S.translationEngine.resumeAfter(retryAfter) : S.translationEngine.spendLimit(FATAL_PAUSE_MS);
-      this.fatal = { apiKey, message, untilMs: Date.now() + (retryAfter ?? FATAL_PAUSE_MS), note };
+        retryAfter !== null
+          ? S.translationEngine.resumeAfter(retryAfter)
+          : providerId === 'gemini'
+            ? S.translationEngine.quotaLimit(FATAL_PAUSE_MS)
+            : S.translationEngine.spendLimit(FATAL_PAUSE_MS);
+      this.fatal = { providerId, apiKey, message, untilMs: Date.now() + (retryAfter ?? FATAL_PAUSE_MS), note };
       return S.translationEngine.withNote(message, note);
     }
     return message;
@@ -397,8 +430,8 @@ export class TranslationEngine {
    * 応答はあったが使えなかった失敗（max_tokens・refusal・空の応答）の課金分を、成功時と同じ方法で使用量に足す（W-3）。
    * 再試行で捨てた失敗（429・5xx）は課金されず、billed も付かないため足さない。
    */
-  private addBilledUsage(e: unknown, stage: 'draft' | 'refine'): void {
-    if (!(e instanceof AnthropicError) || !e.billed) return;
+  private addBilledUsage(e: unknown, stage: 'draft' | 'refine', route: Route): void {
+    if (!(e instanceof TranslationApiError) || !e.billed) return;
     const u = e.billed.usage;
     const r = {
       model: e.billed.model,
@@ -410,14 +443,14 @@ export class TranslationEngine {
       this.hooks.addUsage({
         haikuInputTokens: r.inputTokens + r.cacheReadTokens,
         haikuOutputTokens: r.outputTokens,
-        estimatedCostUsd: translationCostUsd(HAIKU_MODEL, r),
+        estimatedCostUsd: translationCostUsd(route.provider.models.draft, r),
       });
     } else {
       this.hooks.addUsage({
         opusInputTokens: r.inputTokens,
         opusCacheReadTokens: r.cacheReadTokens,
         opusOutputTokens: r.outputTokens,
-        estimatedCostUsd: translationCostUsd(OPUS_MODEL, r),
+        estimatedCostUsd: translationCostUsd(route.provider.models.refine, r),
       });
     }
   }

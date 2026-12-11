@@ -15,6 +15,8 @@ export interface KeyPanelResult {
   elevenLabsApiKey: string;
   /** 空なら翻訳のキーなし（開いたときに今のキーを入れておくので、消さなければ変わらない） */
   anthropicApiKey: string;
+  /** 空なら Gemini のキーなし（Phase 2 / Step 7-B） */
+  geminiApiKey: string;
 }
 
 export interface KeyPanel {
@@ -57,7 +59,7 @@ export function revealButton(input: HTMLInputElement): HTMLButtonElement {
 }
 
 export function initKeyPanel(opts: {
-  getKeys: () => { elevenLabsApiKey: string; anthropicApiKey: string };
+  getKeys: () => { elevenLabsApiKey: string; anthropicApiKey: string; geminiApiKey: string };
   onSave: (keys: KeyPanelResult) => boolean;
 }): KeyPanel {
   const dialog = byId('key-dialog', HTMLDialogElement);
@@ -67,6 +69,8 @@ export function initKeyPanel(opts: {
   const anKey = secretInput('key-an');
   const elReveal = revealButton(elKey);
   const anReveal = revealButton(anKey);
+  const gmKey = secretInput('key-gm');
+  const gmReveal = revealButton(gmKey);
   const checkBtn = h('button', { class: 'btn btn-small', text: T.check, attrs: { type: 'button', id: 'key-check' } });
   const status = h('p', { class: 'key-status', attrs: { id: 'key-status', 'aria-live': 'polite' } });
   const closeBtn = h('button', { class: 'btn btn-small dialog-x', text: '×', title: T.close, attrs: { type: 'button' } });
@@ -121,7 +125,10 @@ export function initKeyPanel(opts: {
       { class: 'key-section key-translation' },
       h('summary', { text: T.translationTitle }),
       h('p', { class: 'hint', text: T.translationBody }),
-      h('label', { class: 'field' }, h('span', { class: 'field-label', text: T.anthropicLabel }), h('span', { class: 'key-row' }, anKey, anReveal))
+      h('label', { class: 'field' }, h('span', { class: 'field-label', text: T.anthropicLabel }), h('span', { class: 'key-row' }, anKey, anReveal)),
+      h('label', { class: 'field' }, h('span', { class: 'field-label', text: T.geminiLabel }), h('span', { class: 'key-row' }, gmKey, gmReveal)),
+      h('p', { class: 'hint' }, S.settings.keys.gmApiKeysBefore, externalLink(S.settings.keys.gmApiKeysLink, LINKS.geminiApiKeys), S.settings.keys.gmApiKeysAfter),
+      h('p', { class: 'hint' }, S.settings.keys.gmFreeBefore, externalLink(S.settings.keys.gmFreeLink, LINKS.geminiTerms), S.settings.keys.gmFreeAfter)
     ),
     h('div', { class: 'dialog-actions' }, laterBtn, saveBtn),
     h('p', { class: 'attribution', text: ATTRIBUTION })
@@ -182,7 +189,7 @@ export function initKeyPanel(opts: {
       elKey.focus();
       return;
     }
-    if (!opts.onSave({ elevenLabsApiKey: v, anthropicApiKey: anKey.value.trim() })) {
+    if (!opts.onSave({ elevenLabsApiKey: v, anthropicApiKey: anKey.value.trim(), geminiApiKey: gmKey.value.trim() })) {
       setStatus('error', T.saveFailed);
       return;
     }
@@ -194,9 +201,11 @@ export function initKeyPanel(opts: {
     checkGen++;
     elKey.value = '';
     anKey.value = '';
-    for (const input of [elKey, anKey]) input.classList.add('masked');
+    gmKey.value = '';
+    for (const input of [elKey, anKey, gmKey]) input.classList.add('masked');
     elReveal.textContent = T.reveal;
     anReveal.textContent = T.reveal;
+    gmReveal.textContent = T.reveal;
     checkBtn.disabled = false;
     setStatus(null, '');
   });
@@ -206,6 +215,7 @@ export function initKeyPanel(opts: {
       const keys = opts.getKeys();
       elKey.value = keys.elevenLabsApiKey;
       anKey.value = keys.anthropicApiKey;
+      gmKey.value = keys.geminiApiKey;
       showFormatHint();
       dialog.showModal();
       elKey.focus();

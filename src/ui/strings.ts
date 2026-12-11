@@ -29,6 +29,11 @@ export const LINKS = {
   elevenLabsApiKeys: 'https://elevenlabs.io/app/developers/api-keys',
   /** 紹介リンクではない、ElevenLabs のトップページ */
   elevenLabsHome: 'https://elevenlabs.io/',
+  /** Gemini の API キーの作成のページ（Google AI Studio。紹介リンクではない。Phase 2 / Step 7-B） */
+  geminiApiKeys: 'https://aistudio.google.com/apikey',
+  /** Gemini の料金と無料枠のページ（無料枠のデータの扱いの出典: docs/api_spec_verified.md §6.6.6） */
+  /** Gemini API の追加利用規約（無料枠のデータの扱い。Phase 2 / Step 7-B） */
+  geminiTerms: 'https://ai.google.dev/gemini-api/terms',
 } as const;
 
 /**
@@ -105,7 +110,7 @@ const JA = {
       },
       {
         title: '翻訳も使う（任意）',
-        body: ['文字起こしした発言を翻訳します。Anthropic（Claude）のキーを足すと、発言の横に訳文が並びます。あとからでも設定できます。'] satisfies RichText,
+        body: ['文字起こしした発言を翻訳します。Claude（Anthropic）か Gemini（Google）のキーを足すと、発言の横に訳文が並びます。あとからでも設定できます。'] satisfies RichText,
       },
     ],
     setKey: 'キーを設定する',
@@ -117,7 +122,7 @@ const JA = {
       {
         title: 'キーと記録の置き場所',
         body: [
-          'どちらもこのブラウザの中に保存し、運営者のサーバーには保存しません。運営者のサーバーは、文字起こしの接続用の一時トークンを発行するだけです（そのときキーが一度通りますが、記録しません）。音声は ElevenLabs に、翻訳する発言は Anthropic に、ブラウザから直接送ります（そこでの扱いは各社のポリシーに従います）。',
+          'どちらもこのブラウザの中に保存し、運営者のサーバーには保存しません。運営者のサーバーは、文字起こしの接続用の一時トークンを発行するだけです（そのときキーが一度通りますが、記録しません）。音声は ElevenLabs に、翻訳する発言は選んだ翻訳の会社（Anthropic か Google）に、ブラウザから直接送ります（そこでの扱いは各社のポリシーに従います）。',
         ] satisfies RichText,
       },
       {
@@ -184,8 +189,10 @@ const JA = {
     empty: 'キーを貼り付けてください。',
     notSk: 'ElevenLabs の API キーは「sk_」で始まります。キーの名前や ID ではなく、キーを作ったときに一度だけ表示される値を貼り付けてください。',
     translationTitle: '翻訳も使う（任意・あとからでも可）',
-    translationBody: '翻訳は、文字起こしした発言に対して行います。そのため、先に上の文字起こしのキーが必要です。Anthropic（Claude）の API キーを入れると、発言の横に訳文が並びます。',
-    anthropicLabel: 'Anthropic の API キー（任意）',
+    translationBody: '翻訳は、文字起こしした発言に対して行います。そのため、先に上の文字起こしのキーが必要です。Claude（Anthropic）か Gemini（Google）の API キーを入れると、発言の横に訳文が並びます。両方入れたときの方式は、設定の「翻訳」で選べます。',
+    anthropicLabel: 'Anthropic（Claude）の API キー（任意）',
+    /** Phase 2 / Step 7-B */
+    geminiLabel: 'Google の Gemini の API キー（任意）',
     later: 'あとで',
     save: '保存して記録の準備へ',
     saveFailed: 'キーを localStorage に保存できませんでした。',
@@ -258,8 +265,12 @@ const JA = {
     translation: (on: boolean): string => `翻訳: ${on ? 'ON' : 'OFF'}`,
     translationDemo: '翻訳: ON（デモ）',
     translationDemoTitle: 'デモではダミーの翻訳を表示しています',
-    translationModeTitle: { haiku_opus: '翻訳モード: Haiku → Opus 2 段階', haiku_only: '翻訳モード: Haiku 単段', off: '翻訳モード: OFF' },
-    translationNoKeyTitle: 'Anthropic API キー未設定（クリックで設定を開く）',
+    /** 翻訳の方式と段（Phase 2 / Step 7-B で方式の名前を入れた） */
+    translationModeTitle: (provider: string, mode: 'haiku_only' | 'haiku_opus' | 'off'): string =>
+      mode === 'off' ? `翻訳: OFF（方式: ${provider}）` : `翻訳の方式: ${provider}・${mode === 'haiku_opus' ? '仮訳 → 仕上げの 2 段階' : '仮訳のみ'}`,
+    translationNoKeyTitle: (provider: string): string => `${provider} の API キー未設定（クリックで設定を開く）`,
+    /** 翻訳の方式の短い名前（Phase 2 / Step 7-B） */
+    providerNames: { anthropic: 'Claude', gemini: 'Gemini' },
     displayModeGroup: '表示モード',
     displayModes: { dual: '原文+翻訳', translation_only: '翻訳のみ', original_only: '原文のみ' },
     follow: '⏸ 追従停止',
@@ -377,6 +388,25 @@ const JA = {
     noDraft: 'Haiku の応答に訳文がありませんでした',
   },
 
+  /** Gemini の API の失敗（src/translation/geminiClient.ts。Phase 2 / Step 7-B） */
+  gemini: {
+    detail: (serverMessage: string): string => `: ${serverMessage}`,
+    keyInvalid: (detail: string): string => `Gemini の API キーが無効です${detail}。API キーを確認してください`,
+    http400: (detail: string): string => `Gemini へのリクエストが拒否されました${detail}`,
+    http403: (detail: string): string => `Gemini API の権限がありません${detail}。API キーとプロジェクトを Google AI Studio で確認してください`,
+    http404: (detail: string): string => `Gemini のモデルが見つかりません${detail}`,
+    http429: (detail: string): string => `Gemini API の利用の上限です${detail}`,
+    http5xx: (status: number, detail: string): string => `Gemini API が一時的に使えません（HTTP ${status}）${detail}`,
+    httpOther: (status: number, errorStatus: string | null, detail: string): string =>
+      `Gemini API エラー（HTTP ${status}${errorStatus ? ` ${errorStatus}` : ''}）${detail}`,
+    timeout: (seconds: number): string => `Gemini API の応答が ${seconds} 秒以内にありませんでした`,
+    network: 'Gemini API に接続できませんでした（ネットワークエラー）',
+    unreadable: 'Gemini API の応答を読めませんでした',
+    blocked: 'Gemini が訳文を返しませんでした（安全のための制限など）',
+    maxTokens: '訳文が出力の上限（maxOutputTokens）で途切れました',
+    noDraft: 'Gemini の応答に訳文がありませんでした',
+  },
+
   /** 翻訳エンジンの文（src/translation/translationEngine.ts。一時停止・再開の動きは変えない） */
   translationEngine: {
     refineFailed: (message: string): string => `精製に失敗したため仮訳を表示しています: ${message}`,
@@ -389,6 +419,9 @@ const JA = {
     resumeAfter: (retryAfterMs: number): string => `${jaDuration(retryAfterMs)}後に自動で再開します`,
     spendLimit: (pauseMs: number): string =>
       `支出上限に達した可能性があります。解除されるまで翻訳は止まります（${jaDuration(pauseMs)}ごとに確認）。上限は Anthropic のコンソールで確認できます`,
+    /** Gemini の 429 で待つ時間がわからない（1 日の上限など。Phase 2 / Step 7-B） */
+    quotaLimit: (pauseMs: number): string =>
+      `利用の上限（無料枠の 1 日の上限など）に達した可能性があります。解除されるまで翻訳は止まります（${jaDuration(pauseMs)}ごとに確認）。上限は Google AI Studio で確認できます`,
     withNote: (message: string, note: string): string => `${message}。${note}`,
     /** 翻訳の途中でページが閉じられた発言（保存した記録に残る） */
     interrupted: '翻訳が完了する前にページが閉じられました',
@@ -405,7 +438,9 @@ const JA = {
     /** 発言数・費用などを並べる区切り */
     separator: ' ・ ',
     translationOn: (lang: string, mode: string): string => `翻訳: ${lang}へ（${mode}）`,
-    modeShort: { haiku_only: 'Haiku のみ', haiku_opus: 'Haiku → Opus' },
+    modeShort: { haiku_only: '仮訳のみ', haiku_opus: '仮訳 → 仕上げ' },
+    /** 方式の名前と段（「Claude・仮訳 → 仕上げ」。Phase 2 / Step 7-B） */
+    providerMode: (provider: string, mode: string): string => `${provider}・${mode}`,
     translationOff: '翻訳: OFF（文字起こしのみ）',
     translationNoKey: '翻訳: キー未設定（原文のみ）',
     translationHidden: '・表示は原文のみ（翻訳と保存は続けています）',
@@ -437,7 +472,7 @@ const JA = {
     sameLanguage: '＝原文（同一言語）',
     translating: '翻訳中…',
     refining: '精製中',
-    refiningTitle: 'Opus で精製中（Haiku 仮訳を表示中）',
+    refiningTitle: '仕上げ中（仮訳を表示中）',
     failed: '⚠ 翻訳失敗',
     modelDraft: (model: string): string => `仮訳: ${model}`,
     modelRefine: (model: string): string => `精製: ${model}`,
@@ -472,8 +507,8 @@ const JA = {
     translationTitle: '翻訳のエラー',
     translationBody: (label: string, message: string): string =>
       `${label}: ${message} — 文字起こしと保存は継続しています（失敗した発言は原文のみ、または仮訳のまま保存されます）。`,
-    draftLabel: '翻訳（Haiku 仮訳）のエラー',
-    refineLabel: '翻訳の精製（Opus）のエラー',
+    draftLabel: '翻訳（仮訳）のエラー',
+    refineLabel: '翻訳の仕上げのエラー',
     openSettings: '設定を開く',
     sttError: (message: string): string => `文字起こしエラー: ${message}`,
     reconnectTitle: '文字起こしが切れました',
@@ -599,7 +634,9 @@ const JA = {
       lead: 'キーはこのブラウザの中だけに保存します。運営者のサーバーには保存しません。',
       elLabel: '文字起こし（ElevenLabs）',
       required: '必須',
-      anLabel: '翻訳（Anthropic）',
+      anLabel: '翻訳（Claude・Anthropic）',
+      /** Phase 2 / Step 7-B */
+      gmLabel: '翻訳（Gemini・Google）',
       optional: '任意',
       reveal: '表示',
       hide: '隠す',
@@ -613,16 +650,36 @@ const JA = {
       elSet: '設定済み',
       elUnset: '未設定（記録できません）',
       anSet: '設定済み',
-      anUnset: '未設定（翻訳は使えません）',
+      anUnset: '未設定（Claude の翻訳は使えません）',
+      gmSet: '設定済み',
+      gmUnset: '未設定（Gemini の翻訳は使えません）',
+      gmCheckOk: '● キーを確かめました',
+      gmCheckFailed: (message: string): string => `このキーは使えませんでした: ${message}`,
+      gmCheckUnavailable: (message: string): string => `今はキーを確かめられませんでした: ${message}`,
+      gmApiKeysBefore: 'キーは ',
+      gmApiKeysLink: 'Google AI Studio の API キーのページ',
+      gmApiKeysAfter: ' で作れます（紹介リンクではありません）。',
+      /** 無料枠のデータの扱い（時点と公式ページへのリンクを添える: CLAUDE.md §4-B-5） */
+      gmFreeBefore: '2026 年 12 月時点の ',
+      gmFreeLink: 'Gemini API の利用規約',
+      gmFreeAfter: ' では、無料枠で送った会議の文と訳文は Google の製品の改善に使われ、人が読むこともあります。規約は、無料枠に機密情報や個人情報を送らないよう求めています（有料の枠では改善に使われません）。',
       apiKeysLink: 'API キーのページ',
       apiKeysBefore: 'キーの作り直しは ',
       apiKeysAfter: ' で（紹介リンクではありません）。',
-      anNote: '翻訳は、文字起こしした発言に対して行います。',
+      anNote: '翻訳は、文字起こしした発言に対して行います。どちらの方式を使うかは「翻訳」で選びます。',
     },
     translation: {
       title: '翻訳',
+      /** Phase 2 / Step 7-B */
+      provider: '翻訳の方式',
+      providerOptions: { anthropic: 'Claude（Anthropic）', gemini: 'Gemini（Google）' },
+      providerModels: {
+        anthropic: '仮訳は Claude Haiku 5.5、仕上げは Claude Opus 5.5 を使います。',
+        gemini: '仮訳は Gemini 3.5 Flash-Lite、仕上げは Gemini 4 Hydrogen を使います。',
+      },
+      providerNoKey: 'この方式の API キーがまだありません。上の「API キー」で入れてください。',
       quality: '翻訳の質',
-      qualityOptions: { haiku_only: '速さ重視（Haiku のみ）', haiku_opus: '質重視（Haiku で仮訳 → Opus で仕上げ）' },
+      qualityOptions: { haiku_only: '速さ重視（仮訳のみ）', haiku_opus: '質重視（仮訳 → 仕上げ）' },
       qualityNote: '翻訳の ON / OFF は、画面の上の「翻訳」で切り替えます。',
       target: '翻訳先の言語',
       skipSame: '翻訳先と同じ言語の発言は翻訳しない（費用の節約）',
@@ -778,7 +835,7 @@ const EN: Strings = {
       },
       {
         title: 'Add translation (optional)',
-        body: ['Translates the transcribed speech. Add an Anthropic (Claude) key and translations appear next to each line. You can set this up later.'],
+        body: ['Translates the transcribed speech. Add a Claude (Anthropic) or Gemini (Google) key and translations appear next to each line. You can set this up later.'],
       },
     ],
     setKey: 'Set your key',
@@ -789,7 +846,7 @@ const EN: Strings = {
       {
         title: 'Where your keys and transcripts are kept',
         body: [
-          'Both are stored in this browser, not on the operator’s servers. The operator’s server only issues a temporary token for the transcription connection (your key passes through it once for this, but it is not recorded). Audio goes to ElevenLabs and the speech to be translated goes to Anthropic, directly from your browser (how they handle it follows each company’s policy).',
+          'Both are stored in this browser, not on the operator’s servers. The operator’s server only issues a temporary token for the transcription connection (your key passes through it once for this, but it is not recorded). Audio goes to ElevenLabs and the speech to be translated goes to the translation provider you chose (Anthropic or Google), directly from your browser (how they handle it follows each company’s policy).',
         ],
       },
       {
@@ -859,8 +916,9 @@ const EN: Strings = {
     empty: 'Please paste your key.',
     notSk: 'ElevenLabs API keys start with “sk_”. Paste the value that was shown only once when you created the key, not the key’s name or ID.',
     translationTitle: 'Add translation (optional; you can do this later)',
-    translationBody: 'Translation works on the transcribed speech, so the transcription key above is needed first. Enter an Anthropic (Claude) API key and translations appear next to each line.',
-    anthropicLabel: 'Anthropic API key (optional)',
+    translationBody: 'Translation works on the transcribed speech, so the transcription key above is needed first. Enter a Claude (Anthropic) or Gemini (Google) API key and translations appear next to each line. If you enter both, choose which one to use under “Translation” in Settings.',
+    anthropicLabel: 'Anthropic (Claude) API key (optional)',
+    geminiLabel: 'Google Gemini API key (optional)',
     later: 'Later',
     save: 'Save and get ready to record',
     saveFailed: 'Could not save the keys to localStorage.',
@@ -919,12 +977,11 @@ const EN: Strings = {
     translation: (on: boolean): string => `Translation: ${on ? 'ON' : 'OFF'}`,
     translationDemo: 'Translation: ON (demo)',
     translationDemoTitle: 'The demo shows sample translations',
-    translationModeTitle: {
-      haiku_opus: 'Translation mode: Haiku → Opus, two passes',
-      haiku_only: 'Translation mode: Haiku only',
-      off: 'Translation mode: OFF',
-    },
-    translationNoKeyTitle: 'No Anthropic API key set (click to open settings)',
+    translationModeTitle: (provider: string, mode: 'haiku_only' | 'haiku_opus' | 'off'): string =>
+      mode === 'off' ? `Translation: OFF (provider: ${provider})` : `Translation provider: ${provider}, ${mode === 'haiku_opus' ? 'draft → final, two passes' : 'draft only'}`,
+    translationNoKeyTitle: (provider: string): string => `No ${provider} API key set (click to open settings)`,
+    /** 翻訳の方式の短い名前（Phase 2 / Step 7-B） */
+    providerNames: { anthropic: 'Claude', gemini: 'Gemini' },
     displayModeGroup: 'Display mode',
     displayModes: { dual: 'Original + translation', translation_only: 'Translation only', original_only: 'Original only' },
     follow: '⏸ Stop following',
@@ -1024,6 +1081,24 @@ const EN: Strings = {
     noDraft: 'The Haiku response contained no translation',
   },
 
+  gemini: {
+    detail: (serverMessage: string): string => `: ${serverMessage}`,
+    keyInvalid: (detail: string): string => `The Gemini API key is invalid${detail}. Please check your API key`,
+    http400: (detail: string): string => `The request to Gemini was rejected${detail}`,
+    http403: (detail: string): string => `No permission for the Gemini API${detail}. Please check your API key and project in Google AI Studio`,
+    http404: (detail: string): string => `The Gemini model was not found${detail}`,
+    http429: (detail: string): string => `Gemini API usage limit reached${detail}`,
+    http5xx: (status: number, detail: string): string => `The Gemini API is temporarily unavailable (HTTP ${status})${detail}`,
+    httpOther: (status: number, errorStatus: string | null, detail: string): string =>
+      `Gemini API error (HTTP ${status}${errorStatus ? ` ${errorStatus}` : ''})${detail}`,
+    timeout: (seconds: number): string => `The Gemini API did not respond within ${seconds} seconds`,
+    network: 'Could not connect to the Gemini API (network error)',
+    unreadable: 'Could not read the response from the Gemini API',
+    blocked: 'Gemini did not return a translation (for example, because of a safety filter)',
+    maxTokens: 'The translation was cut off at the output limit (maxOutputTokens)',
+    noDraft: 'The Gemini response contained no translation',
+  },
+
   translationEngine: {
     refineFailed: (message: string): string => `Refinement failed, so the draft translation is shown: ${message}`,
     missingInRefine: 'This line was missing from the refinement result, so the draft translation is shown',
@@ -1034,6 +1109,8 @@ const EN: Strings = {
     resumeAfter: (retryAfterMs: number): string => `It will resume automatically in ${enDuration(retryAfterMs)}`,
     spendLimit: (pauseMs: number): string =>
       `You may have reached your spend limit. Translation stays stopped until it is lifted (checking every ${enDuration(pauseMs)}). You can check the limit in the Anthropic Console`,
+    quotaLimit: (pauseMs: number): string =>
+      `You may have reached a usage limit (such as the free tier's daily limit). Translation stays stopped until it is lifted (checking every ${enDuration(pauseMs)}). You can check your limits in Google AI Studio`,
     withNote: (message: string, note: string): string => `${message}. ${note}`,
     interrupted: 'The page was closed before the translation finished',
   },
@@ -1048,7 +1125,8 @@ const EN: Strings = {
       `Transcription ${sttTime} · estimated cost $${usd.toFixed(4)} (a rough figure calculated from each service’s prices)`,
     separator: ' · ',
     translationOn: (lang: string, mode: string): string => `Translation: to ${lang} (${mode})`,
-    modeShort: { haiku_only: 'Haiku only', haiku_opus: 'Haiku → Opus' },
+    modeShort: { haiku_only: 'draft only', haiku_opus: 'draft → final' },
+    providerMode: (provider: string, mode: string): string => `${provider}, ${mode}`,
     translationOff: 'Translation: OFF (transcription only)',
     translationNoKey: 'Translation: no key set (original only)',
     translationHidden: ' · showing the original only (translation and saving continue)',
@@ -1077,7 +1155,7 @@ const EN: Strings = {
     sameLanguage: '= original (same language)',
     translating: 'Translating…',
     refining: 'Refining',
-    refiningTitle: 'Refining with Opus (showing the Haiku draft)',
+    refiningTitle: 'Refining (showing the draft)',
     failed: '⚠ Translation failed',
     modelDraft: (model: string): string => `Draft: ${model}`,
     modelRefine: (model: string): string => `Refined: ${model}`,
@@ -1109,8 +1187,8 @@ const EN: Strings = {
     translationTitle: 'Translation error',
     translationBody: (label: string, message: string): string =>
       `${label}: ${message} — Transcription and saving continue (lines that failed are saved with the original only, or with the draft translation).`,
-    draftLabel: 'Translation (Haiku draft) error',
-    refineLabel: 'Translation refinement (Opus) error',
+    draftLabel: 'Translation (draft) error',
+    refineLabel: 'Translation refinement error',
     openSettings: 'Open settings',
     sttError: (message: string): string => `Transcription error: ${message}`,
     reconnectTitle: 'Transcription was disconnected',
@@ -1225,7 +1303,8 @@ const EN: Strings = {
       lead: 'Keys are stored only in this browser, not on the operator’s servers.',
       elLabel: 'Transcription (ElevenLabs)',
       required: 'Required',
-      anLabel: 'Translation (Anthropic)',
+      anLabel: 'Translation (Claude, Anthropic)',
+      gmLabel: 'Translation (Gemini, Google)',
       optional: 'Optional',
       reveal: 'Show',
       hide: 'Hide',
@@ -1238,16 +1317,34 @@ const EN: Strings = {
       elSet: 'Set',
       elUnset: 'Not set (recording is not possible)',
       anSet: 'Set',
-      anUnset: 'Not set (translation is not available)',
+      anUnset: 'Not set (Claude translation is not available)',
+      gmSet: 'Set',
+      gmUnset: 'Not set (Gemini translation is not available)',
+      gmCheckOk: '● Key checked',
+      gmCheckFailed: (message: string): string => `This key could not be used: ${message}`,
+      gmCheckUnavailable: (message: string): string => `Could not check the key right now: ${message}`,
+      gmApiKeysBefore: 'Create a key on ',
+      gmApiKeysLink: 'the API keys page in Google AI Studio',
+      gmApiKeysAfter: ' (not a referral link).',
+      gmFreeBefore: 'As of December 2026, under the ',
+      gmFreeLink: 'Gemini API terms',
+      gmFreeAfter: ', meeting text and translations sent on the free tier are used to improve Google’s products and may be read by human reviewers. The terms ask you not to send confidential or personal information on the free tier (the paid tier is not used for improvement).',
       apiKeysLink: 'API keys page',
       apiKeysBefore: 'To create a new key, go to the ',
       apiKeysAfter: ' (not a referral link).',
-      anNote: 'Translation works on the transcribed speech.',
+      anNote: 'Translation works on the transcribed speech. Choose which provider to use under “Translation”.',
     },
     translation: {
       title: 'Translation',
+      provider: 'Translation provider',
+      providerOptions: { anthropic: 'Claude (Anthropic)', gemini: 'Gemini (Google)' },
+      providerModels: {
+        anthropic: 'Drafts use Claude Haiku 5.5 and final translations use Claude Opus 5.5.',
+        gemini: 'Drafts use Gemini 3.5 Flash-Lite and final translations use Gemini 4 Hydrogen.',
+      },
+      providerNoKey: 'There is no API key for this provider yet. Enter one under “API keys” above.',
       quality: 'Translation quality',
-      qualityOptions: { haiku_only: 'Faster (Haiku only)', haiku_opus: 'Better quality (Haiku draft → Opus final)' },
+      qualityOptions: { haiku_only: 'Faster (draft only)', haiku_opus: 'Better quality (draft → final)' },
       qualityNote: 'Turn translation on or off with “Translation” at the top of the screen.',
       target: 'Translate into',
       skipSame: 'Do not translate lines already in the target language (saves cost)',

@@ -87,7 +87,7 @@ try {
   const isShown = (id) => ev(`(() => { const e = document.getElementById('${id}'); return !!e && !e.closest('[hidden]') && e.getClientRects().length > 0; })()`);
   check('記録中: 経過時間・音量・停止のボタンを出す', (await isShown('rec-elapsed')) && (await isShown('audio-group')) && (await ev(`document.getElementById('btn-record').textContent`)) === '■ 停止');
   check('記録中: 会議の情報の行に「記録中」と日時のタイトル', (await ev(`document.getElementById('session-badge').textContent`)) === '記録中' && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2} の会議$/.test(await ev(`document.getElementById('session-title').textContent`)));
-  check('記録中: 翻訳の方式と翻訳先を示す', (await ev(`document.getElementById('translation-note').textContent`)) === '翻訳: 日本語へ（Haiku → Opus）', await ev(`document.getElementById('translation-note').textContent`));
+  check('記録中: 翻訳の方式と翻訳先を示す', (await ev(`document.getElementById('translation-note').textContent`)) === '翻訳: 日本語へ（Claude・仮訳 → 仕上げ）', await ev(`document.getElementById('translation-note').textContent`));
   // 記録中にタイトルを変える（ほかの書き込みと同じ順番で保存される）
   await ev(`document.getElementById('session-title').click(); const i = document.getElementById('session-title-input'); i.value = '計画会議（記録中に変更）'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); true`);
   check('記録中: タイトルを変えられる', (await ev(`document.getElementById('session-title').textContent`)) === '計画会議（記録中に変更）');

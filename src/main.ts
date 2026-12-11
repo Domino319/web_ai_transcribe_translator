@@ -32,7 +32,8 @@ import {
   DISPLAY_MODES,
   effectiveDisplayMode,
   FONT_SIZES,
-  hasAnthropicKey,
+  hasTranslationKey,
+  translationKeyFor,
   hasSavedSettings,
   isTranslationEffective,
   loadLastOnMode,
@@ -60,6 +61,7 @@ import { S, UI_LANG } from './ui/strings';
 import { initWelcome } from './ui/welcome';
 import { Timeline } from './ui/timeline';
 import { AnthropicTranslationProvider } from './translation/anthropicTranslationProvider';
+import { GeminiTranslationProvider } from './translation/geminiTranslationProvider';
 import { sttCostUsd } from './translation/pricing';
 import { TranslationEngine } from './translation/translationEngine';
 import { formatDateTime, formatDuration } from './utils/format';
@@ -269,6 +271,7 @@ const liveUsage = new Map<string, SessionUsageMetrics>();
 let speed = Number(el.dummySpeed.value) || 1;
 const mockTranslator = new MockTranslationProvider(() => speed);
 const anthropicTranslator = new AnthropicTranslationProvider();
+const geminiTranslator = new GeminiTranslationProvider();
 /** 記録中の翻訳エンジン（記録ごとに作る） */
 let recordEngine: TranslationEngine | null = null;
 /** デモ再生中の翻訳エンジン */
@@ -388,9 +391,9 @@ function applyTranslationControls(): void {
   el.btnTranslation.disabled = demo;
   el.btnTranslation.title = demo
     ? S.header.translationDemoTitle
-    : hasAnthropicKey(settings)
-      ? S.header.translationModeTitle[settings.translationMode]
-      : S.header.translationNoKeyTitle;
+    : hasTranslationKey(settings)
+      ? S.header.translationModeTitle(S.header.providerNames[settings.translationProvider], settings.translationMode)
+      : S.header.translationNoKeyTitle(S.header.providerNames[settings.translationProvider]);
 
   for (const b of displayButtons) {
     const mode = oneOf(b.dataset.display, DISPLAY_MODES, 'original_only');
@@ -401,13 +404,16 @@ function applyTranslationControls(): void {
   const T = S.sessionBar;
   if (demo) {
     el.translationNote.textContent = '';
-  } else if (settings.translationMode !== 'off' && !hasAnthropicKey(settings)) {
+  } else if (settings.translationMode !== 'off' && !hasTranslationKey(settings)) {
     el.translationNote.textContent = T.translationNoKey;
   } else if (!effective || settings.translationMode === 'off') {
     el.translationNote.textContent = T.translationOff;
   } else {
     el.translationNote.textContent =
-      T.translationOn(targetLanguageName(settings.targetLanguage), T.modeShort[settings.translationMode]) +
+      T.translationOn(
+        targetLanguageName(settings.targetLanguage),
+        T.providerMode(S.header.providerNames[settings.translationProvider], T.modeShort[settings.translationMode])
+      ) +
       (settings.ui.displayMode === 'original_only' ? T.translationHidden : '');
   }
   timeline.setDisplayMode(displayMode);
@@ -431,7 +437,7 @@ function updateRecordButtons(): void {
   welcome.demoButton.title = readOnly ? S.welcome.readOnlyNote : '';
   ready.update({
     canRecord,
-    hasTranslationKey: hasAnthropicKey(settings),
+    hasTranslationKey: hasTranslationKey(settings),
     readOnly,
     busy: recordBusy || recordStopping || recorder !== null || stt !== null,
     readOnlyNote: S.welcome.readOnlyNote,
@@ -630,19 +636,21 @@ function addUsage(sessionId: string, delta: Partial<SessionUsageMetrics>): void 
 const TRANSLATION_BANNERS = ['tr-draft', 'tr-refine'];
 
 /** 翻訳エンジンを作る。結果は会議（sessionId）に書き込む。失敗は警告を出すだけで、文字起こしと保存は止めない（CLAUDE.md §3-3） */
+/** kind: 'anthropic' は本物の翻訳（方式は設定で Claude・Gemini を選ぶ。名前は前の版のまま）、'mock' はデモ */
 function createEngine(sessionId: string, kind: 'anthropic' | 'mock'): TranslationEngine {
   // 翻訳が成功しても警告は自動では消さない（訳文のない発言があったことを残す。× で閉じるか、次の記録・デモの開始で消える）
   // 黄色の帯（翻訳だけの問題）。キー・残高の問題を直せるよう、設定を開くボタンを付ける
   const showError = (key: string, label: string) => (message: string): void =>
     banners.show(key, 'warn', `⚠ ${S.banners.translationBody(label, message)}`, {
       title: S.banners.translationTitle,
-      action: readOnly ? undefined : { label: S.banners.openSettings, onClick: () => settingsModal.open({ focus: 'anthropic' }) },
+      action: readOnly ? undefined : { label: S.banners.openSettings, onClick: () => settingsModal.open({ focus: 'translationKey' }) },
     });
   // デモ（mock）はいつもデモ用の設定（キーは空）で翻訳し、使用量・費用を数えない。
   // viewSettings は渡さない: デモを閉じたあとに残った処理が本物の設定（キー・翻訳先）を読まないように（Step 1 の再監査 N-b）
   const getSettings = translationSettingsReader(kind, () => settings, demoTarget);
   return new TranslationEngine(
-    kind === 'anthropic' ? anthropicTranslator : mockTranslator,
+    // 本物の翻訳は、呼ぶたびに設定の方式（Claude・Gemini）で選ぶ（記録中に設定を変えても次の発言から効く。Phase 2 / Step 7-B）
+    kind === 'anthropic' ? (s) => (s.translationProvider === 'gemini' ? geminiTranslator : anthropicTranslator) : mockTranslator,
     getSettings,
     {
       patch: (segmentId, patch) => controller.patchTranslation(sessionId, segmentId, patch),
@@ -992,7 +1000,7 @@ async function deleteKeysAndRecords(): Promise<void> {
   if (readOnly || recorder || recordBusy || stt) throw new Error(S.settings.data.deleteAllLive);
   await controller.deleteAllSessions();
   liveUsage.clear();
-  setSettings({ ...settings, apiKeys: { elevenLabsApiKey: '', anthropicApiKey: '' } });
+  setSettings({ ...settings, apiKeys: { elevenLabsApiKey: '', anthropicApiKey: '', geminiApiKey: '' } });
 }
 
 const settingsModal = initSettingsModal({
@@ -1064,10 +1072,18 @@ const keyPanel = initKeyPanel({
   getKeys: () => ({ ...settings.apiKeys }),
   onSave: (keys) => {
     if (readOnly) return false;
-    const addedTranslationKey = !hasAnthropicKey(settings) && keys.anthropicApiKey !== '';
+    const apiKeys = { elevenLabsApiKey: keys.elevenLabsApiKey, anthropicApiKey: keys.anthropicApiKey, geminiApiKey: keys.geminiApiKey };
+    // 選んでいる方式のキーがなく、もう一方のキーだけがあるなら、その方式に切り替える（Gemini だけ入れた人に訳が出るように。Phase 2 / Step 7-B）
+    const other = settings.translationProvider === 'gemini' ? 'anthropic' : 'gemini';
+    const translationProvider =
+      translationKeyFor({ ...settings, apiKeys }, settings.translationProvider) === '' && translationKeyFor({ ...settings, apiKeys }, other) !== ''
+        ? other
+        : settings.translationProvider;
+    const addedTranslationKey = !hasTranslationKey(settings) && hasTranslationKey({ ...settings, apiKeys, translationProvider });
     const next: AppSettings = {
       ...settings,
-      apiKeys: { elevenLabsApiKey: keys.elevenLabsApiKey, anthropicApiKey: keys.anthropicApiKey },
+      apiKeys,
+      translationProvider,
       // 翻訳のキーを新しく入れたら翻訳を ON にする（入れたのに訳が出ない、を避ける）
       translationMode: addedTranslationKey && settings.translationMode === 'off' ? loadLastOnMode() : settings.translationMode,
     };
@@ -1108,7 +1124,7 @@ const ready = initReady({
     if (!readOnly && !stt) void startDummy();
   },
   onAddTranslationKey: () => {
-    if (!readOnly) settingsModal.open({ section: 'keys', focus: 'anthropic' });
+    if (!readOnly) settingsModal.open({ section: 'keys', focus: 'translationKey' });
   },
   onOpenHistory: () => void historyDrawer.open(),
 });
@@ -1153,8 +1169,8 @@ el.dummySpeed.addEventListener('change', () => {
 
 el.btnTranslation.addEventListener('click', () => {
   if (el.btnTranslation.disabled) return;
-  if (!hasAnthropicKey(settings)) {
-    if (!readOnly) settingsModal.open({ section: 'keys', focus: 'anthropic' });
+  if (!hasTranslationKey(settings)) {
+    if (!readOnly) settingsModal.open({ section: 'keys', focus: 'translationKey' });
     return;
   }
   if (settings.translationMode === 'off') {

@@ -8,6 +8,9 @@
  *           エラーメッセージにはサーバーが返した error.message（キーを含まない）だけを使う。
  */
 import { S } from '../ui/strings';
+import { TranslationApiError, type BilledUsage, type PauseHint, type TokenUsage, type TranslationErrorKind } from './translationError';
+
+export type { BilledUsage, PauseHint } from './translationError';
 
 /** §3.1（2026-11-29 時点の最新版。日付サフィックスなしの固定スナップショット） */
 export const HAIKU_MODEL = 'claude-haiku-5-5';
@@ -48,12 +51,8 @@ export interface MessagesRequest {
   timeoutMs: number;
 }
 
-export interface MessagesUsage {
-  inputTokens: number;
-  cacheCreationInputTokens: number;
-  cacheReadInputTokens: number;
-  outputTokens: number;
-}
+/** 方式によらない形と同じ（translationError.ts の TokenUsage） */
+export type MessagesUsage = TokenUsage;
 
 export interface MessagesResponse {
   /** type === 'text' のブロックだけを連結したもの（§3.5: thinking ブロックを含めない） */
@@ -62,47 +61,24 @@ export interface MessagesResponse {
   usage: MessagesUsage;
 }
 
-/** エラーの種類（翻訳層の扱いを決める） */
-export type AnthropicErrorKind =
-  /** キー不正・失効・権限・支払い・支出上限・リクエスト不正など。同じキーで何度送っても直らない */
-  | 'fatal'
-  /** レート制限・過負荷・サーバーエラー・通信エラー・タイムアウト。再試行の上限を超えた */
-  | 'transient'
-  /** 応答はあったが訳文として使えない（refusal・max_tokens・空の応答） */
-  | 'unusable';
+/** エラーの種類（翻訳層の扱いを決める。方式によらない形: translationError.ts） */
+export type AnthropicErrorKind = TranslationErrorKind;
 
 /**
- * 応答はあったが使えなかった（unusable）ときに、課金された分。
- * HTTP 200 の max_tokens・refusal・空の応答も課金されるため、推定コストに足すのに使う（Step 3 監査 W-3）。
- */
-export interface BilledUsage {
-  /** 応答の model（料金は要求したモデルで引く: pricing.ts） */
-  model: string;
-  usage: MessagesUsage;
-}
-
-/**
- * 一時停止すべき失敗の印（Step 3 監査 W-2）。
- * 429 で再試行を使い切った・再試行しない 429・retry-after が MAX_RETRY_AFTER_MS を超えた 429 に付ける
+ * Claude の API の失敗（方式によらない TranslationApiError の 1 つ。Phase 2 / Step 7-B で共通の形に分けた）。
+ * 429 で再試行を使い切った・再試行しない 429・retry-after が MAX_RETRY_AFTER_MS を超えた 429 には pause を付ける
  * （月間の支出上限の 429 は retry-after が付かず、解除されるまで失敗し続ける: §3.6）。
  */
-export interface PauseHint {
-  /** retry-after の ms。付いていなければ null（エンジンが FATAL_PAUSE_MS で止める） */
-  retryAfterMs: number | null;
-}
-
-export class AnthropicError extends Error {
+export class AnthropicError extends TranslationApiError {
   constructor(
-    readonly kind: AnthropicErrorKind,
+    kind: AnthropicErrorKind,
     message: string,
-    readonly status: number | null = null,
-    readonly errorType: string | null = null,
-    /** unusable のとき、課金された使用量（W-3） */
-    readonly billed: BilledUsage | null = null,
-    /** 一時停止すべき失敗のとき（W-2） */
-    readonly pause: PauseHint | null = null
+    status: number | null = null,
+    errorType: string | null = null,
+    billed: BilledUsage | null = null,
+    pause: PauseHint | null = null
   ) {
-    super(message);
+    super(kind, message, status, errorType, billed, pause);
     this.name = 'AnthropicError';
   }
 }

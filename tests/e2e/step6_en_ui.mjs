@@ -166,7 +166,7 @@ try {
   await ev(`document.getElementById('btn-record').click(); true`);
   await waitFor(`document.getElementById('conn-status').textContent === '● Transcribing'`, 15_000, '記録の開始');
   check('記録中: ボタン・印・タイトルが英語', (await text('#btn-record')) === '■ Stop' && (await text('#session-badge')) === 'Recording' && /^Meeting \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(await text('#session-title')), await text('#session-title'));
-  check('記録中: 翻訳の説明が英語（言語の名前も英語）', (await text('#translation-note')) === 'Translation: to English (Haiku only)', await text('#translation-note'));
+  check('記録中: 翻訳の説明が英語（言語の名前も英語）', (await text('#translation-note')) === 'Translation: to English (Claude, draft only)', await text('#translation-note'));
   check('記録中: 発言を送る', await ev(`window.__fake.say('こんにちは、今日の計画会議を始めます。', 'jpn', 'speaker_0')`));
   await sleep(1500);
   await ev(`document.getElementById('btn-settings').click(); true`);

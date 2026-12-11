@@ -15,7 +15,7 @@
    *   status: 429・401 など / retryAfter: retry-after ヘッダー（秒） / only: 'haiku' か 'opus' なら、そのモデルの呼び出しだけ失敗させる
    * anthFailures: 失敗を返した回数
    */
-  const F = (window.__fake = { tokenRequests: [], anth: [], sockets: [], sends: 0, anthFail: null, anthFailures: 0, tokenFail: false });
+  const F = (window.__fake = { tokenRequests: [], anth: [], gm: [], gmChecks: [], gmBadKey: false, sockets: [], sends: 0, anthFail: null, anthFailures: 0, tokenFail: false });
   const ERROR_TYPES = { 401: 'authentication_error', 429: 'rate_limit_error' };
 
   const realFetch = window.fetch.bind(window);
@@ -49,6 +49,32 @@
       const usage = refine ? { input_tokens: 300, output_tokens: 20 * segs.length, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } : { input_tokens: 120, output_tokens: 8 };
       F.anth.push({ model: req.model, apiKey: headers.get('x-api-key'), usage });
       return jsonResponse({ id: 'msg_fake', type: 'message', role: 'assistant', model: req.model, stop_reason: 'end_turn', content: [{ type: 'text', text: out }], usage });
+    }
+    // Gemini（Phase 2 / Step 7-B）: キーの確かめ（モデルの一覧）と generateContent。__fake.gmBadKey でキーの誤り（400・API_KEY_INVALID）を返す
+    if (url.startsWith('https://generativelanguage.googleapis.com/')) {
+      const headers = new Headers(init?.headers);
+      const apiKey = headers.get('x-goog-api-key');
+      if (F.gmBadKey) {
+        if (url.includes('/models?')) F.gmChecks.push({ apiKey, ok: false });
+        else F.gm.push({ url, apiKey, failed: 400 });
+        return jsonResponse({ error: { code: 400, message: 'API key not valid. Please pass a valid API key.', status: 'INVALID_ARGUMENT', details: [{ reason: 'API_KEY_INVALID' }] } }, 400);
+      }
+      if (url.includes('/models?')) {
+        F.gmChecks.push({ apiKey, ok: true });
+        return jsonResponse({ models: [{ name: 'models/fake' }] });
+      }
+      const req = JSON.parse(String(init?.body ?? '{}'));
+      const text = allStrings(req.contents).join('\n');
+      const segs = [...text.matchAll(/<segment id="(\d+)"[^>]*>\s*<source>([\s\S]*?)<\/source>/g)].map((m) => ({ id: m[1], source: m[2] }));
+      const refine = segs.length > 0;
+      const out = refine ? segs.map((g) => `<t id="${g.id}">精製(G): ${g.source}</t>`).join('\n') : 'Gemini の仮の訳です';
+      const model = decodeURIComponent(url.split('/models/')[1].split(':')[0]);
+      F.gm.push({ url, model, apiKey, thinkingLevel: req.generationConfig?.thinkingConfig?.thinkingLevel });
+      return jsonResponse({
+        candidates: [{ content: { role: 'model', parts: [{ text: out }] }, finishReason: 'STOP' }],
+        usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 8, thoughtsTokenCount: 0 },
+        modelVersion: model,
+      });
     }
     return realFetch(input, init);
   };

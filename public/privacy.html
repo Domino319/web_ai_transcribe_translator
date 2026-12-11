@@ -25,7 +25,7 @@
           <tr><th>内容</th><th>保存先</th><th>消し方</th></tr>
         </thead>
         <tbody>
-          <tr><td>API キー（ElevenLabs・Anthropic）</td><td>ブラウザの localStorage</td><td>設定画面の「消す」、またはブラウザのサイトデータの削除</td></tr>
+          <tr><td>API キー（ElevenLabs・Anthropic・Google）</td><td>ブラウザの localStorage</td><td>設定画面の「消す」、またはブラウザのサイトデータの削除</td></tr>
           <tr><td>翻訳先の言語・用語集・会議の説明・表示の設定など</td><td>ブラウザの localStorage</td><td>同上</td></tr>
           <tr><td>会議の記録（会議のタイトル・文字起こし・翻訳・検出した言語・時刻・話者の番号・推定費用）</td><td>ブラウザの IndexedDB</td><td>履歴画面の「消す」、設定画面の「キーと記録をすべて消す」</td></tr>
         </tbody>
@@ -37,6 +37,7 @@
       <ul>
         <li><strong>ElevenLabs, Inc.</strong>: 会議の音声（設定で、無音のあいだは送らないようにできます）、用語集、一時トークン。目的: 文字起こし。<a href="https://elevenlabs.io/privacy-policy" target="_blank" rel="noopener noreferrer">ElevenLabs のプライバシーポリシー</a></li>
         <li><strong>Anthropic, PBC</strong>（翻訳を使う場合のみ）: 文字起こしした文、会議の説明、用語集、Anthropic の API キー。目的: 翻訳。<a href="https://www.anthropic.com/legal/privacy" target="_blank" rel="noopener noreferrer">Anthropic のプライバシーポリシー</a></li>
+        <li><strong>Google LLC</strong>（翻訳の方式に Gemini を選んだ場合のみ）: 文字起こしした文、会議の説明、用語集、Gemini の API キー。目的: 翻訳。無料枠のキーでは、送った内容と訳文が Google の製品の改善に使われ、人が読むこともあります（2026年12月時点の <a href="https://ai.google.dev/gemini-api/terms" target="_blank" rel="noopener noreferrer">Gemini API の利用規約</a>）。<a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">Google のプライバシーポリシー</a></li>
       </ul>
 
       <h2>4. 運営者のサーバーが扱うもの</h2>
@@ -57,7 +58,7 @@
       <h2>7. 変更</h2>
       <p>このポリシーを変更した場合は、本サービス上に掲示します。</p>
 
-      <p class="date">運営者: Vertalingo 運営者<br />制定: 2026年12月8日</p>
+      <p class="date">運営者: Vertalingo 運営者<br />制定: 2026年12月8日<br />改定: 2026年12月11日（翻訳の送信先に Google を追加）</p>
 
       <footer class="legal-foot">
         <nav><a href="/">アプリに戻る</a><a href="/terms">利用規約</a></nav>

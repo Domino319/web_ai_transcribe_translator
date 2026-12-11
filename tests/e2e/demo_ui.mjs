@@ -21,7 +21,7 @@ try {
   // 応答ヘッダー（public/_headers・src/worker/index.ts）
   const page = await fetch(APP);
   const csp = page.headers.get('content-security-policy') ?? '';
-  check('画面の応答に CSP が付いている', csp.includes("script-src 'self'") && csp.includes("connect-src 'self' https://api.anthropic.com wss://api.elevenlabs.io"), csp);
+  check('画面の応答に CSP が付いている', csp.includes("script-src 'self'") && csp.includes("connect-src 'self' https://api.anthropic.com https://generativelanguage.googleapis.com wss://api.elevenlabs.io"), csp);
   const api = await fetch(new URL('/api/health', APP));
   check('/api/* の応答に nosniff が付いている', api.headers.get('x-content-type-options') === 'nosniff');
 
