@@ -605,3 +605,11 @@ Phase 2 で検討する翻訳方式（ブラウザ内蔵翻訳・OpenAI・Gemini
 2. OpenAI: 権限を絞ったキー（Restricted key）で `/v1/models` と `/v1/responses` が通るか（キーの取り方の案内に使う）。
 3. Gemini: AI Studio で作った auth key で、ブラウザから Interactions・generateContent が通るか。制限なしの auth key が拒まれるか。拒まれるなら、どの制限なら通るか（Web サイトの制限がないなら、ブラウザから使えない可能性がある）。
 4. Gemini: 無料枠のキーで通るか、エラーの形（429 `quota_exceeded` など）。
+
+#### 6.6.5 本物の Gemini のキーでの実測（2026-12-11・ヘッドレス Chrome の fetch・Origin は http://localhost）
+- **キー:** 利用者が AI Studio で作ったキー。形は `AQ.` で始まる 53 文字（auth key の形。旧来の `AIza…` ではない）。**制限なし・無料枠**（利用者に確認。2026-12-11）。
+- **ブラウザから通るか:** `x-goog-api-key` のヘッダーで、Interactions・generateContent とも **200 で通った**。CORS で止まらない。→ 6.6.4 の 3 の前半は「通る」。**制限なしの auth key でも拒まれなかった。** 公式の「制限のない standard key は拒否する」は旧来の standard key の話で、auth key には当たらないと読める（ページには明記がない）。→ キーの取り方の案内は「AI Studio でキーを作る（制限は要らない）」でよい。無料枠でもブラウザから通る（6.6.4 の 4 の前半）。
+- **Interactions（`POST /v1beta/interactions`・`gemini-3.5-flash-lite`）:** 3,179 ms（1 回だけ。初回の分を含みうる）。出力は `steps[]` に `type: "thought"`（`signature` だけ）と `type: "model_output"`（`content[].text`）。`usage` は `total_input_tokens`・`total_output_tokens`・`total_cached_tokens`・`total_thought_tokens`（0）。`service_tier: "standard"`。
+- **generateContent（`POST /v1beta/models/gemini-3.5-flash-lite:generateContent`）:** 551 ms（1 回だけ）。出力は `candidates[0].content.parts[0].text`（`thoughtSignature` が付く）。`usageMetadata` は `promptTokenCount`・`candidatesTokenCount`・`totalTokenCount`。`finishReason: "STOP"`。
+- **訳文:** どちらも「こんにちは、今日の計画会議を始めます。」→「Hello, let's start today's planning meeting.」。
+- **無料枠の上限:** 利用者から「無料枠はレート制限が厳しい」との指摘。調査の呼び出しは確かめる点ごとに 1 回にとどめる。429 の形は、上限に当たったときに記録する（6.6.4 の 4 は未了）。
