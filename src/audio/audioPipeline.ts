@@ -16,6 +16,17 @@ import {
 } from './workletMessages';
 
 export const PCM_SAMPLE_RATE = 16000;
+
+/**
+ * 音声処理のファイル（AudioWorklet のモジュール）を読み込めなかった。
+ * 会社のネットワーク・VPN・Cloudflare WARP などで止められたときに起きる（docs/phase2_research.md §6）
+ */
+export class WorkletLoadError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'WorkletLoadError';
+  }
+}
 /** 記録停止時、端数のチャンクが返るのを待つ上限 */
 const FLUSH_TIMEOUT_MS = 500;
 
@@ -66,7 +77,11 @@ export class AudioPipeline {
   static async create(opts: AudioPipelineOptions): Promise<AudioPipeline> {
     const ctx = new AudioContext({ sampleRate: PCM_SAMPLE_RATE, latencyHint: 'interactive' });
     try {
-      await ctx.audioWorklet.addModule(workletUrl);
+      try {
+        await ctx.audioWorklet.addModule(workletUrl);
+      } catch (e) {
+        throw new WorkletLoadError(e instanceof Error ? e.message : String(e));
+      }
       const processorOptions: PcmVadProcessorOptions = { config: toWorkletConfig(opts.config), chunkMs: CHUNK_MS };
       const node = new AudioWorkletNode(ctx, PCM_VAD_PROCESSOR_NAME, {
         numberOfInputs: 2,

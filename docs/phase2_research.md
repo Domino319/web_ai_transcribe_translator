@@ -221,3 +221,8 @@ Workers の無料枠を守る手段の候補として、Cloudflare の WAF の�
 - トークンの発行で「接続できない」「応答が読めない」ときの文（`src/ui/strings.ts` の `token.unreachable`・`token.failed`。日本語・英語）に、会社のネットワーク・VPN・Cloudflare WARP などで止められていることがあり、切るか別のネットワークで試すよう案内を足した（CLAUDE.md §4-C-4: 次に何をするか）。
 - 会社で使うには、会社の IT の担当者に vertalingo.com（と api.elevenlabs.io・api.anthropic.com）を許可してもらうしかない。
 - 次に起きたら、帯の文言（HTTP の状態）を控える。どこで止められたかの手がかりになる。
+
+### 追記（2026-12-11・利用者の報告）
+- 会社の WARP の下で記録を始めると「Failed to load worklet module script: https://vertalingo.com/assets/pcmVadProcessor.worklet-….js」で失敗した。キーを送る前の、音声処理のファイル（自分のドメインの静的なファイル）の読み込みが止められている。
+- 同じファイルは普通のネットワークでは 200（text/javascript）で返る。キーを含まない通信も止められているので、DLP だけでなく、ドメインの分類（新しいドメイン・未分類）やブラウザの分離による制限の可能性もある（確かめていない）。
+- 対処: この失敗のときは、キーの確認への案内ではなく、ネットワークの案内を出す（src/audio/audioPipeline.ts の WorkletLoadError）。

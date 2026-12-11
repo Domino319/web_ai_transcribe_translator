@@ -293,6 +293,9 @@ const JA = {
     noAudio:
       '共有に音声が含まれていませんでした。ブラウザ版の会議は「タブ」を選んで「タブの音声も共有する」を、デスクトップアプリの会議は「画面全体」を選んで「システムの音声も共有する」をオンにしてください（「ウィンドウ」を選ぶと音声を共有できない場合があります）。Chrome / Edge 以外のブラウザでは、会議の音声を取れないことがあります。',
     sttStartFailed: (message: string): string => `文字起こしを開始できませんでした: ${message}`,
+    /** 音声処理のファイルを読み込めなかった（会社のネットワーク・VPN・WARP などで止められたとき。docs/phase2_research.md §6） */
+    workletLoadFailed:
+      '音声処理のファイルを読み込めませんでした。会社のネットワーク・VPN・Cloudflare WARP などで通信が止められていることがあります。切るか、別のネットワークで、ページを読み込み直してから試してください。',
     startFailed: (message: string): string => `記録を開始できませんでした: ${message}`,
     /** 再開に失敗した（一時停止のまま。画面共有は保っている。Phase 2 / Step 6.5） */
     resumeFailedTitle: '再開できませんでした',
@@ -941,6 +944,8 @@ const EN: Strings = {
     noAudio:
       'The share did not include audio. For a meeting in a browser, choose “Tab” and turn on “Also share tab audio”. For a meeting in a desktop app, choose “Entire screen” and turn on “Also share system audio” (choosing “Window” may not share audio). Browsers other than Chrome or Edge may not be able to capture meeting audio.',
     sttStartFailed: (message: string): string => `Could not start transcription: ${message}`,
+    workletLoadFailed:
+      'Could not load the audio processing file. A company network, VPN, or Cloudflare WARP may be blocking the connection. Turn it off or use another network, reload the page, and try again.',
     startFailed: (message: string): string => `Could not start recording: ${message}`,
     resumeFailedTitle: 'Could not resume',
     resumeFailed: (message: string): string =>

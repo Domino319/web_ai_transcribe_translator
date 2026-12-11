@@ -23,6 +23,7 @@ import type {
 import { SessionController } from './app/sessionController';
 import { acquireSources, Recorder, releaseSources, type AcquiredSources } from './app/recorder';
 import { claimPrimaryTab } from './app/tabLock';
+import { WorkletLoadError } from './audio/audioPipeline';
 import { CaptureError } from './audio/displayCapture';
 import { demoScript } from './mock/dummyScript';
 import { DummySttAdapter } from './mock/dummySttAdapter';
@@ -809,10 +810,15 @@ async function startRecording(showGuide = false): Promise<void> {
       const empty = countSegments(controller.session?.blocks ?? []) === 0;
       finishRecording(rec);
       setConnStatus('error', message);
-      banners.show('rec-start', 'error', S.recording.sttStartFailed(message), {
-        title: S.banners.recStartTitle,
-        action: { label: S.banners.checkKey, onClick: () => settingsModal.open({ section: 'keys' }) },
-      });
+      if (e instanceof WorkletLoadError) {
+        // キーの問題ではないので、キーの設定への案内は出さない
+        banners.show('rec-start', 'error', S.recording.workletLoadFailed, { title: S.banners.recStartTitle });
+      } else {
+        banners.show('rec-start', 'error', S.recording.sttStartFailed(message), {
+          title: S.banners.recStartTitle,
+          action: { label: S.banners.checkKey, onClick: () => settingsModal.open({ section: 'keys' }) },
+        });
+      }
       if (empty) {
         // 会議の作成がほかのタブに止められていると、消す処理はそのタブが閉じるまで終わらない。
         // 完了を待たずにボタンを戻す（作成が終わったら、作られた会議を消す。Step 2 再監査 W-A）
@@ -876,7 +882,9 @@ async function resumeRecording(): Promise<void> {
     // 一時停止のまま（画面共有は保っている）。区間はまだ続いているので足さない。停止したあとなら、ほかの記録の状態に触らない
     if (recorder === rec) pendingPause = null;
     if (recorder === rec && rec.isPaused) {
-      banners.show('rec-resume', 'error', S.recording.resumeFailed(e instanceof Error ? e.message : String(e)), {
+      // 再開の文は理由のあとに句点を足すので、案内の文の最後の句点は外す
+      const reason = e instanceof WorkletLoadError ? S.recording.workletLoadFailed.replace(/[。.]$/, '') : e instanceof Error ? e.message : String(e);
+      banners.show('rec-resume', 'error', S.recording.resumeFailed(reason), {
         title: S.recording.resumeFailedTitle,
       });
     }
