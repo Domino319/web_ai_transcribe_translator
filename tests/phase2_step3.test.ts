@@ -131,7 +131,7 @@ for (const [name, html] of [
 ] as const) {
   check(`${name}: 日本語のページ`, html.includes('<html lang="ja">'));
   check(`${name}: インラインのスクリプト・スタイルがない（CSP で動く）`, !/<script|<style|\sstyle="/.test(html));
-  check(`${name}: 外部のファイルを読まない`, !/<(link|script|img)[^>]+(href|src)="https?:/.test(html));
+  check(`${name}: 外部のファイルを読まない`, !/<(link|script|img)[^>]+(href|src)="https?:/.test(html.replace(/<link rel="(canonical|alternate)"[^>]*href="https:\/\/vertalingo\.com\/[^"]*"[^>]*>/g, ''))); // canonical・hreflang は自分のドメインの URL を示すだけで、ファイルは読み込まない
   check(`${name}: ElevenLabs の名前を出すので、商標の帰属表示がある（§4-B-4）`, html.includes(S.appName) && html.includes('ElevenLabs and the ElevenLabs logo are registered trademarks'));
   check(`${name}: 「公式」「提携」「認定」と書かない（§4-B-5）`, !/公式|提携|認定/.test(html));
   check(`${name}: 埋め残しは公開日だけ`, (html.match(/\[[^\]]*\]/g) ?? []).every((m) => m === '[公開日]'), JSON.stringify(html.match(/\[[^\]]*\]/g)));

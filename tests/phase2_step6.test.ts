@@ -250,7 +250,9 @@ check('デモ（日本語）: 同じ発言で翻訳先が ja なら今までど�
 // ---------------------------------------------------------------- Step 6-B: 規約・ポリシーの英語版
 const ATTRIBUTION_TEXT = 'ElevenLabs and the ElevenLabs logo are registered trademarks or trademarks of ElevenLabs, Inc. Used with permission. Vertalingo is not sponsored by, endorsed by, or affiliated with ElevenLabs except as an independent participant in the ElevenLabs Creator Affiliate Program.';
 const count = (html: string, re: RegExp): number => (html.match(re) ?? []).length;
-const externalHrefs = (html: string): string[] => [...html.matchAll(/href="(https?:[^"]*)"/g)].map((m) => m[1] ?? '').sort();
+// canonical・hreflang は自分のドメインの URL を示すだけで、ファイルは読み込まない
+const withoutSelfUrls = (html: string): string => html.replace(/<link rel="(canonical|alternate)"[^>]*href="https:\/\/vertalingo\.com\/[^"]*"[^>]*>/g, '');
+const externalHrefs = (html: string): string[] => [...withoutSelfUrls(html).matchAll(/href="(https?:[^"]*)"/g)].map((m) => m[1] ?? '').sort();
 for (const [page, jaPath, enPath, other] of [
   ['terms', 'public/terms.html', 'public/en/terms.html', 'privacy'],
   ['privacy', 'public/privacy.html', 'public/en/privacy.html', 'terms'],
@@ -260,15 +262,16 @@ for (const [page, jaPath, enPath, other] of [
   const enBody = en.replace(/<!--[\s\S]*?-->/g, '');
   check(`6-B ${page}: 英語のページ（lang="en"）`, en.includes('<html lang="en">'));
   check(`6-B ${page}: 日本語版が正本と書く`, /The Japanese version is the authoritative text; if the two differ, the Japanese version prevails\./.test(en));
-  check(`6-B ${page}: 英語版 → 日本語版のリンク`, en.includes(`href="/${page}" hreflang="ja"`) && en.includes(`<link rel="alternate" hreflang="ja" href="/${page}" />`));
-  check(`6-B ${page}: 日本語版 → 英語版のリンク`, ja.includes(`href="/en/${page}" hreflang="en"`) && ja.includes(`<link rel="alternate" hreflang="en" href="/en/${page}" />`));
+  check(`6-B ${page}: 英語版 → 日本語版のリンク`, en.includes(`href="/${page}" hreflang="ja"`) && en.includes(`<link rel="alternate" hreflang="ja" href="https://vertalingo.com/${page}" />`));
+  check(`6-B ${page}: 日本語版 → 英語版のリンク`, ja.includes(`href="/en/${page}" hreflang="en"`) && ja.includes(`<link rel="alternate" hreflang="en" href="https://vertalingo.com/en/${page}" />`));
+  check(`6-B ${page}: 正規の URL（canonical）は、それぞれ自分自身の 1 つだけ`, count(ja, /rel="canonical"/g) === 1 && count(en, /rel="canonical"/g) === 1 && ja.includes(`<link rel="canonical" href="https://vertalingo.com/${page}" />`) && en.includes(`<link rel="canonical" href="https://vertalingo.com/en/${page}" />`));
   check(`6-B ${page}: もう一方の英語版のページへのリンク`, en.includes(`href="/en/${other}"`));
   check(`6-B ${page}: 見出し・項目・表の行の数が日本語版と同じ（訳し漏れがない）`,
     ['<h2>', '<li>', '<tr>', '<p'].every((t) => count(ja, new RegExp(t, 'g')) + (t === '<p' ? 1 : 0) === count(en, new RegExp(t, 'g'))),
     ['<h2>', '<li>', '<tr>', '<p'].map((t) => `${t} ${count(ja, new RegExp(t, 'g'))}/${count(en, new RegExp(t, 'g'))}`).join(', '));
   check(`6-B ${page}: 外部へのリンク先が日本語版と同じ`, JSON.stringify(externalHrefs(ja)) === JSON.stringify(externalHrefs(en)), JSON.stringify(externalHrefs(en)));
   check(`6-B ${page}: 外部のリンクは新しいタブで、参照元を渡さない`, [...en.matchAll(/<a [^>]*href="https?:[^"]*"[^>]*>/g)].every((m) => m[0].includes('target="_blank"') && m[0].includes('rel="noopener noreferrer"')));
-  check(`6-B ${page}: インラインのスクリプト・スタイルがなく、外部のファイルを読まない（CSP で動く）`, !/<script|<style|\sstyle="/.test(en) && !/<(link|script|img)[^>]+(href|src)="https?:/.test(en));
+  check(`6-B ${page}: インラインのスクリプト・スタイルがなく、外部のファイルを読まない（CSP で動く）`, !/<script|<style|\sstyle="/.test(en) && !/<(link|script|img)[^>]+(href|src)="https?:/.test(withoutSelfUrls(en)));
   check(`6-B ${page}: 商標の帰属表示（英文のまま）`, en.includes(ATTRIBUTION_TEXT));
   const withoutAttribution = enBody.replace(ATTRIBUTION_TEXT, '');
   check(`6-B ${page}: 「公式」「提携」「認定」と読める語がない（§4-B-5）`, !/\b(official|partner|partnership|certified|endorsed|approved)\b/i.test(withoutAttribution));
