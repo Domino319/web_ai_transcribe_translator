@@ -1,7 +1,7 @@
 /**
  * 記録の前の画面（UX 案の画面 3）。キー設定済みで、会議を表示していないときに、記録の表示の代わりに出す（CLAUDE.md §4-C-1）。
  * 開いてすぐ記録を始められるよう、「記録開始」を大きく置く。
- * 記録できない端末（スマートフォンなど。UX 案の画面 11）では、記録の代わりに履歴への案内を出す。
+ * 記録できない端末（スマートフォンなど。UX 案の画面 11）では、記録の代わりに音声ファイルの文字起こしと履歴を出す（Phase 2 / Step 8-B）。
  */
 import { byId, h } from './dom';
 import { S } from './strings';
@@ -32,9 +32,10 @@ export function initReady(opts: {
   const record = btn('ready-record', T.record, 'btn-rec btn-big', opts.onRecord);
   const captureHelp = btn('ready-capture-help', T.captureHelp, 'btn-link', opts.onCaptureHelp);
   const file = btn('ready-file', T.file, '', opts.onFile);
+  const filePhone = btn('ready-file-phone', T.file, 'btn-primary btn-big', opts.onFile);
   const demo = btn('ready-demo', T.demo, '', opts.onDemo);
   const addKey = btn('ready-add-translation', T.addTranslationKey, '', opts.onAddTranslationKey);
-  const openHistory = btn('ready-open-history', T.openHistory, 'btn-primary', opts.onOpenHistory);
+  const openHistory = btn('ready-open-history', T.openHistory, '', opts.onOpenHistory);
 
   const recordArea = h(
     'div',
@@ -46,9 +47,11 @@ export function initReady(opts: {
   const cannotRecord = h(
     'div',
     { class: 'ready-record ready-cannot' },
-    h('h2', { text: T.cannotRecordTitle }),
-    h('p', { class: 'ready-lead', text: T.cannotRecord }),
-    openHistory
+    h('h1', { class: 'ready-title', text: T.phoneTitle }),
+    h('p', { class: 'ready-lead', text: T.phoneLead }),
+    h('div', { class: 'ready-cta' }, filePhone, openHistory),
+    h('p', { class: 'ready-note', text: T.cannotRecord }),
+    h('p', { class: 'ready-note', text: T.phoneStorage })
   );
 
   const title = h('h1', { class: 'ready-title', text: T.title });
@@ -78,10 +81,12 @@ export function initReady(opts: {
       title.hidden = !canRecord;
       record.disabled = readOnly || busy;
       file.disabled = readOnly || busy;
+      filePhone.disabled = readOnly || busy;
       demo.disabled = readOnly || busy;
-      addKey.hidden = hasTranslationKey;
+      // 記録できない端末で使えるのはファイルの文字起こしだけで、翻訳はしないので勧めない
+      addKey.hidden = hasTranslationKey || !canRecord;
       addKey.disabled = readOnly;
-      for (const b of [record, file, demo, addKey]) b.title = readOnly ? readOnlyNote : '';
+      for (const b of [record, file, filePhone, demo, addKey]) b.title = readOnly ? readOnlyNote : '';
     },
   };
 }

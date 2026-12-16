@@ -661,7 +661,10 @@ button.session-title:disabled { cursor: default; opacity: 1; }
 .file-notes .hint { font-size: 12px; line-height: 1.6; }
 .file-progress { display: flex; flex-direction: column; gap: 6px; }
 .file-progress progress { width: 100%; }
-.ready-cannot h2 { margin: 0 0 6px; font-size: 15px; }
+.file-keep-open { font-weight: 600; line-height: 1.6; }
+.ready-cannot { display: flex; flex-direction: column; gap: 12px; }
+.ready-cannot[hidden] { display: none; }
+.ready-cannot .ready-lead { margin: 0; }
 .ready-tips { padding: 12px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
 .ready-tips h2 { margin: 0 0 6px; font-size: 13px; }
 .ready-tips ul { margin: 0; padding-left: 1.3em; line-height: 1.7; }
@@ -765,5 +768,11 @@ button.session-title:disabled { cursor: default; opacity: 1; }
   /* 英語の画面ではボタンの文が長いので、狭い画面では右のまとまりも折り返す（Phase 2 / Step 6） */
   .hdr-right { margin-left: 0; flex-wrap: wrap; }
   .ready { padding: 20px 12px; }
+  .key-panel .btn { white-space: normal; }
   .session-title-input { min-width: 0; width: 100%; }
+}
+
+/* 指で操作する端末（横向きのスマートフォンも含む）: 入力欄の文字が 16px 未満だと、iPhone の Safari が入力のたびに画面を拡大する（Phase 2 / Step 8-B） */
+@media (pointer: coarse) {
+  input:not([type='checkbox'], [type='radio'], [type='range']), .select, select, textarea, .field textarea, .session-title-input { font-size: 16px !important; }
 }

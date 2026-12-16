@@ -165,7 +165,7 @@ applyStaticText();
 
 /**
  * この端末・ブラウザで記録できるか（会議の音声を取る getDisplayMedia があるか）。
- * スマートフォンのブラウザにはないため、記録の代わりに閲覧と書き出しだけにする（UX 案の画面 11）
+ * スマートフォンのブラウザにはないため、音声ファイルの文字起こし・閲覧・書き出しだけにする（UX 案の画面 11。Phase 2 / Step 8-B）
  */
 const canRecord = typeof navigator.mediaDevices?.getDisplayMedia === 'function';
 document.body.classList.toggle('cannot-record', !canRecord);
@@ -1067,7 +1067,7 @@ async function runFileTranscription(
   // 記録・デモの途中では結果を表示できない。送る前（料金がかかる前）に止める
   if (!canImportFile()) return { message: S.fileImport.errorBusyHere, maybeCharged: false };
   try {
-    const transcript = await transcribeFile({ apiKey: settings.apiKeys.elevenLabsApiKey, file, keyterms, ...hooks });
+    const transcript = await transcribeFile({ apiKey: settings.apiKeys.elevenLabsApiKey, file, keyterms, phone: !canRecord, ...hooks });
     const session = buildFileSession(transcript, {
       fileName: file.name,
       nowMs: Date.now(),
@@ -1085,6 +1085,7 @@ async function runFileTranscription(
 }
 
 const fileImport = initFileImport({
+  phone: !canRecord,
   canStart: canImportFile,
   withKeyterms: () => usableKeyterms(settings.keyterms).length > 0,
   costUsd: (seconds) => sttFileCostUsd(seconds, usableKeyterms(settings.keyterms).length > 0),
@@ -1221,6 +1222,7 @@ const keyPanel = initKeyPanel({
 });
 
 const welcome = initWelcome({
+  canRecord,
   onSetKey: () => {
     if (!readOnly) keyPanel.open();
   },

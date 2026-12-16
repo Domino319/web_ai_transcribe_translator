@@ -4,6 +4,9 @@ import { formatDateTime, formatElapsed, formatFileStamp, languageBadge, sessionC
 import { S, type Strings } from '../ui/strings';
 import { interleavePauses } from './sessionBlocks';
 
+/** ダウンロードの中身を捨てるまでの時間。iPhone の Safari は保存の確認を出すので、すぐに捨てると確認の間に中身がなくなる（Phase 2 / Step 8-B） */
+const REVOKE_AFTER_MS = 60_000;
+
 export function toExportJson(session: MeetingSession): SessionExportJson {
   return {
     schemaVersion: '1.0',
@@ -90,7 +93,7 @@ function downloadText(filename: string, text: string, mime: string): void {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  setTimeout(() => URL.revokeObjectURL(url), REVOKE_AFTER_MS);
 }
 
 export function downloadSessionJson(session: MeetingSession): void {

@@ -128,8 +128,14 @@ export async function transcribeFile(params: {
   keyterms: readonly string[];
   signal: AbortSignal;
   onProgress: (sent: number) => void;
+  /** スマートフォンなど、隠れたページの通信が止められることのある端末か（切れたときの理由の文に使う。Phase 2 / Step 8-B） */
+  phone: boolean;
 }): Promise<FileTranscript> {
   const { file, signal, onProgress } = params;
+  let wasHidden = false;
+  const onVisibility = (): void => {
+    if (document.visibilityState === 'hidden') wasHidden = true;
+  };
   let token: string;
   try {
     token = await fetchScribeToken(params.apiKey, 'batch', signal);
@@ -155,6 +161,9 @@ export async function transcribeFile(params: {
     let uploaded = false;
     const abort = (): void => xhr.abort();
     signal.addEventListener('abort', abort, { once: true });
+    // トークンを待つ間に隠れて、そのままのこともある
+    onVisibility();
+    document.addEventListener('visibilitychange', onVisibility);
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable && e.total > 0) onProgress(Math.min(0.99, e.loaded / e.total));
     };
@@ -163,7 +172,7 @@ export async function transcribeFile(params: {
       onProgress(1);
     };
     xhr.onabort = () => reject(new FileTranscribeCancelled(uploaded));
-    xhr.onerror = () => reject(new FileTranscribeError(T.errorNetwork, uploaded));
+    xhr.onerror = () => reject(new FileTranscribeError(params.phone && wasHidden ? T.errorSuspended : T.errorNetwork, uploaded));
     xhr.onload = () => {
       if (xhr.status !== 200) {
         // 5xx（時間切れなど）は、処理が済んでいるかが分からない
@@ -174,7 +183,10 @@ export async function transcribeFile(params: {
       if (transcript) resolve(transcript);
       else reject(new FileTranscribeError(T.errorUnreadable, true));
     };
-    xhr.onloadend = () => signal.removeEventListener('abort', abort);
+    xhr.onloadend = () => {
+      signal.removeEventListener('abort', abort);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
     xhr.open('POST', `${ENDPOINT}?token=${encodeURIComponent(token)}`);
     xhr.send(form);
   });

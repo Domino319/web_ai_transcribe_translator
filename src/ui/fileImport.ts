@@ -11,6 +11,8 @@ import { ATTRIBUTION, S } from './strings';
 const T = S.fileImport;
 /** 音声の長さを読むのを待つ上限（読めなくても始められる） */
 const DURATION_TIMEOUT_MS = 5000;
+/** 拡張子も並べる（端末によっては、種類だけだと M4A などが選べないことがあるため。Phase 2 / Step 8-B） */
+const ACCEPT = 'audio/*,video/*,.mp3,.m4a,.aac,.wav,.ogg,.opus,.flac,.amr,.3gp,.mp4,.mov,.webm';
 
 export interface FileImport {
   /** ファイルを選ぶ画面を開く（利用者のクリックの中で呼ぶ） */
@@ -44,7 +46,37 @@ function readDuration(file: File): Promise<number | null> {
   });
 }
 
+/**
+ * 処理中に画面が自動で消えないようにする（消えると通信が切れるおそれがある。Phase 2 / Step 8-B）。
+ * 使えない・断られたときは何もしない。別のアプリに移ると外れるので、戻ったときに取り直す。
+ * @returns やめるときに呼ぶ関数
+ */
+function keepScreenOn(): () => void {
+  if (!('wakeLock' in navigator)) return () => undefined;
+  let stopped = false;
+  let lock: WakeLockSentinel | null = null;
+  const request = (): void => {
+    if (stopped || document.visibilityState !== 'visible' || (lock && !lock.released)) return;
+    navigator.wakeLock.request('screen').then(
+      (l) => {
+        if (stopped || (lock && !lock.released)) void l.release().catch(() => undefined);
+        else lock = l;
+      },
+      () => undefined
+    );
+  };
+  document.addEventListener('visibilitychange', request);
+  request();
+  return () => {
+    stopped = true;
+    document.removeEventListener('visibilitychange', request);
+    void lock?.release().catch(() => undefined);
+  };
+}
+
 export function initFileImport(opts: {
+  /** スマートフォンなど、画面を消す・別のアプリに移ると通信が切れるおそれのある端末か（注意を出す） */
+  phone: boolean;
   /** 用語集を送るか（料金の目安に含める） */
   withKeyterms: () => boolean;
   /** 今、始めてよいか（ファイルを選ぶ画面を開いている間に、記録・デモが始まっていないか） */
@@ -55,7 +87,7 @@ export function initFileImport(opts: {
   run: (file: File, hooks: { signal: AbortSignal; onProgress: (sent: number) => void }) => Promise<'done' | FileImportFailure>;
 }): FileImport {
   const dialog = byId('file-dialog', HTMLDialogElement);
-  const input = h('input', { attrs: { id: 'file-input', type: 'file', accept: 'audio/*,video/*' } });
+  const input = h('input', { attrs: { id: 'file-input', type: 'file', accept: ACCEPT } });
   input.hidden = true;
   const name = h('strong', { attrs: { id: 'file-name' } });
   const size = h('span', { attrs: { id: 'file-size' } });
@@ -63,11 +95,11 @@ export function initFileImport(opts: {
   const error = h('p', { class: 'capture-error', attrs: { id: 'file-error', role: 'alert' } });
   const progress = h('progress', { attrs: { id: 'file-progress', max: '1', 'aria-label': T.title } });
   const progressText = h('p', { class: 'note', attrs: { id: 'file-progress-text', role: 'status' } });
-  const progressArea = h('div', { class: 'file-progress' }, progress, progressText, h('p', { class: 'hint', text: T.keepOpen }));
+  const progressArea = h('div', { class: 'file-progress' }, progress, progressText, h('p', { class: opts.phone ? 'file-keep-open' : 'hint', text: opts.phone ? T.keepOpenPhone : T.keepOpen }));
   const cancel = h('button', { class: 'btn', attrs: { type: 'button', id: 'file-cancel' } });
   const other = h('button', { class: 'btn', text: T.chooseOther, attrs: { type: 'button', id: 'file-other' } });
   const start = h('button', { class: 'btn btn-primary', attrs: { type: 'button', id: 'file-start' } });
-  const notes = h('div', { class: 'file-notes' }, ...T.notes.map((t) => h('p', { class: 'hint', text: t })));
+  const notes = h('div', { class: 'file-notes' }, ...[...(opts.phone ? [T.keepOpenPhone] : []), ...T.notes].map((t) => h('p', { class: 'hint', text: t })));
 
   dialog.setAttribute('aria-label', T.title);
   dialog.replaceChildren(
@@ -147,12 +179,14 @@ export function initFileImport(opts: {
     if (!file || job) return;
     const current = new AbortController();
     job = current;
+    const releaseScreen = keepScreenOn();
     setProgress(0);
     render(null, false);
     void opts.run(file, { signal: current.signal, onProgress: setProgress }).then(
       (result) => result,
       (e: unknown): FileImportFailure => ({ message: e instanceof Error ? e.message : String(e), maybeCharged: true })
     ).then((result) => {
+      releaseScreen();
       job = null;
       if (result === 'done') {
         file = null;

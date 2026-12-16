@@ -115,6 +115,11 @@ const JA = {
         body: ['文字起こしした発言を翻訳します。Claude（Anthropic）か Gemini（Google）のキーを足すと、発言の横に訳文が並びます。あとからでも設定できます。'] satisfies RichText,
       },
     ],
+    /** 記録できない端末（スマートフォン）で、2 番目の手順の代わりに出す（Phase 2 / Step 8-B）。翻訳の手順は出さない（ファイルは翻訳しない） */
+    fileStep: {
+      title: '録音した音声ファイルを選んで、文字起こしする',
+      body: ['録音アプリなどで録音したファイルを読み込みます。会議をその場で記録するには、パソコンの Chrome / Edge が必要です。'] satisfies RichText,
+    },
     setKey: 'キーを設定する',
     /** 閲覧専用のタブでは、キーの設定とデモのボタンを押せなくし、理由をこの文で示す */
     readOnlyNote: 'このアプリは別のタブで開かれているため、このタブは閲覧専用です',
@@ -137,7 +142,7 @@ const JA = {
       },
       {
         title: '使える環境',
-        body: ['パソコンの Chrome / Edge。ブラウザ版の会議はどの OS でも。デスクトップアプリの会議は Windows のみ。'] satisfies RichText,
+        body: ['パソコンの Chrome / Edge。ブラウザ版の会議はどの OS でも。デスクトップアプリの会議は Windows のみ。録音した音声ファイルの文字起こしは、スマートフォンのブラウザでもできます。'] satisfies RichText,
       },
     ],
   },
@@ -529,8 +534,13 @@ const JA = {
     demo: '▶ デモを再生',
     addTranslationKey: '翻訳のキーを追加する',
     note: '記録は自動でこのブラウザに保存されます。終わったら「書き出し」から Markdown で取り出せます。',
-    cannotRecordTitle: 'この端末では記録できません',
-    // 記録は端末ごとで同期しないので、スマートフォンの履歴は常に空。「過去の記録を見る」とは書かない（2026-12-08 の決定）
+    /** 記録できない端末（スマートフォン）の画面（Phase 2 / Step 8-B） */
+    phoneTitle: '録音した音声ファイルを文字起こしできます',
+    phoneLead:
+      '録音アプリなどで録音したファイルを選んでください。iPhone のボイスメモは、先に共有から「“ファイル”に保存」をすると選べます。',
+    phoneStorage:
+      'iPhone の Safari では、このページを操作しないまま Safari を 7 日分使うと、保存した記録とキーが消えることがあります。大事な記録は早めに「書き出し」で取り出してください。',
+    // 記録は端末ごとで同期しないので、パソコンの記録は見られない。「過去の記録を見る」とは書かない（2026-12-08 の決定）
     cannotRecord: 'スマートフォンでは記録できません（会議の音声を取れないため）。記録はパソコンの Chrome / Edge で行ってください。',
     openHistory: '履歴を開く',
   },
@@ -556,6 +566,8 @@ const JA = {
     uploading: (percent: number): string => `ファイルを送っています… ${percent}%`,
     transcribing: '文字起こしをしています…（送り終わったので、ここで取り消しても料金がかかることがあります）',
     keepOpen: '終わるまで、このページを閉じないでください。',
+    /** スマートフォン（Phase 2 / Step 8-B） */
+    keepOpenPhone: '終わるまで、画面を消したり、別のアプリやタブに移ったりしないでください。通信が切れて、料金だけかかることがあります。',
     cancelled: '取り消しました。',
     maybeCharged: 'ElevenLabs では処理が済んでいて、料金がかかっていることがあります。やり直すと、もう一度料金がかかることがあります。',
     errorEmpty: 'このファイルは空です。別のファイルを選んでください。',
@@ -567,6 +579,7 @@ const JA = {
     errorUpstream: (status: number, detail: string): string => `文字起こしに失敗しました（HTTP ${status}${detail ? `: ${detail}` : ''}）。`,
     errorNetwork:
       'ElevenLabs との通信が切れました。会社のネットワーク・VPN・Cloudflare WARP などで、ファイルの送信が止められていることもあります。',
+    errorSuspended: 'ElevenLabs との通信が切れました。画面が消えたか、別のアプリやタブに移ったためかもしれません。やり直すときは、終わるまでこのページを開いたままにしてください。',
     errorUnreadable: 'ElevenLabs の応答を読み取れませんでした。',
     errorBusyHere: '記録またはデモの途中です。終わってから始めてください。',
     errorNoSpeech: '話し声が見つかりませんでした。記録は保存していません。',
@@ -619,8 +632,8 @@ const JA = {
     readOnlyBody:
       'このアプリは別のタブで開かれています。このタブは閲覧専用です（履歴の閲覧・エクスポートのみ）。別のタブで記録中の会議は、開いた時点の内容です（翻訳中の発言は更新されません）。別のタブを閉じると、このタブで記録・設定ができるようになります。',
     unsupportedTitle: 'このブラウザでは記録できません',
-    // スマートフォンの履歴は常に空なので、「過去の記録を見る」とは書かない（2026-12-08 の決定）
-    unsupported: '会議の音声を取るには、パソコンの Chrome か Edge が必要です。',
+    // パソコンの記録は見られないので、「過去の記録を見る」とは書かない（2026-12-08 の決定）
+    unsupported: '会議の音声を取るには、パソコンの Chrome か Edge が必要です。録音した音声ファイルの文字起こしはできます。',
     unexpectedTitle: '予期しないエラー',
     unexpectedBody: (message: string): string => `予期しないエラーが発生しました: ${message}`,
     historyTitle: '履歴の操作に失敗しました',
@@ -922,6 +935,10 @@ const EN: Strings = {
         body: ['Translates the transcribed speech. Add a Claude (Anthropic) or Gemini (Google) key and translations appear next to each line. You can set this up later.'],
       },
     ],
+    fileStep: {
+      title: 'Choose a recorded audio file and transcribe it',
+      body: ['Load a file recorded with a voice recorder app. Transcribing a meeting live requires Chrome or Edge on a computer.'],
+    },
     setKey: 'Set your key',
     readOnlyNote: 'This app is open in another tab, so this tab is view-only',
     demoLead: 'Want to see how it looks first? Play the demo. It uses no key and no recording; a prepared conversation plays on this screen.',
@@ -943,7 +960,7 @@ const EN: Strings = {
       },
       {
         title: 'Where it works',
-        body: ['Chrome or Edge on a computer. Meetings in a browser work on any OS; meetings in a desktop app work on Windows only.'],
+        body: ['Chrome or Edge on a computer. Meetings in a browser work on any OS; meetings in a desktop app work on Windows only. Recorded audio files can also be transcribed in a smartphone browser.'],
       },
     ],
   },
@@ -1286,7 +1303,11 @@ const EN: Strings = {
     demo: '▶ Play the demo',
     addTranslationKey: 'Add a translation key',
     note: 'Recordings are saved automatically in this browser. When you are done, export them as Markdown from “Export”.',
-    cannotRecordTitle: 'Recording is not possible on this device',
+    phoneTitle: 'You can transcribe recorded audio files',
+    phoneLead:
+      'Choose a file recorded with a voice recorder app. For iPhone Voice Memos, first use Share, then “Save to Files”, so that you can choose it here.',
+    phoneStorage:
+      'In Safari on iPhone, your saved transcripts and key may be deleted after seven days of Safari use without interacting with this page. Save important ones soon using “Export”.',
     cannotRecord: 'Recording is not possible on a smartphone (the meeting audio cannot be captured). Please record with Chrome or Edge on a computer.',
     openHistory: 'Open history',
   },
@@ -1311,6 +1332,7 @@ const EN: Strings = {
     uploading: (percent: number): string => `Uploading the file… ${percent}%`,
     transcribing: 'Transcribing… (the file has been sent, so you may be charged even if you cancel now)',
     keepOpen: 'Keep this page open until it finishes.',
+    keepOpenPhone: 'Until it finishes, keep the screen on and do not switch to another app or tab. The connection may be lost and you may still be charged.',
     cancelled: 'Cancelled.',
     maybeCharged: 'ElevenLabs may already have processed the file and charged for it. Starting again may be charged again.',
     errorEmpty: 'This file is empty. Please choose another file.',
@@ -1321,6 +1343,7 @@ const EN: Strings = {
     errorBusy: 'ElevenLabs is busy, or you have reached the number of requests allowed at once. Please wait a moment and try again.',
     errorUpstream: (status: number, detail: string): string => `Transcription failed (HTTP ${status}${detail ? `: ${detail}` : ''}).`,
     errorNetwork: 'The connection to ElevenLabs was lost. A company network, VPN, or Cloudflare WARP may also be blocking the upload.',
+    errorSuspended: 'The connection to ElevenLabs was lost, possibly because the screen turned off or you switched to another app or tab. If you start again, keep this page open until it finishes.',
     errorUnreadable: 'Could not read the response from ElevenLabs.',
     errorBusyHere: 'A recording or the demo is in progress. Please start after it ends.',
     errorNoSpeech: 'No speech was found. Nothing was saved.',
@@ -1364,7 +1387,7 @@ const EN: Strings = {
     readOnlyBody:
       'This app is open in another tab, so this tab is view-only (you can only view and export history). A meeting being recorded in the other tab shows its content as of when you opened it (lines being translated are not updated). Close the other tab to record and change settings in this tab.',
     unsupportedTitle: 'Recording is not possible in this browser',
-    unsupported: 'Capturing meeting audio requires Chrome or Edge on a computer.',
+    unsupported: 'Capturing meeting audio requires Chrome or Edge on a computer. You can still transcribe recorded audio files.',
     unexpectedTitle: 'Unexpected error',
     unexpectedBody: (message: string): string => `An unexpected error occurred: ${message}`,
     historyTitle: 'The history action failed',

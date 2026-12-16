@@ -23,6 +23,8 @@ export interface Welcome {
 }
 
 export function initWelcome(opts: {
+  /** この端末で記録できるか。できなければ、音声ファイルの文字起こしの手順を出す（Phase 2 / Step 8-B） */
+  canRecord: boolean;
   onSetKey: () => void;
   onDemo: () => void;
   /** 今の表示の言語の設定 */
@@ -41,6 +43,7 @@ export function initWelcome(opts: {
     if (!opts.onLanguageChange(selectedLanguage(language))) language.value = opts.getLanguage();
   });
 
+  const steps = opts.canRecord ? T.steps : [T.steps[0], T.fileStep];
   root.replaceChildren(
     h(
       'div',
@@ -50,7 +53,7 @@ export function initWelcome(opts: {
       h(
         'ol',
         { class: 'welcome-steps' },
-        ...T.steps.map((step, i) =>
+        ...steps.map((step, i) =>
           h(
             'li',
             { class: 'welcome-step' },
