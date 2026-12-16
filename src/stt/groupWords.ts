@@ -53,7 +53,8 @@ function endsSentence(buf: string, next: string): boolean {
   while (s !== '' && CLOSERS.includes(s[s.length - 1])) s = s.slice(0, -1);
   if (closed && CONTINUES.test(next.trimStart())) return false;
   if (s === '' || !SENTENCE_END.includes(s[s.length - 1])) return false;
-  return !ABBREVIATIONS.has(s.slice(s.lastIndexOf(' ') + 1).toLowerCase());
+  // 「(e.g.」のように、略語の前にかっこ・引用符が付くこともある
+  return !ABBREVIATIONS.has(s.slice(s.lastIndexOf(' ') + 1).replace(/^[\p{Ps}\p{Pi}\x22\x27]+/u, '').toLowerCase());
 }
 
 /** 文字の多くがラテン文字（英語など）か。文字がなければ null（数字・記号だけ） */
@@ -93,8 +94,8 @@ export function groupWords(words: readonly FileWord[]): FileUtterance[] {
         buf += text.slice(0, lead);
         text = text.slice(lead);
       }
-      // 句読点だけの単語（日本語の「。」は 1 つの単語で来る）は、いつも前の発言に付ける
-      if (start >= 0 && /^[\p{P}\s]+$/u.test(text)) {
+      // 句読点だけの単語（日本語の「。」は 1 つの単語で来る）は、いつも前の発言に付ける。開きかっこは次の発言のもの
+      if (start >= 0 && /^[\p{P}\s]+$/u.test(text) && !/[\p{Ps}\p{Pi}]/u.test(text)) {
         // end は動かさない（遅れて来た句点が、そのあとの長い間を隠さないように）
         buf += text;
         continue;
