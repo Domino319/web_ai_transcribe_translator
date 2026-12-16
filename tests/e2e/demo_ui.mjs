@@ -33,7 +33,7 @@ try {
   await ev(`localStorage.setItem('${SETTINGS_KEY}', ${JSON.stringify(JSON.stringify(baseSettings({ targetLanguage: 'de' })))}); true`);
   await navigate();
   await waitFor(`!document.getElementById('welcome-demo').disabled`, 15_000, '主タブ');
-  check('タイトルは Vertalingo', (await ev('document.title')) === 'Vertalingo');
+  check('タイトル: アプリ名と何のツールか', (await ev('document.title')) === 'Vertalingo — Web会議のリアルタイム文字起こし・翻訳');
   check('ヘッダーにアプリ名', (await ev(text('.brand'))) === 'Vertalingo');
   check('ようこそ画面が出る', await ev(visible('welcome')));
   check('ようこそ画面の間は記録の表示を隠す', !(await ev(visible('timeline'))) && !(await ev(visible('session-bar'))));

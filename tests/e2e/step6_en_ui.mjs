@@ -65,7 +65,7 @@ try {
   await waitFor(`!document.getElementById('welcome').hidden && !document.getElementById('welcome-ui-language').disabled`, 15_000, 'ようこそ画面');
   check('ブラウザの言語は en-US', (await ev(`navigator.languages[0]`)) === 'en-US');
   check('<html lang> は en', (await ev(`document.documentElement.lang`)) === 'en');
-  check('<title> は Vertalingo のまま', (await ev(`document.title`)) === 'Vertalingo');
+  check('<title> は英語（先頭はアプリ名）', (await ev(`document.title`)) === 'Vertalingo — Real-time meeting transcription & translation');
   check('ようこそ画面: 見出しが英語', (await text('.welcome-title')).startsWith('Turn meeting speech into text'), await text('.welcome-title'));
   const welcomeSteps = await text('.welcome-steps');
   check('ようこそ画面: 無料の記載に時点・非商用', /as of December 2026/.test(welcomeSteps) && /non-commercial/.test(welcomeSteps), welcomeSteps.slice(0, 200));

@@ -69,6 +69,8 @@ const jaDuration = (ms: number): string => (ms >= 60_000 && ms % 60_000 === 0 ? 
 
 const JA = {
   appName: 'Vertalingo',
+  /** ページの題名（タブ・検索結果）。先頭はアプリ名にする（CLAUDE.md §4-B-3）。index.html の <title> と揃える */
+  pageTitle: 'Vertalingo — Web会議のリアルタイム文字起こし・翻訳',
 
   /** 利用規約・プライバシーポリシーへのリンク（別の URL。記録を止めないよう新しいタブで開く。Phase 2 / Step 3。英語版は /en/terms・/en/privacy: Step 6-B） */
   legal: {
@@ -831,6 +833,7 @@ const MONTHS_EN = ['January', 'February', 'March', 'April', 'May', 'June', 'July
 
 const EN: Strings = {
   appName: 'Vertalingo',
+  pageTitle: 'Vertalingo — Real-time meeting transcription & translation',
 
   // 英語版のページ（日本語版の英訳。日本語版が正本: Phase 2 / Step 6-B）
   legal: {

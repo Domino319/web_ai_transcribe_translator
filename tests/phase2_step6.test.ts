@@ -287,6 +287,7 @@ const privacyEn = read('public/en/privacy.html');
 check('6-B プライバシーポリシー: 送信先と運営者のサーバー、IP の回数の制限、Cookie、PartnerStack', ['ElevenLabs, Inc.', 'Anthropic, PBC', 'Cloudflare', 'IP address you connect from is used to limit', 'does not use cookies or tracking', 'PartnerStack'].every((t) => privacyEn.includes(t)));
 check('6-B プライバシーポリシー: 紹介リンクの印は英語の画面と同じ Ad', privacyEn.includes('marked “Ad”') && EN.keyPanel.prLabel === 'Ad');
 check('6-B プライバシーポリシー: 消し方のボタン名が英語の画面と同じ', [EN.settings.keys.clear, EN.history.delete, EN.settings.data.deleteAll].every((t) => privacyEn.includes(`“${t}”`)));
+check('ページの題名: 先頭はアプリ名・index.html は日本語の題名と同じ', [JA, EN].every((d) => d.pageTitle.startsWith(`${d.appName} — `)) && read('index.html').includes(`<title>${JA.pageTitle}</title>`));
 check('6-B アプリ: 英語の画面の規約へのリンクは英語版', EN.legal.termsHref === '/en/terms' && EN.legal.privacyHref === '/en/privacy' && !/Japanese/.test(EN.legal.terms + EN.legal.privacy));
 check('6-B アプリ: 日本語の画面の規約へのリンクは日本語版のまま', JA.legal.termsHref === '/terms' && JA.legal.privacyHref === '/privacy');
 check('6-B CSP: 英語版のページにも効く（_headers の /*）', /^\/\*\s*$/m.test(read('public/_headers')));
@@ -352,8 +353,8 @@ for (const file of walk('src').filter((f) => f.endsWith('.ts') && !SCAN_SKIP_FIL
 }
 check('辞書の外の日本語: src/ の画面の文言に残っていない（コメント・辞書・デモの台本・言語の名前を除く）', leftovers.length === 0, leftovers.join(' | '));
 const html = read('index.html').replace(/<!--[\s\S]*?-->/g, '');
-const htmlLeft = html.split('\n').filter((l) => JAPANESE.test(l) && !/<meta name="description"/.test(l));
-check('辞書の外の日本語: index.html は meta description（日英を並べる）だけ', htmlLeft.length === 0, htmlLeft.join(' | '));
+const htmlLeft = html.split('\n').filter((l) => JAPANESE.test(l) && !/<meta name="description"/.test(l) && l.trim() !== `<title>${JA.pageTitle}</title>`);
+check('辞書の外の日本語: index.html は meta description（日英を並べる）と、起動時に入れ直す題名だけ', htmlLeft.length === 0, htmlLeft.join(' | '));
 check('index.html: meta description は日本語と英語の両方', /<meta name="description" content="[^"]*[぀-ヿ][^"]*Live, speaker-by-speaker transcription/.test(read('index.html')));
 
 if (failed) {

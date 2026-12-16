@@ -123,6 +123,7 @@ const fontButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[da
 /** 文言は src/ui/strings.ts から入れる（CLAUDE.md §6）。ページの言語も表示の言語にする（Phase 2 / Step 6） */
 function applyStaticText(): void {
   document.documentElement.lang = UI_LANG;
+  document.title = S.pageTitle;
   el.meters.title = S.header.metersTitle;
   el.meterLabelTab.textContent = S.header.meterMeeting;
   el.meterLabelMic.textContent = S.header.meterMic;
