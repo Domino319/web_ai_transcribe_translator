@@ -1,6 +1,6 @@
 /** ローカルエクスポート（JSON / Markdown）。ファイルはブラウザ内で生成し、外部送信しない。 */
 import type { AllSessionsExportJson, MeetingSession, SessionExportJson, UtteranceSegment } from '../types/contracts';
-import { formatClock, formatDateTime, formatFileStamp, languageBadge, speakerDisplayName } from '../utils/format';
+import { formatDateTime, formatElapsed, formatFileStamp, languageBadge, sessionClock, speakerDisplayName } from '../utils/format';
 import { S, type Strings } from '../ui/strings';
 import { interleavePauses } from './sessionBlocks';
 
@@ -40,10 +40,18 @@ function oneLine(text: string): string {
 export function toMarkdown(session: MeetingSession, T: Strings['exportMd'] = S.exportMd): string {
   const segments = session.blocks.flatMap((b) => b.segments);
   const hasAnyTranslation = segments.some((s) => bestTranslation(s) !== undefined);
+  const clock = sessionClock(session);
   const lines: string[] = [
     `# ${session.title}`,
     '',
-    `- ${T.started}: ${formatDateTime(session.createdAtMs)}`,
+    // 音声ファイルから作った会議は、録音した時刻が分からないので「開始」とは書かない（Phase 2 / Step 8-A）
+    ...(session.source
+      ? [
+          `- ${T.file}: ${oneLine(session.source.fileName)}`,
+          `- ${T.fileDuration}: ${formatElapsed(session.source.durationMs)}`,
+          `- ${T.imported}: ${formatDateTime(session.createdAtMs)}`,
+        ]
+      : [`- ${T.started}: ${formatDateTime(session.createdAtMs)}`]),
     `- ${T.updated}: ${formatDateTime(session.updatedAtMs)}`,
     `- ${T.segments}: ${segments.length}`,
   ];
@@ -53,12 +61,12 @@ export function toMarkdown(session: MeetingSession, T: Strings['exportMd'] = S.e
   // 一時停止した区間は、再開のあとの最初の発言の前に 1 行で書く（Phase 2 / Step 6.5）
   for (const item of interleavePauses(session.blocks, session.pauses)) {
     if (item.type === 'pause') {
-      lines.push(T.pause(formatClock(item.pause.startedAtMs), formatClock(item.pause.endedAtMs)));
+      lines.push(T.pause(clock(item.pause.startedAtMs), clock(item.pause.endedAtMs)));
       lines.push('');
       continue;
     }
     for (const seg of item.block.segments) {
-      const head = `[${formatClock(seg.timestampMs)}] ${speakerDisplayName(seg.speakerId, session.speakerNames)} (${languageBadge(seg.detectedLanguage)})`;
+      const head = `[${clock(seg.timestampMs)}] ${speakerDisplayName(seg.speakerId, session.speakerNames)} (${languageBadge(seg.detectedLanguage)})`;
       const original = oneLine(seg.originalText);
       const translation = hasAnyTranslation ? bestTranslation(seg) : undefined;
       lines.push(translation ? `${head}: ${original} / ${oneLine(translation)}` : `${head}: ${original}`);

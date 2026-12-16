@@ -68,6 +68,8 @@ export class Timeline {
   private lastScrollTop = 0;
   /** 話者の名前（speakerId → 名前。Phase 2 / Step 7-A） */
   private speakerNames: Readonly<Record<string, string>> = {};
+  /** 発言の時刻の書き方（音声ファイルから作った会議は経過時間。Phase 2 / Step 8-A） */
+  private clock: (ms: number) => string = formatClock;
   /** 話者名の入力欄（開いているときだけ）。ブロックの描き直しで消えないよう、一覧の外（スクロールする枠の中）に置く */
   private nameEditor: { input: HTMLInputElement; speakerId: string } | null = null;
   /** 話者名を押して変えられるか（閲覧専用のタブでは false。Gemini の監査 W-3） */
@@ -122,11 +124,13 @@ export class Timeline {
     blocks: SpeakerTurnBlock[],
     emptyMessage: string,
     pauses: readonly RecordingPause[] = [],
-    speakerNames: Readonly<Record<string, string>> = {}
+    speakerNames: Readonly<Record<string, string>> = {},
+    clock: (ms: number) => string = formatClock
   ): void {
     // 表示を作り直すときは話者名の入力をやめる（別の会議の話者の名前にしないため）
     this.closeNameEditor(false);
     this.speakerNames = { ...speakerNames };
+    this.clock = clock;
     this.list.replaceChildren();
     this.blockEls.clear();
     this.expanded.clear();
@@ -323,7 +327,7 @@ export class Timeline {
       h(
         'div',
         { class: 'turn-meta' },
-        h('time', { text: formatClock(block.startedAtMs) }),
+        h('time', { text: this.clock(block.startedAtMs) }),
         this.speakerLabelEl(block.speakerId),
         withLang ? h('span', { class: 'lang', text: langs }) : null,
         extra

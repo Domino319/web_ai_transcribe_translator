@@ -1,4 +1,5 @@
 /** 表示・エクスポート共通の整形ユーティリティ */
+import type { MeetingSession } from '../types/contracts';
 
 const pad2 = (n: number): string => String(n).padStart(2, '0');
 
@@ -6,6 +7,17 @@ const pad2 = (n: number): string => String(n).padStart(2, '0');
 export function formatClock(ms: number): string {
   const d = new Date(ms);
   return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+
+/** 経過時間（ms）→ "HH:MM:SS" */
+export function formatElapsed(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return `${pad2(Math.floor(s / 3600))}:${pad2(Math.floor(s / 60) % 60)}:${pad2(s % 60)}`;
+}
+
+/** 発言の時刻の書き方。音声ファイルから作った会議は先頭からの経過時間、それ以外は時計の時刻（Phase 2 / Step 8-A） */
+export function sessionClock(session: Pick<MeetingSession, 'createdAtMs' | 'source'>): (ms: number) => string {
+  return session.source ? (ms) => formatElapsed(ms - session.createdAtMs) : formatClock;
 }
 
 /** epoch ms → "YYYY-MM-DD HH:MM"（ローカル時刻） */

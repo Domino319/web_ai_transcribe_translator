@@ -3,6 +3,7 @@
  *
  * 料金は docs/api_spec_verified.md の調査日（2026-11-29）時点の値。改定されることがある（§2.8・§3.1・§3.4）。
  * - ElevenLabs Scribe v3 Live: $0.22 / 時間（1 秒単位）。keyterm prompting は +$0.050 / 時間（§2.8）。
+ *   音声ファイル用の Scribe v3 は $0.20 / 時間、keyterm prompting は +$0.050 / 時間（§6.8。2026-12-16）。
  *   diarize の追加料金は未確認（§4 U6）のため含めない。
  * - Claude Haiku 5.5（プロンプト 100K トークン以下）: 入力 $0.10・出力 $0.50・キャッシュ読み込み $0.01（$/MTok）
  * - Claude Opus 5.5: 入力 $4・出力 $20・キャッシュ読み込み $0.20（$/MTok）
@@ -26,6 +27,8 @@ const PER_MTOK = 1_000_000;
 /** §2.8（2026-11-29） */
 const STT_USD_PER_HOUR = 0.22;
 const KEYTERMS_USD_PER_HOUR = 0.05;
+/** 音声ファイル用（§6.8。2026-12-16） */
+const STT_FILE_USD_PER_HOUR = 0.2;
 
 interface ModelPrice {
   input: number;
@@ -46,6 +49,11 @@ const MODEL_PRICES: Readonly<Record<string, ModelPrice>> = {
 export function sttCostUsd(seconds: number, withKeyterms: boolean): number {
   const perHour = STT_USD_PER_HOUR + (withKeyterms ? KEYTERMS_USD_PER_HOUR : 0);
   return (seconds / 3600) * perHour;
+}
+
+/** 音声ファイルの長さ（秒） → 推定コスト（USD。Phase 2 / Step 8-A） */
+export function sttFileCostUsd(seconds: number, withKeyterms: boolean): number {
+  return (seconds / 3600) * (STT_FILE_USD_PER_HOUR + (withKeyterms ? KEYTERMS_USD_PER_HOUR : 0));
 }
 
 /** ダミー翻訳のモデル（費用はかからないため 0） */

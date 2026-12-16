@@ -21,6 +21,7 @@ import type {
   TranslationStatus,
   UtteranceSegment,
 } from './types/contracts';
+import { buildFileSession } from './app/fileSession';
 import { SessionController } from './app/sessionController';
 import { acquireSources, Recorder, releaseSources, type AcquiredSources } from './app/recorder';
 import { claimPrimaryTab } from './app/tabLock';
@@ -49,10 +50,12 @@ import {
 import { copySessionMarkdown, downloadAllSessionsJson, downloadSessionJson, downloadSessionMarkdown } from './storage/exporters';
 import { createEmptyUsage, IndexedDbSessionRepository } from './storage/indexedDbSessionRepository';
 import { countSegments } from './storage/sessionBlocks';
+import { FileTranscribeCancelled, FileTranscribeError, transcribeFile, usableKeyterms } from './stt/fileTranscriber';
 import { AudioMonitorView } from './ui/audioMonitor';
 import { Banners } from './ui/banners';
 import { initCaptureGuide } from './ui/captureGuide';
 import { byId } from './ui/dom';
+import { initFileImport, type FileImportFailure } from './ui/fileImport';
 import { initHistoryDrawer } from './ui/historyDrawer';
 import { languageName } from './ui/historyFormat';
 import { initKeyPanel } from './ui/keyPanel';
@@ -65,9 +68,9 @@ import { Timeline } from './ui/timeline';
 import { AnthropicTranslationProvider } from './translation/anthropicTranslationProvider';
 import { GeminiTranslationProvider } from './translation/geminiTranslationProvider';
 import { BrowserTranslationProvider, type TranslatorPair } from './translation/browserTranslationProvider';
-import { sttCostUsd } from './translation/pricing';
+import { sttCostUsd, sttFileCostUsd } from './translation/pricing';
 import { TranslationEngine } from './translation/translationEngine';
-import { formatDateTime, formatDuration } from './utils/format';
+import { formatDateTime, formatDuration, sessionClock } from './utils/format';
 import { browserLanguages, resolveUiLanguage } from './settings/uiLanguage';
 
 // ------------------------------------------------------------------ 要素
@@ -391,12 +394,17 @@ function applyTranslationControls(): void {
   const demo = controller.isEphemeral;
   const view = viewSettings();
   const effective = isTranslationEffective(view, demo);
-  const displayMode = effectiveDisplayMode(view, demo);
+  // 音声ファイルから作った会議は翻訳しないので、表示は原文のみにする（翻訳の設定は変えない。Phase 2 / Step 8-A）
+  const fromFile = controller.session?.source !== undefined;
+  const displayMode = fromFile ? 'original_only' : effectiveDisplayMode(view, demo);
 
-  el.btnTranslation.textContent = demo ? S.header.translationDemo : S.header.translation(effective);
-  el.btnTranslation.setAttribute('aria-pressed', String(effective));
-  el.btnTranslation.disabled = demo;
-  el.btnTranslation.title = demo
+  // 音声ファイルの会議では、翻訳していないのに「ON」と見えないようにする（設定は変えない）
+  el.btnTranslation.textContent = demo ? S.header.translationDemo : S.header.translation(effective && !fromFile);
+  el.btnTranslation.setAttribute('aria-pressed', String(effective && !fromFile));
+  el.btnTranslation.disabled = demo || fromFile;
+  el.btnTranslation.title = fromFile
+    ? S.sessionBar.fileSession
+    : demo
     ? S.header.translationDemoTitle
     : hasTranslationKey(settings)
       ? S.header.translationModeTitle(S.header.providerNames[settings.translationProvider], effectiveTranslationMode(settings))
@@ -406,13 +414,15 @@ function applyTranslationControls(): void {
 
   for (const b of displayButtons) {
     const mode = oneOf(b.dataset.display, DISPLAY_MODES, 'original_only');
-    b.disabled = !effective && mode !== 'original_only';
+    b.disabled = (!effective || fromFile) && mode !== 'original_only';
     b.classList.toggle('active', mode === displayMode);
-    if (mode === 'original_only') b.title = effective && !demo ? S.header.originalOnlyTitle : '';
+    if (mode === 'original_only') b.title = effective && !demo && !fromFile ? S.header.originalOnlyTitle : '';
   }
 
   const T = S.sessionBar;
-  if (demo) {
+  if (fromFile) {
+    el.translationNote.textContent = T.fileSession;
+  } else if (demo) {
     el.translationNote.textContent = '';
   } else if (settings.translationMode !== 'off' && !hasTranslationKey(settings)) {
     el.translationNote.textContent = settings.translationProvider === 'browser' ? T.translationUnsupported : T.translationNoKey;
@@ -567,7 +577,8 @@ controller.subscribe((e) => {
         controller.session?.blocks ?? [],
         S.timeline.waiting,
         controller.session?.pauses ?? [],
-        controller.session?.speakerNames ?? {}
+        controller.session?.speakerNames ?? {},
+        controller.session ? sessionClock(controller.session) : undefined
       );
       // 表示を作り直したので、表示の更新に失敗した知らせは不要になる
       banners.dismiss('settle');
@@ -1040,6 +1051,50 @@ async function stopRecording(): Promise<void> {
   }
 }
 
+// ------------------------------------------------------------------ 音声ファイルの文字起こし（Phase 2 / Step 8-A）
+
+/** 音声ファイルの文字起こしを始めてよいか（主タブで、記録・デモをしていない） */
+function canImportFile(): boolean {
+  return !readOnly && !recorder && !recordBusy && !recordStopping && !stt && controller.mode !== 'live';
+}
+
+/** 選んだファイルを文字起こしして保存し、開く。翻訳はしない。失敗しても自動では送り直さない（二重に料金をかけないため） */
+async function runFileTranscription(
+  file: File,
+  hooks: { signal: AbortSignal; onProgress: (sent: number) => void }
+): Promise<'done' | FileImportFailure> {
+  const keyterms = usableKeyterms(settings.keyterms);
+  // 記録・デモの途中では結果を表示できない。送る前（料金がかかる前）に止める
+  if (!canImportFile()) return { message: S.fileImport.errorBusyHere, maybeCharged: false };
+  try {
+    const transcript = await transcribeFile({ apiKey: settings.apiKeys.elevenLabsApiKey, file, keyterms, ...hooks });
+    const session = buildFileSession(transcript, {
+      fileName: file.name,
+      nowMs: Date.now(),
+      targetLanguage: settings.targetLanguage,
+      withKeyterms: keyterms.length > 0,
+    });
+    if (!session) return { message: S.fileImport.errorNoSpeech, maybeCharged: true };
+    // 保存の失敗は帯で知らせ、表示したまま再試行する（結果を失わない）。ここでは待たない
+    void controller.showImportedSession(session);
+    return 'done';
+  } catch (e) {
+    if (e instanceof FileTranscribeCancelled) return { message: S.fileImport.cancelled, maybeCharged: e.maybeCharged };
+    return { message: e instanceof Error ? e.message : String(e), maybeCharged: e instanceof FileTranscribeError && e.maybeCharged };
+  }
+}
+
+const fileImport = initFileImport({
+  canStart: canImportFile,
+  withKeyterms: () => usableKeyterms(settings.keyterms).length > 0,
+  costUsd: (seconds) => sttFileCostUsd(seconds, usableKeyterms(settings.keyterms).length > 0),
+  run: runFileTranscription,
+});
+
+function chooseAudioFile(): void {
+  if (canImportFile() && !fileImport.busy) fileImport.choose();
+}
+
 // ------------------------------------------------------------------ 表示の言語（Phase 2 / Step 6）
 
 /** 表示の言語を変えられるか。閲覧専用のタブは保存しない。記録中は、読み込み直すと記録が止まるので変えない（計画 §2 の 3） */
@@ -1188,6 +1243,7 @@ const welcome = initWelcome({
 });
 
 const ready = initReady({
+  onFile: chooseAudioFile,
   onRecord: () => void startRecording(),
   onCaptureHelp: () => void startRecording(true),
   onDemo: () => {
@@ -1266,7 +1322,7 @@ for (const b of displayButtons) {
       applyTranslationControls();
       return;
     }
-    if (!isTranslationEffective(settings)) return;
+    if (!isTranslationEffective(settings) || controller.session?.source) return;
     const mode = oneOf(b.dataset.display, DISPLAY_MODES, settings.ui.displayMode);
     // 「原文のみ」は翻訳も止める（見ていない訳にトークンを使わない。2026-12-16 のユーザーの決定）
     if (mode === 'original_only') {
@@ -1318,7 +1374,8 @@ el.btnCloseView.addEventListener('click', () => controller.close());
 // 記録中、または IndexedDB への未保存データが残っている間はページ離脱を確認する
 window.addEventListener('beforeunload', (e) => {
   // デモは保存しないため、再生中でも確認しない
-  if ((controller.mode !== 'live' || controller.isEphemeral) && !controller.hasPendingWrites()) return;
+  // 音声ファイルの文字起こしの途中で離れると、料金だけかかって結果を失う（Phase 2 / Step 8-A）
+  if ((controller.mode !== 'live' || controller.isEphemeral) && !controller.hasPendingWrites() && !fileImport.busy) return;
   // 未保存データの保存を進めておく（離脱がキャンセルされた場合に保存が済むように）
   void controller.flush();
   e.preventDefault();

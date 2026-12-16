@@ -63,14 +63,16 @@ function isTokenResponse(v: unknown): v is ElevenLabsTokenResponse {
   return typeof v === 'object' && v !== null && 'token' in v && typeof v.token === 'string' && v.token !== '';
 }
 
-export async function fetchScribeToken(apiKey: string): Promise<string> {
+/** kind: 'realtime' は記録、'batch' は音声ファイルの文字起こし（Phase 2 / Step 8-A） */
+export async function fetchScribeToken(apiKey: string, kind: 'realtime' | 'batch' = 'realtime', signal?: AbortSignal): Promise<string> {
   if (!apiKey.trim()) throw new TokenError(S.token.noKey, true);
   let res: Response;
   try {
-    res = await fetch('/api/elevenlabs/token', {
+    res = await fetch(kind === 'batch' ? '/api/elevenlabs/batch-token' : '/api/elevenlabs/token', {
       method: 'POST',
       headers: { 'X-ElevenLabs-Api-Key': apiKey.trim() },
       cache: 'no-store',
+      signal,
     });
   } catch {
     throw new TokenError(S.token.unreachable, false);

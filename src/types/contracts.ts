@@ -236,6 +236,19 @@ export interface MeetingSession {
    * 古い記録には無い（undefined は、名前を付けた話者がないのと同じ）
    */
   speakerNames?: Record<string, string>;
+  /**
+   * 音声ファイルから作った会議（Phase 2 / Step 8-A で追加）。ない会議はこれまでどおりの記録。
+   * あるときは、createdAtMs は読み込んだ時刻、発言の timestampMs は「createdAtMs＋音声の先頭からの経過時間」で、
+   * 画面と書き出しでは経過時間で出す
+   */
+  source?: FileSource;
+}
+
+/** 音声ファイルから作った会議の元のファイル（Phase 2 / Step 8-A）。音声そのものは保存しない */
+export interface FileSource {
+  kind: 'file';
+  fileName: string;
+  durationMs: number;
 }
 
 /** 記録を一時停止した区間（Phase 2 / Step 6.5） */
@@ -376,6 +389,8 @@ export interface SessionRepository {
     >
   ): Promise<void>;
   updateUsage(sessionId: string, usage: SessionUsageMetrics): Promise<void>;
+  /** 音声ファイルから作った会議を、発言も含めて一度に保存する（Phase 2 / Step 8-A で追加。途中までの会議を残さない） */
+  saveImportedSession(session: MeetingSession): Promise<void>;
   getSession(sessionId: string): Promise<MeetingSession | null>;
   listSessions(): Promise<MeetingSessionSummary[]>;
   deleteSession(sessionId: string): Promise<void>;
@@ -395,7 +410,7 @@ export interface SessionRepository {
 // ============================================================================
 
 /**
- * POST /api/elevenlabs/token
+ * POST /api/elevenlabs/token（リアルタイム用）・POST /api/elevenlabs/batch-token（音声ファイル用。Phase 2 / Step 8-A で追加）
  * ヘッダー `X-ElevenLabs-Api-Key` でユーザーのキーを受け取り、
  * メモリ上でのみ ElevenLabs へ中継して単回利用トークンを返す。
  * @security キーをログ出力・保存しないこと

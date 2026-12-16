@@ -86,6 +86,8 @@ interface SessionSave {
   discarded: boolean;
   /** 記録の開始で待ちきれなかった、作成中の会議（終わったら storedId にする。作り直さない） */
   creating: Promise<MeetingSession> | null;
+  /** 音声ファイルから作った、まだ保存していない会議（Phase 2 / Step 8-A）。createSession の代わりに、これを一度に保存する */
+  imported: MeetingSession | null;
 }
 
 export class SessionController {
@@ -209,6 +211,13 @@ export class SessionController {
           save.creating = null;
           // 待っているあいだに変えたタイトルは、書き込みの列（title）に入っているので、作成のあとで書き込まれる
           save.storedId = (await creating).sessionId;
+          continue;
+        }
+        const imported = save.imported;
+        if (imported) {
+          await this.repo.saveImportedSession(imported);
+          save.imported = null;
+          save.storedId = imported.sessionId;
           continue;
         }
         save.storedId = (await this.repo.createSession(save.title, save.targetLanguage)).sessionId;
@@ -360,6 +369,7 @@ export class SessionController {
       deleted: false,
       discarded: false,
       creating,
+      imported: null,
     });
     if (creating) void this.save();
     // リポジトリが返したオブジェクトと共有しないよう複製して保持する
@@ -368,6 +378,32 @@ export class SessionController {
     this._partial = null;
     this.emit({ type: 'reset' });
     return this._session;
+  }
+
+  /**
+   * 音声ファイルから作った会議を保存し、閲覧モードで表示する（Phase 2 / Step 8-A）。
+   * 料金をかけて作った結果なので、保存に失敗しても捨てない。表示したまま、ほかの未保存の書き込みと同じように再試行し、
+   * 保存できるまでは離脱の前に確認する（hasPendingWrites）。
+   * @returns 最初の保存の試みの完了（失敗しても reject しない。失敗は onStorageStatus で知らせる）
+   */
+  showImportedSession(session: MeetingSession): Promise<void> {
+    if (this._mode === 'live') throw new Error('Cannot import while a session is live');
+    this.saves.set(session.sessionId, {
+      title: session.title,
+      targetLanguage: session.targetLanguage,
+      storedId: null,
+      writes: [],
+      usage: null,
+      deleted: false,
+      discarded: false,
+      creating: null,
+      imported: structuredClone(session),
+    });
+    this._session = session;
+    this._mode = 'viewing';
+    this._partial = null;
+    this.emit({ type: 'reset' });
+    return this.save();
   }
 
   private findSaveByStoredId(storedId: string): [string, SessionSave] | undefined {

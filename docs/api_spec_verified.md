@@ -650,3 +650,25 @@ Phase 2 で検討する翻訳方式（ブラウザ内蔵翻訳・OpenAI・Gemini
 - **`POST /v1/responses`（`gpt-6-luna`）・残高 $0:** **429**、本文は `{"error":{"code":"credit_balance_exhausted","type":"insufficient_quota","message":"You have no credits remaining. Add credits …"}}`。**ブラウザから状態と本文が読めた**（CORS のヘッダーが付く）。→ 残高がないことは「通信エラー」ではなく、理由つきで帯に出せる。429 だが待っても直らないので、再試行せずにその方式だけを止める扱い（Gemini の待つ時間の分からない上限と同じ）にする。
 - **偽のキーの `POST /v1/responses`:** 前回（6.6.2）と同じく `TypeError: Failed to fetch`（401 に CORS のヘッダーが付かない）。→ キーの誤りは `/v1/models` で先に確かめる設計のまま。
 - **未了（残高が要る）:** 仮訳・仕上げの成功の形・所要時間・`usage`・費用、`store: false`。権限を絞ったキー（6.6.4 の 2）も未了。
+
+### 6.8 音声ファイルの文字起こし（Scribe のファイル用 API。2026-12-16・Step 8 の前）
+
+出典: [Create transcript](https://elevenlabs.io/docs/api-reference/speech-to-text/convert)、[Create Single Use Token](https://elevenlabs.io/docs/api-reference/tokens/create)、[Speech to Text](https://elevenlabs.io/docs/overview/capabilities/speech-to-text)、[API pricing](https://elevenlabs.io/pricing/api)、[Workers limits](https://developers.cloudflare.com/workers/platform/limits/)。
+
+**公式ページの記載:**
+- `POST https://api.elevenlabs.io/v1/speech-to-text`（multipart/form-data）。ブラウザからはクエリ `token=<single-use token>` で認証できる（`POST /v1/single-use-token/batch_scribe` で発行。15 分・1 回だけ）。
+- 本文: `model_id`（必須。`scribe_v3` など）、`file`（5.0 GB 未満・100 ms 以上。主な音声・動画の形式）、`diarize`、`num_speakers`（最大 32）、`timestamps_granularity`（`word`）、`tag_audio_events`、`language_code`、`keyterms`（1000 語まで・各 50 文字・5 語まで）。
+- 応答（200）: `language_code`（ファイル全体で 1 つ）、`text`、`words[]`、`audio_duration_secs`（任意）。
+- 8 分を超えるファイルは、ElevenLabs の中で最大 3 つに分けて並行に処理される。
+- 料金: $0.20/時間（1 秒単位）。用語集は、料金のページでは +$0.050/時間、API のページでは「20% の追加」と書かれていて一致しない。高いほうの $0.050 で見積もる。Free は 4.5 時間分。
+- Cloudflare: Worker への要求の本文は、Free プランで 100 MB まで。ファイルは Worker を通さないので当たらない。
+
+**実測（`tests/real/batch_stt_probe.mjs`。ヘッドレス Chrome・合成した日本語の音声・権限を「スピーチtoテキスト」だけにしたキー）:**
+- 事前確認（OPTIONS・Origin: https://vertalingo.com）は 200。`access-control-allow-origin: *`、`access-control-allow-headers: *`。公式ページに CORS の記載は見つけていない。
+- `batch_scribe` のトークンの発行は 200。そのトークンで、ブラウザからの送信も 200。
+- 46.1 秒・1.5 MB の WAV: 合計 2.3 秒。603.9 秒・19.3 MB の WAV: 送信 2.3 秒、合計 7.0 秒。各 1 回。
+- `words[]` の項目は `text`・`start`・`end`・`type`・`speaker_id`・`logprob`。`type` は `word` と `spacing`。日本語は 1 文字ずつで、句点も `type: word`（長さ 0）で来る。
+- 同じトークンの 2 回目: 403 `{"detail":{"code":"forbidden","status":"invalid_token",…}}`。音声でないファイルで失敗したあとも 403（トークンは使い切られる）。
+- 音声でないファイル: 400 `{"detail":{"type":"validation_error","code":"invalid_audio","status":"invalid_content",…}}`。状態と本文をブラウザで読めた。
+- 2 人の合成音声（日本語・英語）の 13 秒の MP3 を、実際の画面から用語集 1 語つきで送った（`tests/real/file_real.mjs`）: 合計 2.2 秒、話者 2 人と文が正しく分かれた。`keyterms` は同じ名前の項目をくり返して送り、受け付けられた。`language_code` は全体で `eng` の 1 つだけだった。
+- **未了:** M4A、1 時間のファイル、残高・枠切れのエラーの形。

@@ -652,6 +652,15 @@ button.session-title:disabled { cursor: default; opacity: 1; }
 .ready-title { margin: 0; font-size: 22px; }
 .ready-lead { margin: 0 0 10px; font-size: 14px; line-height: 1.7; }
 .ready-cta { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; }
+.ready-file { margin-top: 14px; }
+.ready-file-note { color: var(--muted); }
+.file-panel { max-width: 560px; display: flex; flex-direction: column; gap: 10px; }
+.file-panel .dialog-title, .file-panel p { margin: 0; }
+.file-line { overflow-wrap: anywhere; }
+.file-notes { display: flex; flex-direction: column; gap: 6px; }
+.file-notes .hint { font-size: 12px; line-height: 1.6; }
+.file-progress { display: flex; flex-direction: column; gap: 6px; }
+.file-progress progress { width: 100%; }
 .ready-cannot h2 { margin: 0 0 6px; font-size: 15px; }
 .ready-tips { padding: 12px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
 .ready-tips h2 { margin: 0 0 6px; font-size: 13px; }

@@ -215,6 +215,14 @@ export class IndexedDbSessionRepository implements SessionRepository {
     return session;
   }
 
+  async saveImportedSession(session: MeetingSession): Promise<void> {
+    const tx = await this.transaction([STORE_SESSIONS, STORE_SUMMARIES], 'readwrite');
+    const done = transactionDone(tx);
+    tx.objectStore(STORE_SESSIONS).put(session);
+    tx.objectStore(STORE_SUMMARIES).put(toSummary(session));
+    await done;
+  }
+
   appendCommittedSegment(sessionId: string, segment: UtteranceSegment): Promise<SpeakerTurnBlock> {
     return this.mutateSession(sessionId, (session) => {
       const block = appendSegmentToBlocks(session.blocks, sessionId, segment, session.pauses);

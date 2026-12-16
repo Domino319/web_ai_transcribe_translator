@@ -471,6 +471,8 @@ const JA = {
     providerMode: (provider: string, mode: string): string => `${provider}・${mode}`,
     translationOff: '翻訳: OFF（文字起こしのみ）',
     translationNoKey: '翻訳: キー未設定（原文のみ）',
+    /** 音声ファイルから作った会議を表示している（Phase 2 / Step 8-A） */
+    fileSession: '音声ファイルの文字起こし（翻訳なし・時刻は音声の先頭から）',
     /** ブラウザ内蔵翻訳を選んだが、このブラウザで使えない（Phase 2 / Step 7-C） */
     translationUnsupported: '翻訳: このブラウザではブラウザ内蔵翻訳を使えません（原文のみ）',
     renameTitle: 'クリックでタイトルを変える',
@@ -514,6 +516,9 @@ const JA = {
     title: '準備ができました',
     lead: '会議を開いてから「記録開始」を押してください。次に開く画面で、会議のタブを音声つきで共有します。',
     record: '● 記録開始',
+    /** 音声ファイルの文字起こし（Phase 2 / Step 8-A） */
+    file: '音声ファイルを文字起こし',
+    fileNote: '録音した MP3 などを読み込みます',
     captureHelp: '会議の音声の選び方を見る',
     tipsTitle: 'うまく記録するためのコツ',
     tips: [
@@ -528,6 +533,43 @@ const JA = {
     // 記録は端末ごとで同期しないので、スマートフォンの履歴は常に空。「過去の記録を見る」とは書かない（2026-12-08 の決定）
     cannotRecord: 'スマートフォンでは記録できません（会議の音声を取れないため）。記録はパソコンの Chrome / Edge で行ってください。',
     openHistory: '履歴を開く',
+  },
+
+  /** 音声ファイルの文字起こし（Phase 2 / Step 8-A） */
+  fileImport: {
+    title: '音声ファイルの文字起こし',
+    size: (mb: number): string => `（${mb < 0.1 ? '0.1 MB 未満' : `${mb.toFixed(1)} MB`}）`,
+    readingDuration: '音声の長さを調べています…',
+    estimate: (duration: string, usd: number, withKeyterms: boolean): string =>
+      `長さ ${duration} · 文字起こしの料金の目安: ${usd < 0.001 ? '$0.001 未満' : `約 $${usd.toFixed(usd < 0.1 ? 3 : 2)}`}${withKeyterms ? '（用語集の追加料金を含む）' : ''}`,
+    estimateUnknown: (usdPerHour: number, withKeyterms: boolean): string =>
+      `音声の長さを読み取れませんでした。文字起こしの料金の目安: 1 時間あたり約 $${usdPerHour.toFixed(2)}${withKeyterms ? '（用語集の追加料金を含む）' : ''}`,
+    notes: [
+      'ファイルはこのブラウザから ElevenLabs に直接送ります。運営者のサーバーは通りません。料金は自分の ElevenLabs のアカウントにかかります（目安は 2026 年 12 月時点の単価）。',
+      '録音されている人の同意と、ファイルを使う権利を確かめてから始めてください。翻訳はしません。',
+    ],
+    start: '文字起こしを始める',
+    retry: 'もう一度始める',
+    chooseOther: '別のファイルを選ぶ',
+    close: '閉じる',
+    abort: '取り消す',
+    uploading: (percent: number): string => `ファイルを送っています… ${percent}%`,
+    transcribing: '文字起こしをしています…（送り終わったので、ここで取り消しても料金がかかることがあります）',
+    keepOpen: '終わるまで、このページを閉じないでください。',
+    cancelled: '取り消しました。',
+    maybeCharged: 'ElevenLabs では処理が済んでいて、料金がかかっていることがあります。やり直すと、もう一度料金がかかることがあります。',
+    errorEmpty: 'このファイルは空です。別のファイルを選んでください。',
+    errorTooLarge: 'ファイルが大きすぎます（5 GB 未満にしてください）。',
+    errorNotAudio: '音声・動画のファイルではないようです。MP3・M4A・WAV などを選んでください。',
+    errorInvalidAudio: '音声として読み取れませんでした。ファイルが壊れていないか、再生できるかを確かめてください。',
+    errorQuota: 'ElevenLabs の利用枠か残高が足りません。ElevenLabs のサイトで確かめてください。',
+    errorBusy: 'ElevenLabs が混み合っているか、同時に使える数を超えています。少し待ってから、もう一度試してください。',
+    errorUpstream: (status: number, detail: string): string => `文字起こしに失敗しました（HTTP ${status}${detail ? `: ${detail}` : ''}）。`,
+    errorNetwork:
+      'ElevenLabs との通信が切れました。会社のネットワーク・VPN・Cloudflare WARP などで、ファイルの送信が止められていることもあります。',
+    errorUnreadable: 'ElevenLabs の応答を読み取れませんでした。',
+    errorBusyHere: '記録またはデモの途中です。終わってから始めてください。',
+    errorNoSpeech: '話し声が見つかりませんでした。記録は保存していません。',
   },
 
   /** 困ったときの帯（UX 案の画面 8）。黄: 翻訳だけの問題、赤: 文字起こし・音声の問題、灰: お知らせ（CLAUDE.md §4-C-4） */
@@ -764,6 +806,10 @@ const JA = {
   /** 書き出し（Markdown）の見出し・項目名（書き出すときの表示の言語。JSON の形は変えない） */
   exportMd: {
     started: '開始',
+    /** 音声ファイルから作った会議（Phase 2 / Step 8-A） */
+    file: 'ファイル',
+    fileDuration: '音声の長さ',
+    imported: '文字起こしした日時',
     updated: '最終更新',
     segments: '発言数',
     target: '翻訳先言語',
@@ -1190,6 +1236,7 @@ const EN: Strings = {
     providerMode: (provider: string, mode: string): string => `${provider}, ${mode}`,
     translationOff: 'Translation: OFF (transcription only)',
     translationNoKey: 'Translation: no key set (original only)',
+    fileSession: 'Transcribed audio file (no translation; times count from the start of the audio)',
     translationUnsupported: 'Translation: browser translation is not available in this browser (original only)',
     renameTitle: 'Click to rename',
     renameLabel: 'Meeting title',
@@ -1227,6 +1274,8 @@ const EN: Strings = {
     title: 'You’re all set',
     lead: 'Open your meeting, then press “Record”. On the next screen, share the meeting tab with its audio.',
     record: '● Record',
+    file: 'Transcribe an audio file',
+    fileNote: 'Use a recording such as an MP3',
     captureHelp: 'How to choose the meeting audio',
     tipsTitle: 'Tips for good recordings',
     tips: [
@@ -1240,6 +1289,41 @@ const EN: Strings = {
     cannotRecordTitle: 'Recording is not possible on this device',
     cannotRecord: 'Recording is not possible on a smartphone (the meeting audio cannot be captured). Please record with Chrome or Edge on a computer.',
     openHistory: 'Open history',
+  },
+
+  fileImport: {
+    title: 'Transcribe an audio file',
+    size: (mb: number): string => `(${mb < 0.1 ? 'under 0.1 MB' : `${mb.toFixed(1)} MB`})`,
+    readingDuration: 'Checking the audio length…',
+    estimate: (duration: string, usd: number, withKeyterms: boolean): string =>
+      `Length ${duration} · estimated transcription cost: ${usd < 0.001 ? 'under $0.001' : `about $${usd.toFixed(usd < 0.1 ? 3 : 2)}`}${withKeyterms ? ' (including the glossary surcharge)' : ''}`,
+    estimateUnknown: (usdPerHour: number, withKeyterms: boolean): string =>
+      `Could not read the audio length. Estimated transcription cost: about $${usdPerHour.toFixed(2)} per hour${withKeyterms ? ' (including the glossary surcharge)' : ''}`,
+    notes: [
+      'The file goes directly from this browser to ElevenLabs, not through the operator’s servers. The cost is charged to your own ElevenLabs account (estimate based on prices as of December 2026).',
+      'Before you start, make sure the people recorded have consented and that you have the right to use the file. The text is not translated.',
+    ],
+    start: 'Start transcription',
+    retry: 'Start again',
+    chooseOther: 'Choose another file',
+    close: 'Close',
+    abort: 'Cancel',
+    uploading: (percent: number): string => `Uploading the file… ${percent}%`,
+    transcribing: 'Transcribing… (the file has been sent, so you may be charged even if you cancel now)',
+    keepOpen: 'Keep this page open until it finishes.',
+    cancelled: 'Cancelled.',
+    maybeCharged: 'ElevenLabs may already have processed the file and charged for it. Starting again may be charged again.',
+    errorEmpty: 'This file is empty. Please choose another file.',
+    errorTooLarge: 'The file is too large (it must be under 5 GB).',
+    errorNotAudio: 'This does not seem to be an audio or video file. Please choose an MP3, M4A, WAV or similar file.',
+    errorInvalidAudio: 'The file could not be read as audio. Check that it is not damaged and that it plays.',
+    errorQuota: 'Your ElevenLabs allowance or balance is not sufficient. Please check it on the ElevenLabs site.',
+    errorBusy: 'ElevenLabs is busy, or you have reached the number of requests allowed at once. Please wait a moment and try again.',
+    errorUpstream: (status: number, detail: string): string => `Transcription failed (HTTP ${status}${detail ? `: ${detail}` : ''}).`,
+    errorNetwork: 'The connection to ElevenLabs was lost. A company network, VPN, or Cloudflare WARP may also be blocking the upload.',
+    errorUnreadable: 'Could not read the response from ElevenLabs.',
+    errorBusyHere: 'A recording or the demo is in progress. Please start after it ends.',
+    errorNoSpeech: 'No speech was found. Nothing was saved.',
   },
 
   banners: {
@@ -1457,6 +1541,9 @@ const EN: Strings = {
 
   exportMd: {
     started: 'Started',
+    file: 'File',
+    fileDuration: 'Audio length',
+    imported: 'Transcribed at',
     updated: 'Last updated',
     segments: 'Lines',
     target: 'Translated into',

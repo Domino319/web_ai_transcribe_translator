@@ -42,12 +42,15 @@ export async function openBrowser({ extraArgs = [] } = {}) {
   const pending = new Map();
   const requests = [];
   const exceptions = [];
+  /** CDP の知らせを受け取る関数（method → 関数）。通信の差し替え（Fetch.requestPaused）などに使う */
+  const listeners = new Map();
   ws.onmessage = (e) => {
     const m = JSON.parse(e.data);
     if (m.id && pending.has(m.id)) {
       pending.get(m.id)(m);
       pending.delete(m.id);
-    } else if (m.method === 'Network.requestWillBeSent') requests.push(m.params.request.url);
+    } else if (listeners.has(m.method)) listeners.get(m.method)(m.params);
+    else if (m.method === 'Network.requestWillBeSent') requests.push(m.params.request.url);
     else if (m.method === 'Runtime.exceptionThrown') exceptions.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text);
   };
   const cdp = (method, params = {}) =>
@@ -136,7 +139,7 @@ ${JSON.stringify(r.result.exceptionDetails).slice(0, 300)}`);
       },
     };
   };
-  return { cdp, ev, waitFor, navigate, close, openPage, requests, exceptions };
+  return { cdp, ev, waitFor, navigate, close, openPage, requests, exceptions, on: (method, fn) => listeners.set(method, fn) };
 }
 
 /** PASS / FAIL を数える */

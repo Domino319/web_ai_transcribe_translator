@@ -173,7 +173,8 @@ export function summarizeSession(session: MeetingSession): MeetingSessionSummary
     updatedAtMs: session.updatedAtMs,
     segmentCount: segments.length,
     estimatedCostUsd: session.usage.estimatedCostUsd,
-    durationMs: segments.length > 0 ? lastAt - session.createdAtMs : 0,
+    // 音声ファイルから作った会議は、音声の長さが分かっている（Phase 2 / Step 8-A）
+    durationMs: session.source ? session.source.durationMs : segments.length > 0 ? lastAt - session.createdAtMs : 0,
     speakerCount: speakers.size,
     // 多い順。同じ数なら先に出た順（Map は挿入順を保ち、sort は安定）
     languages: [...langCount].sort((a, b) => b[1] - a[1]).map(([lang]) => lang),

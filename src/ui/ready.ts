@@ -16,6 +16,8 @@ export interface Ready {
 
 export function initReady(opts: {
   onRecord: () => void;
+  /** 音声ファイルを選ぶ（Phase 2 / Step 8-A） */
+  onFile: () => void;
   onCaptureHelp: () => void;
   onDemo: () => void;
   onAddTranslationKey: () => void;
@@ -29,6 +31,7 @@ export function initReady(opts: {
   };
   const record = btn('ready-record', T.record, 'btn-rec btn-big', opts.onRecord);
   const captureHelp = btn('ready-capture-help', T.captureHelp, 'btn-link', opts.onCaptureHelp);
+  const file = btn('ready-file', T.file, '', opts.onFile);
   const demo = btn('ready-demo', T.demo, '', opts.onDemo);
   const addKey = btn('ready-add-translation', T.addTranslationKey, '', opts.onAddTranslationKey);
   const openHistory = btn('ready-open-history', T.openHistory, 'btn-primary', opts.onOpenHistory);
@@ -37,7 +40,8 @@ export function initReady(opts: {
     'div',
     { class: 'ready-record' },
     h('p', { class: 'ready-lead', text: T.lead }),
-    h('div', { class: 'ready-cta' }, record, captureHelp)
+    h('div', { class: 'ready-cta' }, record, captureHelp),
+    h('div', { class: 'ready-cta ready-file' }, file, h('span', { class: 'ready-file-note', text: T.fileNote }))
   );
   const cannotRecord = h(
     'div',
@@ -73,10 +77,11 @@ export function initReady(opts: {
       tips.hidden = !canRecord;
       title.hidden = !canRecord;
       record.disabled = readOnly || busy;
+      file.disabled = readOnly || busy;
       demo.disabled = readOnly || busy;
       addKey.hidden = hasTranslationKey;
       addKey.disabled = readOnly;
-      for (const b of [record, demo, addKey]) b.title = readOnly ? readOnlyNote : '';
+      for (const b of [record, file, demo, addKey]) b.title = readOnly ? readOnlyNote : '';
     },
   };
 }

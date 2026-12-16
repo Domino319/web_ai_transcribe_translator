@@ -5,6 +5,8 @@
  * - /api/* だけを Worker で処理する。
  *   - GET  /api/health: 疎通確認
  *   - POST /api/elevenlabs/token: ElevenLabs 単回利用トークン発行の中継（docs/api_spec_verified.md §1）。接続元の IP ごとに回数を制限する
+ *   - POST /api/elevenlabs/batch-token: 同じ中継の、音声ファイルの文字起こし用（§6.8。Phase 2 / Step 8-A）。回数の枠は上と共用。
+ *     音声ファイルはブラウザから ElevenLabs に直接送り、この Worker は通らない
  *
  * エラーは種類（code・detail・upstreamStatus）だけを返し、画面の文は作らない（Phase 2 / Step 6。Step 1 の再監査 N-a）。
  * 文は画面の側（src/stt/tokenClient.ts）が表示の言語の辞書から選ぶ。このファイルは src/ui/strings.ts を読み込まない。
@@ -20,8 +22,11 @@ interface Env {
   TOKEN_LIMITER: RateLimit;
 }
 
-/** docs/api_spec_verified.md §1 */
-const ELEVENLABS_TOKEN_URL = 'https://api.elevenlabs.io/v1/single-use-token/realtime_scribe';
+/** トークンを発行する入口と上流の URL（docs/api_spec_verified.md §1・§6.8）。種類は入口で決まり、利用者の入力からは作らない */
+const TOKEN_ROUTES: ReadonlyMap<string, string> = new Map([
+  ['/api/elevenlabs/token', 'https://api.elevenlabs.io/v1/single-use-token/realtime_scribe'],
+  ['/api/elevenlabs/batch-token', 'https://api.elevenlabs.io/v1/single-use-token/batch_scribe'],
+]);
 /** トークンの有効期限（発行から 15 分。docs/api_spec_verified.md §1） */
 const TOKEN_TTL_MS = 15 * 60 * 1000;
 /** ブラウザから API キーを受け取るヘッダー（contracts.ts ElevenLabsTokenResponse の注記） */
@@ -93,7 +98,7 @@ async function isRateLimited(request: Request, env: Env): Promise<boolean> {
   }
 }
 
-async function issueElevenLabsToken(request: Request, env: Env): Promise<Response> {
+async function issueElevenLabsToken(request: Request, env: Env, tokenUrl: string): Promise<Response> {
   if (await isRateLimited(request, env)) {
     const res = apiError(429, 'RATE_LIMITED');
     res.headers.set('retry-after', String(RATE_LIMIT_PERIOD_S));
@@ -104,7 +109,7 @@ async function issueElevenLabsToken(request: Request, env: Env): Promise<Respons
 
   let upstream: Response;
   try {
-    upstream = await fetch(ELEVENLABS_TOKEN_URL, {
+    upstream = await fetch(tokenUrl, {
       method: 'POST',
       headers: { 'xi-api-key': apiKey },
     });
@@ -147,9 +152,10 @@ export default {
       if (url.pathname === '/api/health' && request.method === 'GET') {
         return json({ ok: true });
       }
-      if (url.pathname === '/api/elevenlabs/token') {
+      const tokenUrl = TOKEN_ROUTES.get(url.pathname);
+      if (tokenUrl !== undefined) {
         if (request.method !== 'POST') return json({ error: 'Method Not Allowed' }, 405);
-        return issueElevenLabsToken(request, env);
+        return issueElevenLabsToken(request, env, tokenUrl);
       }
       return json({ error: 'Not Found' }, 404);
     }
