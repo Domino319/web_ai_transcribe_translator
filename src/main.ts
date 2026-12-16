@@ -408,6 +408,7 @@ function applyTranslationControls(): void {
     const mode = oneOf(b.dataset.display, DISPLAY_MODES, 'original_only');
     b.disabled = !effective && mode !== 'original_only';
     b.classList.toggle('active', mode === displayMode);
+    if (mode === 'original_only') b.title = effective && !demo ? S.header.originalOnlyTitle : '';
   }
 
   const T = S.sessionBar;
@@ -422,8 +423,7 @@ function applyTranslationControls(): void {
       T.translationOn(
         targetLanguageName(settings.targetLanguage),
         T.providerMode(S.header.providerNames[settings.translationProvider], T.modeShort[effectiveTranslationMode(settings) === 'haiku_opus' ? 'haiku_opus' : 'haiku_only'])
-      ) +
-      (settings.ui.displayMode === 'original_only' ? T.translationHidden : '');
+      );
   }
   timeline.setDisplayMode(displayMode);
 }
@@ -1246,10 +1246,16 @@ el.btnTranslation.addEventListener('click', () => {
   if (settings.translationMode === 'off') {
     setSettings({ ...settings, translationMode: loadLastOnMode() });
   } else {
-    if (!readOnly) saveLastOnMode(settings.translationMode);
-    setSettings({ ...settings, translationMode: 'off' });
+    turnTranslationOff();
   }
 });
+
+/** 翻訳を OFF にする。表示モードは変えない（ON に戻したとき、元の表示に戻る） */
+function turnTranslationOff(): void {
+  if (settings.translationMode === 'off') return;
+  if (!readOnly) saveLastOnMode(settings.translationMode);
+  setSettings({ ...settings, translationMode: 'off' });
+}
 
 for (const b of displayButtons) {
   b.addEventListener('click', () => {
@@ -1262,6 +1268,11 @@ for (const b of displayButtons) {
     }
     if (!isTranslationEffective(settings)) return;
     const mode = oneOf(b.dataset.display, DISPLAY_MODES, settings.ui.displayMode);
+    // 「原文のみ」は翻訳も止める（見ていない訳にトークンを使わない。2026-12-16 のユーザーの決定）
+    if (mode === 'original_only') {
+      turnTranslationOff();
+      return;
+    }
     setSettings({ ...settings, ui: { ...settings.ui, displayMode: mode } });
   });
 }

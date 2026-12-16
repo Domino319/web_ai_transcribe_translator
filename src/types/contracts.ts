@@ -27,7 +27,10 @@ export type TranslationMode = 'off' | 'haiku_only' | 'haiku_opus';
  */
 export type TranslationProviderId = 'anthropic' | 'gemini' | 'browser';
 
-/** 字幕エリアの表示モード */
+/**
+ * 字幕エリアの表示モード。original_only は翻訳 OFF のときだけの表示で、設定には保存しない
+ * （以前の版で保存された値は、読み込むときに翻訳 OFF・dual に直す。2026-12-16）
+ */
 export type DisplayMode = 'dual' | 'translation_only' | 'original_only';
 
 /** 字幕の文字サイズ */

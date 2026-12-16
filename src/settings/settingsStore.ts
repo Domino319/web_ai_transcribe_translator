@@ -163,10 +163,24 @@ export function withUiLanguage(
   return firstRun ? { ...next, targetLanguage: resolveUiLanguage(language, browserLangs) } : next;
 }
 
+/**
+ * 「翻訳 ON・原文のみ」をなくす（2026-12-16 のユーザーの決定: 見ていない訳にトークンを使わない）。
+ * 「原文のみ」は翻訳 OFF として扱い、ON に戻したときに訳が見えるよう、覚えておく表示は「原文+翻訳」にする
+ */
+export function withoutHiddenTranslation(settings: AppSettings): AppSettings {
+  if (settings.ui.displayMode !== 'original_only') return settings;
+  return { ...settings, translationMode: 'off', ui: { ...settings.ui, displayMode: 'dual' } };
+}
+
 export function loadSettings(): AppSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
-    return raw ? normalizeSettings(JSON.parse(raw) as unknown) : firstRunSettings();
+    if (!raw) return firstRunSettings();
+    const saved = normalizeSettings(JSON.parse(raw) as unknown);
+    const next = withoutHiddenTranslation(saved);
+    // 以前の版で「翻訳 ON・原文のみ」のまま保存した人。ON に戻したときに同じ段で翻訳するよう、段を覚えておく
+    if (saved.translationMode !== 'off' && next.translationMode === 'off') saveLastOnMode(saved.translationMode);
+    return next;
   } catch {
     return firstRunSettings();
   }

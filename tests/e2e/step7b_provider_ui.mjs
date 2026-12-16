@@ -131,6 +131,27 @@ try {
   check('Claude に変えたあとの仮訳は Gemini に送らない', (await ev(`window.__fake.gm.filter((g) => g.model === 'gemini-3.5-flash-lite').length`)) === gm.filter((g) => g.model === 'gemini-3.5-flash-lite').length, String(gmBefore));
   check('翻訳のボタンの説明が Claude に変わる', (await ev(`document.getElementById('btn-translation').title`)).includes('Claude'));
 
+  // 「原文のみ」は翻訳も止める（見ていない訳にトークンを使わない。2026-12-16 のユーザーの決定）
+  const active = () => ev(`document.querySelector('[data-display].active').dataset.display`);
+  const calls = () => ev(`window.__fake.anth.length + window.__fake.gm.length`);
+  await ev(`document.querySelector('[data-display=translation_only]').click(); true`);
+  await ev(`document.querySelector('[data-display=dual]').click(); true`);
+  check('原文のみを押す前は翻訳 ON・原文+翻訳', (await active()) === 'dual' && (await saved()).translationMode !== 'off');
+  await sleep(4000); // 送り済みの仕上げが終わるのを待つ
+  const modeBefore = (await saved()).translationMode;
+  await ev(`document.querySelector('[data-display=original_only]').click(); true`);
+  check('原文のみを押すと翻訳も OFF', (await saved()).translationMode === 'off' && (await text('btn-translation')).includes('OFF') && (await active()) === 'original_only', await text('btn-translation'));
+  const callsBefore = await calls();
+  await say('This third sentence must not be sent to any translation provider.', 'speaker_0');
+  await sleep(4000);
+  check('原文のみの間は翻訳を呼ばない', (await calls()) === callsBefore, `${callsBefore} → ${await calls()}`);
+  check('原文のみの間も文字起こしは続く', (await text('timeline')).includes('This third sentence must not be sent'));
+  await click('btn-translation');
+  check('翻訳 ON に戻すと原文+翻訳・同じ段に戻る', (await active()) === 'dual' && (await saved()).translationMode === modeBefore, await active());
+  await say('The fourth sentence should be translated again after turning it on.', 'speaker_1');
+  await waitFor(`window.__fake.anth.length + window.__fake.gm.length > ${callsBefore}`, 5_000, '翻訳の再開');
+  check('翻訳 ON に戻すと次の発言から翻訳する', true);
+
   await click('btn-record');
   await waitFor(`document.getElementById('btn-record').textContent === '● 記録開始' && !document.getElementById('btn-record').disabled`, 30_000, '停止');
 
@@ -160,6 +181,16 @@ try {
   await click('settings-save');
   await sleep(200);
   check('設定画面: 自分で Claude を選んで Claude のキーを入れたら Claude', (await saved()).translationProvider === 'anthropic');
+
+  // ================================================================ 3c. 以前の版で「翻訳 ON・原文のみ」を保存した人
+  console.log('\n--- 3c. 以前の「翻訳 ON・原文のみ」の設定');
+  await ev(`localStorage.setItem('${SETTINGS_KEY}', ${JSON.stringify(JSON.stringify(baseSettings({ apiKeys: { elevenLabsApiKey: EL_KEY, anthropicApiKey: 'sk-ant-e2e-7b', geminiApiKey: '' }, translationMode: 'haiku_only', ui: { displayMode: 'original_only', fontSize: 'md' } })))}); true`);
+  await navigate();
+  await waitFor(`!document.getElementById('btn-settings').disabled`, 15_000, '主タブ（読み込み直し）');
+  check('以前の設定: 翻訳 OFF で開く', (await text('btn-translation')).includes('OFF') && (await ev(`document.querySelector('[data-display].active').dataset.display`)) === 'original_only');
+  await click('btn-translation');
+  const s4 = await saved();
+  check('以前の設定: ON にすると原文+翻訳・元の段（仮訳のみ）', s4.translationMode === 'haiku_only' && s4.ui.displayMode === 'dual', JSON.stringify([s4.translationMode, s4.ui.displayMode]));
 
   // ================================================================ 4. CSP・例外
   console.log('\n--- 4. CSP・例外');

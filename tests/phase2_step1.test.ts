@@ -2,7 +2,7 @@
 import type { AppSettings, MeetingSession, SessionRepository, TranslationProviderAdapter, UtteranceSegment } from '../src/types/contracts';
 import { SessionController } from '../src/app/sessionController';
 import { demoSettings, demoTargetLanguage, translationSettingsReader } from '../src/mock/mockTranslation';
-import { createDefaultSettings, effectiveDisplayMode, isTranslationEffective } from '../src/settings/settingsStore';
+import { createDefaultSettings, effectiveDisplayMode, isTranslationEffective, withoutHiddenTranslation } from '../src/settings/settingsStore';
 import { TranslationEngine } from '../src/translation/translationEngine';
 import { looksLikeElevenLabsKey } from '../src/ui/keyPanel';
 import { ATTRIBUTION, ELEVENLABS_REFERRAL_URL, LINKS, S } from '../src/ui/strings';
@@ -159,6 +159,11 @@ check('紹介リンクは PartnerStack のカスタムリンクで、使う人�
 // ---------------------------------------------------------------- N-1: デモはキーの欄に偽の値を入れずに翻訳 ON として扱う
 const noKey: AppSettings = { ...createDefaultSettings(), translationMode: 'haiku_opus' };
 check('キーなしは翻訳 OFF 扱い（いつもの画面）', !isTranslationEffective(noKey) && effectiveDisplayMode(noKey) === 'original_only');
+const hidden: AppSettings = { ...noKey, translationMode: 'haiku_only', ui: { ...noKey.ui, displayMode: 'original_only' } };
+const fixed = withoutHiddenTranslation(hidden);
+check('以前の「翻訳 ON・原文のみ」は翻訳 OFF にし、覚えておく表示は原文+翻訳', fixed.translationMode === 'off' && fixed.ui.displayMode === 'dual');
+check('翻訳 OFF・原文のみの設定は OFF のまま、覚えておく表示だけ原文+翻訳', ((s) => s.translationMode === 'off' && s.ui.displayMode === 'dual')(withoutHiddenTranslation({ ...hidden, translationMode: 'off' })));
+check('「翻訳のみ」「原文+翻訳」の設定は変えない', withoutHiddenTranslation(noKey) === noKey);
 check('デモはキーなしでも翻訳 ON 扱い（demo 引数）', isTranslationEffective(noKey, true) && effectiveDisplayMode(noKey, true) === 'dual');
 check('デモでも翻訳 OFF なら OFF', !isTranslationEffective({ ...noKey, translationMode: 'off' }, true));
 
