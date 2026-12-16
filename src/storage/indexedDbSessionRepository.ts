@@ -20,6 +20,7 @@ import type {
   RecordingPause,
   SessionUsageMetrics,
   SpeakerTurnBlock,
+  TranslationBatch,
   UtteranceSegment,
 } from '../types/contracts';
 import { newId } from '../utils/format';
@@ -28,6 +29,7 @@ import {
   normalizeSpeakerName,
   setSpeakerName,
   appendSegmentToBlocks,
+  applyTranslationBatch,
   applyTranslationPatch,
   summarizeSession as toSummary,
   type SegmentTranslationPatch,
@@ -247,6 +249,12 @@ export class IndexedDbSessionRepository implements SessionRepository {
         throw new Error(`Segment not found: ${segmentId}`);
       }
       session.updatedAtMs = Date.now();
+    });
+  }
+
+  async saveTranslations(sessionId: string, batch: TranslationBatch): Promise<void> {
+    await this.mutateSession(sessionId, (session) => {
+      applyTranslationBatch(session, batch);
     });
   }
 

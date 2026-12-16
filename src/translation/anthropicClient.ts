@@ -8,13 +8,15 @@
  *           エラーメッセージにはサーバーが返した error.message（キーを含まない）だけを使う。
  */
 import { S } from '../ui/strings';
-import { TranslationApiError, type BilledUsage, type PauseHint, type TokenUsage, type TranslationErrorKind } from './translationError';
+import { sleep, timeoutController, TranslationApiError, type BilledUsage, type PauseHint, type TokenUsage, type TranslationErrorKind } from './translationError';
 
 export type { BilledUsage, PauseHint } from './translationError';
 
 /** §3.1（2026-11-29 時点の最新版。日付サフィックスなしの固定スナップショット） */
 export const HAIKU_MODEL = 'claude-haiku-5-5';
 export const OPUS_MODEL = 'claude-opus-5-5';
+/** 記録のあとの翻訳だけで使う（§6.9。2026-12-16） */
+export const SONNET_MODEL = 'claude-sonnet-5-5';
 
 /** §3.2 */
 const MESSAGES_URL = 'https://api.anthropic.com/v1/messages';
@@ -49,6 +51,10 @@ export interface MessagesRequest {
    */
   disableThinking: boolean;
   timeoutMs: number;
+  /** 取り消し（記録のあとの翻訳。Phase 2 / Step 8-C） */
+  signal?: AbortSignal;
+  /** 時間切れでも送り直すか（既定 true）。まとめて送る翻訳は 1 回の料金が大きいので、二重にかけないよう false にする */
+  retryTimeout?: boolean;
 }
 
 /** 方式によらない形と同じ（translationError.ts の TokenUsage） */
@@ -96,7 +102,6 @@ function str(o: JsonObject, key: string): string | null {
   return typeof v === 'string' ? v : null;
 }
 
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 /** §3.6 の表から、ユーザーに見せる説明 */
 function describeHttpError(status: number, errorType: string | null, serverMessage: string | null): string {
@@ -163,8 +168,12 @@ function buildBody(req: MessagesRequest): string {
 
 /** 1 回送る。成功ならレスポンス、失敗なら AnthropicError（retryAfter 付き）を投げる */
 async function sendOnce(req: MessagesRequest): Promise<MessagesResponse> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), req.timeoutMs);
+  const { controller, cleanUp } = timeoutController(req.timeoutMs, req.signal);
+  /** 時間切れ・取り消しの失敗。まとめて送る翻訳と取り消しは送り直さない */
+  const aborted = (): Error => {
+    const error = new AnthropicError('transient', S.anthropic.timeout(req.timeoutMs / 1000));
+    return req.signal?.aborted || req.retryTimeout === false ? error : new RetryableError(error, null);
+  };
   let res: Response;
   try {
     res = await fetch(MESSAGES_URL, {
@@ -179,20 +188,19 @@ async function sendOnce(req: MessagesRequest): Promise<MessagesResponse> {
       signal: controller.signal,
     });
   } catch (e) {
-    clearTimeout(timer);
-    const timedOut = e instanceof DOMException && e.name === 'AbortError';
-    throw new RetryableError(
-      new AnthropicError('transient', timedOut ? S.anthropic.timeout(req.timeoutMs / 1000) : S.anthropic.network),
-      null
-    );
+    cleanUp();
+    if (controller.signal.aborted) throw aborted();
+    throw new RetryableError(new AnthropicError('transient', S.anthropic.network), null);
   }
   let json: unknown = null;
   try {
     json = await res.json();
   } catch {
+    // 本文を読んでいる途中の時間切れ・取り消し（まとめて送る翻訳は本文が長い）
+    if (controller.signal.aborted) throw aborted();
     json = null;
   } finally {
-    clearTimeout(timer);
+    cleanUp();
   }
 
   if (!res.ok) {
@@ -266,7 +274,8 @@ export async function createMessage(req: MessagesRequest): Promise<MessagesRespo
       if (!(e instanceof RetryableError)) throw e;
       const wait = e.retryAfter ?? BACKOFF_BASE_MS * 2 ** attempt;
       if (attempt >= MAX_RETRIES || wait > MAX_RETRY_AFTER_MS) throw withPauseIf429(e);
-      await sleep(wait);
+      await sleep(wait, req.signal);
+      if (req.signal?.aborted) throw e.error;
     }
   }
 }

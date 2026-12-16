@@ -13,16 +13,19 @@ import type { TranslationProviderAdapter, TranslationResult } from '../types/con
 import { S } from '../ui/strings';
 import { GEMINI_DRAFT_MODEL, GEMINI_REFINE_MODEL, GeminiError, generateContent } from './geminiClient';
 import {
+  batchInstructions,
   draftInstructions,
   draftUserText,
   referenceBlock,
   refinedBySegment,
   refineInstructions,
   refineUserText,
+  type BatchParams,
   type DraftParams,
   type RefineParams,
 } from './prompts';
 
+type BatchResult = Awaited<ReturnType<NonNullable<TranslationProviderAdapter['translateBatch']>>>;
 type RefineResult = Awaited<ReturnType<TranslationProviderAdapter['refineSegments']>>;
 
 /** 仮訳の出力上限（思考を含む。MINIMAL ではほぼ思考しない） */
@@ -31,6 +34,9 @@ const DRAFT_MAX_TOKENS = 1024;
 const REFINE_MAX_TOKENS = 8192;
 const DRAFT_TIMEOUT_MS = 30_000;
 const REFINE_TIMEOUT_MS = 90_000;
+/** 記録のあとの翻訳の 1 回（50 発言まで。出力の上限は思考を含む。§6.9 の実測: Flash-Lite で 39 秒。無料枠は混雑で遅いことがある） */
+const BATCH_MAX_TOKENS = 16_000;
+const BATCH_TIMEOUT_MS = 240_000;
 
 function systemText(instructions: string, keyterms: string[], meetingContext: string): string {
   const ref = referenceBlock(keyterms, meetingContext);
@@ -55,6 +61,28 @@ export class GeminiTranslationProvider implements TranslationProviderAdapter {
     if (!translatedText) throw new GeminiError('unusable', S.gemini.noDraft, null, null, { model: res.model, usage: res.usage });
     return {
       translatedText,
+      model: res.model,
+      inputTokens: res.usage.inputTokens,
+      outputTokens: res.usage.outputTokens,
+      cacheReadTokens: res.usage.cacheReadInputTokens,
+    };
+  }
+
+  /** 記録のあとの翻訳（Phase 2 / Step 8-C）。選んだモデル 1 回 */
+  async translateBatch(params: BatchParams): Promise<BatchResult> {
+    const res = await generateContent({
+      apiKey: params.apiKey,
+      model: params.model,
+      systemText: systemText(batchInstructions(params.targetLanguage), params.keyterms, params.meetingContext),
+      userText: refineUserText(params),
+      maxOutputTokens: BATCH_MAX_TOKENS,
+      thinkingLevel: params.model === GEMINI_DRAFT_MODEL ? 'MINIMAL' : 'LOW',
+      timeoutMs: BATCH_TIMEOUT_MS,
+      signal: params.signal,
+      retryTimeout: false,
+    });
+    return {
+      translationBySegmentId: refinedBySegment(params, res.text),
       model: res.model,
       inputTokens: res.usage.inputTokens,
       outputTokens: res.usage.outputTokens,

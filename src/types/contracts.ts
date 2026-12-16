@@ -101,6 +101,11 @@ export interface AppSettings {
   meetingContext: string;
   audio: AudioVadConfig;
   opusRefinement: OpusRefinementConfig;
+  /**
+   * 記録のあとの翻訳（「この会議を翻訳」）で最後に選んだモデル（Phase 2 / Step 8-C で追加。既定 ''）。
+   * 空・キーのない方式のモデルなら、使える方式の最初のモデルにする（batchTranslator.ts の BATCH_MODELS）
+   */
+  batchTranslationModel: string;
   ui: {
     displayMode: DisplayMode;
     fontSize: FontSize;
@@ -372,9 +377,43 @@ export interface TranslationProviderAdapter {
     outputTokens: number;
     cacheReadTokens: number;
   }>;
+
+  /**
+   * 記録のあとで、発言をまとめて訳す（Phase 2 / Step 8-C で追加）。選んだモデルで 1 回で訳す（仮訳・仕上げの段はない）。
+   * ない方式（ブラウザ内蔵翻訳・デモ）では「この会議を翻訳」を使えない。
+   * 訳が返らなかった発言は translationBySegmentId に入れない（呼び出し側が抜けとして数える）
+   */
+  translateBatch?(params: {
+    apiKey: string;
+    model: string;
+    segments: Array<{ segmentId: string; speakerId: string; sourceLanguage: string; originalText: string }>;
+    targetLanguage: string;
+    keyterms: string[];
+    meetingContext: string;
+    recentContext: Array<{ speakerId: string; original: string; translation?: string }>;
+    signal: AbortSignal;
+  }): Promise<{
+    translationBySegmentId: Record<string, string>;
+    model: string;
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadTokens: number;
+  }>;
 }
 
 /** IndexedDB 永続化リポジトリ契約 */
+/** 記録のあとの翻訳の 1 回分（Phase 2 / Step 8-C で追加） */
+export interface TranslationBatch {
+  /** 翻訳先の言語（会議の targetLanguage もこれに変える） */
+  targetLanguage: string;
+  /** 先に、会議の今の訳をすべて消すか（別の言語で訳し直すときの 1 回目） */
+  clearExisting: boolean;
+  segments: Array<{
+    segmentId: string;
+    result: { kind: 'translated'; text: string; model: string } | { kind: 'skipped' } | { kind: 'failed'; message: string };
+  }>;
+}
+
 export interface SessionRepository {
   createSession(title: string, targetLanguage: string): Promise<MeetingSession>;
   appendCommittedSegment(sessionId: string, segment: UtteranceSegment): Promise<SpeakerTurnBlock>;
@@ -388,6 +427,11 @@ export interface SessionRepository {
       >
     >
   ): Promise<void>;
+  /**
+   * 記録のあとの翻訳の 1 回分を、1 つのトランザクションで保存する（Phase 2 / Step 8-C で追加）。
+   * 見つからない発言の分は飛ばす
+   */
+  saveTranslations(sessionId: string, batch: TranslationBatch): Promise<void>;
   updateUsage(sessionId: string, usage: SessionUsageMetrics): Promise<void>;
   /** 音声ファイルから作った会議を、発言も含めて一度に保存する（Phase 2 / Step 8-A で追加。途中までの会議を残さない） */
   saveImportedSession(session: MeetingSession): Promise<void>;

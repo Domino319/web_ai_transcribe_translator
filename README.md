@@ -17,7 +17,7 @@ Web 会議の声を、話者ごとに、どの言語でもその場で文字起�
 | API キー | ブラウザの localStorage にだけ保存 | `src/settings/` |
 | 会議の記録 | ブラウザの IndexedDB にだけ保存 | `src/storage/indexedDbSessionRepository.ts` |
 | 会議の音声 | ブラウザから ElevenLabs に直接（WebSocket） | `src/stt/elevenLabsScribeAdapter.ts` |
-| 文字起こしした文（翻訳 ON のとき） | ブラウザから Anthropic に直接 | `src/translation/anthropicClient.ts` |
+| 文字起こしした文（翻訳を使うとき） | ブラウザから Anthropic か Google（選んだほう）に直接 | `src/translation/anthropicClient.ts`・`geminiClient.ts` |
 | ElevenLabs のキー（一時トークンの発行のときだけ） | 運営者の Cloudflare Worker を通って ElevenLabs へ。保存・ログ出力はしない | `src/worker/index.ts` |
 
 - サーバー（Cloudflare Workers）がするのは、ElevenLabs の単回利用トークンの発行の中継だけです。データベース（D1・KV・R2・Durable Objects）は使っていません（`wrangler.jsonc`）。

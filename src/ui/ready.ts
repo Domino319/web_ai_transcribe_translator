@@ -83,8 +83,8 @@ export function initReady(opts: {
       file.disabled = readOnly || busy;
       filePhone.disabled = readOnly || busy;
       demo.disabled = readOnly || busy;
-      // 記録できない端末で使えるのはファイルの文字起こしだけで、翻訳はしないので勧めない
-      addKey.hidden = hasTranslationKey || !canRecord;
+      // 記録できない端末でも、音声ファイルの会議をあとから翻訳できる（Phase 2 / Step 8-C）
+      addKey.hidden = hasTranslationKey;
       addKey.disabled = readOnly;
       for (const b of [record, file, filePhone, demo, addKey]) b.title = readOnly ? readOnlyNote : '';
     },

@@ -43,7 +43,7 @@ export function initWelcome(opts: {
     if (!opts.onLanguageChange(selectedLanguage(language))) language.value = opts.getLanguage();
   });
 
-  const steps = opts.canRecord ? T.steps : [T.steps[0], T.fileStep];
+  const steps = opts.canRecord ? T.steps : [T.steps[0], T.fileStep, T.steps[2]];
   root.replaceChildren(
     h(
       'div',

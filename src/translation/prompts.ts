@@ -8,6 +8,7 @@ import type { TranslationProviderAdapter } from '../types/contracts';
 
 export type DraftParams = Parameters<TranslationProviderAdapter['translateDraft']>[0];
 export type RefineParams = Parameters<TranslationProviderAdapter['refineSegments']>[0];
+export type BatchParams = Parameters<NonNullable<TranslationProviderAdapter['translateBatch']>>[0];
 type ContextLine = DraftParams['recentContext'][number];
 
 /** 翻訳先として設定画面で選べる言語（index.html の #set-target）の英語名 */
@@ -73,6 +74,18 @@ Output exactly one line per segment in this format, and nothing else:
 where N is the segment's id.`;
 }
 
+/** 記録のあとの翻訳（まとめて訳す。Phase 2 / Step 8-C）の指示。仕上げと同じ出力の形にし、仮訳がない前提にする */
+export function batchInstructions(target: string): string {
+  return `You are an expert meeting interpreter. You translate the transcript of a finished meeting into ${languageLabel(target)}.
+${COMMON_RULES}
+Each <segment> holds one utterance (<source>). Consecutive segments form one conversation: use them, and <recent_context> if present, to resolve ambiguity, fix obvious recognition errors, and keep terminology consistent. Do not translate <recent_context>.
+Translate each segment separately and keep its meaning within that segment. Do not merge, split, drop, or reorder segments. Translate short replies and cut-off fragments too.
+Always write the translations in ${languageLabel(target)}. If a segment is already in ${languageLabel(target)}, output it unchanged.
+Output exactly one line per segment in this format, and nothing else:
+<t id="N">translation</t>
+where N is the segment's id.`;
+}
+
 export function contextBlock(lines: ContextLine[]): string {
   if (lines.length === 0) return '';
   const body = lines
@@ -101,7 +114,7 @@ export function draftUserText(params: DraftParams): string {
 }
 
 /** 仕上げの user メッセージ（直近の文脈・発言の並び・最後の指示）。発言の id は 1 から順 */
-export function refineUserText(params: RefineParams): string {
+export function refineUserText(params: Pick<RefineParams, 'segments' | 'recentContext' | 'targetLanguage'>): string {
   const segments = params.segments
     .map(
       (s, i) =>
@@ -117,7 +130,7 @@ export function refineUserText(params: RefineParams): string {
 }
 
 /** 仕上げの出力（<t id="N">…</t>）を、発言の segmentId ごとの訳文にする */
-export function refinedBySegment(params: RefineParams, text: string): Record<string, string> {
+export function refinedBySegment(params: Pick<RefineParams, 'segments'>, text: string): Record<string, string> {
   const parsed = parseRefined(text);
   const out: Record<string, string> = {};
   params.segments.forEach((s, i) => {

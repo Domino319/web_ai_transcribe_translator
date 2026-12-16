@@ -56,6 +56,7 @@ export function createDefaultSettings(uiLanguage: UiLanguage = 'ja'): AppSetting
       contextWindowBlocks: 6,
       enablePromptCaching: true,
     },
+    batchTranslationModel: '',
     ui: { displayMode: 'dual', fontSize: 'md', language: 'auto' },
   };
 }
@@ -125,6 +126,8 @@ export function normalizeSettings(raw: unknown): AppSettings {
       contextWindowBlocks: num(opus.contextWindowBlocks, d.opusRefinement.contextWindowBlocks),
       enablePromptCaching: bool(opus.enablePromptCaching, d.opusRefinement.enablePromptCaching),
     },
+    // Step 8-C より前に保存した設定にはない
+    batchTranslationModel: str(raw.batchTranslationModel, d.batchTranslationModel),
     ui: {
       displayMode: oneOf(ui.displayMode, DISPLAY_MODES, d.ui.displayMode),
       fontSize: oneOf(ui.fontSize, FONT_SIZES, d.ui.fontSize),

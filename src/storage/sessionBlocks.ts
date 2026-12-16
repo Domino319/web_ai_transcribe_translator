@@ -8,6 +8,7 @@ import type {
   RecordingPause,
   SessionRepository,
   SpeakerTurnBlock,
+  TranslationBatch,
   UtteranceSegment,
 } from '../types/contracts';
 import { S } from '../ui/strings';
@@ -132,6 +133,42 @@ export function applyTranslationPatch(
   return found.block;
 }
 
+/**
+ * 記録のあとの翻訳の 1 回分を会議に反映する（`session` を破壊的に更新。Phase 2 / Step 8-C）。見つからない発言は飛ばす。
+ * @returns 変わったブロック
+ */
+export function applyTranslationBatch(session: MeetingSession, batch: TranslationBatch): SpeakerTurnBlock[] {
+  const results = new Map(batch.segments.map((s) => [s.segmentId, s.result]));
+  const changed: SpeakerTurnBlock[] = [];
+  for (const block of session.blocks) {
+    let touched = batch.clearExisting;
+    for (const s of block.segments) {
+      const r = results.get(s.segmentId);
+      if (!r && !batch.clearExisting) continue;
+      touched = true;
+      delete s.draftTranslation;
+      delete s.refinedTranslation;
+      delete s.translationError;
+      s.translationStatus = 'off';
+      if (s.modelsUsed) s.modelsUsed = { stt: s.modelsUsed.stt };
+      if (r?.kind === 'translated') {
+        s.refinedTranslation = r.text;
+        s.translationStatus = 'refined';
+        s.modelsUsed = { stt: s.modelsUsed?.stt ?? '', refine: r.model };
+      } else if (r?.kind === 'skipped') {
+        s.translationStatus = 'skipped';
+      } else if (r?.kind === 'failed') {
+        s.translationStatus = 'error';
+        s.translationError = r.message;
+      }
+    }
+    if (touched) changed.push(block);
+  }
+  // 訳が 1 件も入らない回（失敗の印だけなど）では、今ある訳の言語を変えない
+  if (batch.clearExisting || batch.segments.some((s) => s.result.kind === 'translated')) session.targetLanguage = batch.targetLanguage;
+  return changed;
+}
+
 /** 翻訳の途中でページが閉じられ、完了しないまま保存された発話を確定状態へ直す（`blocks` を破壊的に更新） */
 export function settleInterruptedTranslations(blocks: SpeakerTurnBlock[]): void {
   for (const segment of blocks.flatMap((b) => b.segments)) {
@@ -151,7 +188,7 @@ export function countSegments(blocks: SpeakerTurnBlock[]): number {
 }
 
 /** 訳文（仮訳・精製した訳）があるか */
-function hasTranslationText(segment: UtteranceSegment): boolean {
+export function hasTranslationText(segment: UtteranceSegment): boolean {
   return [segment.refinedTranslation, segment.draftTranslation].some((t) => t !== undefined && t.trim() !== '');
 }
 

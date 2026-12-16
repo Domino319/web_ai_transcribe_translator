@@ -12,6 +12,7 @@ import type {
   SessionRepository,
   SessionUsageMetrics,
   SpeakerTurnBlock,
+  TranslationBatch,
   UtteranceSegment,
 } from '../types/contracts';
 import { createEmptyUsage } from '../storage/indexedDbSessionRepository';
@@ -20,6 +21,7 @@ import {
   normalizeSpeakerName,
   setSpeakerName,
   appendSegmentToBlocks,
+  applyTranslationBatch,
   applyTranslationPatch,
   findSegment,
   settleInterruptedTranslations,
@@ -66,11 +68,13 @@ export const CREATE_WAIT_MS = 2000;
 type PendingWrite =
   | { type: 'segment'; segment: UtteranceSegment }
   | { type: 'translation'; segmentId: string; patch: SegmentTranslationPatch }
+  /** 記録のあとの翻訳の 1 回分（Phase 2 / Step 8-C） */
+  | { type: 'translations'; batch: TranslationBatch }
   | { type: 'title'; title: string }
   | { type: 'pause'; pause: RecordingPause }
   | { type: 'speaker'; speakerId: string; name: string };
 
-/** このページで開始した会議の保存状態 */
+/** このページで開始した会議（と、記録のあとで翻訳した会議）の保存状態 */
 interface SessionSave {
   title: string;
   targetLanguage: string;
@@ -88,6 +92,11 @@ interface SessionSave {
   creating: Promise<MeetingSession> | null;
   /** 音声ファイルから作った、まだ保存していない会議（Phase 2 / Step 8-A）。createSession の代わりに、これを一度に保存する */
   imported: MeetingSession | null;
+  /**
+   * 履歴から開いた会議を、記録のあとの翻訳のために登録したもの（Phase 2 / Step 8-C）。
+   * このページで記録した会議と違い、リアルタイムの翻訳は進行していない
+   */
+  adopted: boolean;
 }
 
 export class SessionController {
@@ -231,6 +240,7 @@ export class SessionController {
         else if (write?.type === 'title') await this.repo.updateTitle(save.storedId, write.title);
         else if (write?.type === 'pause') await this.repo.addPause(save.storedId, write.pause);
         else if (write?.type === 'speaker') await this.repo.renameSpeaker(save.storedId, write.speakerId, write.name);
+        else if (write?.type === 'translations') await this.repo.saveTranslations(save.storedId, write.batch);
         else if (write) await this.repo.updateSegmentTranslation(save.storedId, write.segmentId, write.patch);
         else if (usage) await this.repo.updateUsage(save.storedId, usage);
       } catch (e) {
@@ -370,6 +380,7 @@ export class SessionController {
       discarded: false,
       creating,
       imported: null,
+      adopted: false,
     });
     if (creating) void this.save();
     // リポジトリが返したオブジェクトと共有しないよう複製して保持する
@@ -398,6 +409,7 @@ export class SessionController {
       discarded: false,
       creating: null,
       imported: structuredClone(session),
+      adopted: false,
     });
     this._session = session;
     this._mode = 'viewing';
@@ -449,7 +461,7 @@ export class SessionController {
     const found = this.findSaveByStoredId(sessionId);
     if (found) this.applyUnsaved(session, ...found);
     // 以前のページで中断された翻訳は完了しないため、「翻訳中…」のまま残さない
-    else if (settleInterrupted) settleInterruptedTranslations(session.blocks);
+    if ((!found || found[1].adopted) && settleInterrupted) settleInterruptedTranslations(session.blocks);
     return session;
   }
 
@@ -466,6 +478,8 @@ export class SessionController {
         addPauseTo(session, write.pause);
       } else if (write.type === 'speaker') {
         setSpeakerName(session, write.speakerId, write.name);
+      } else if (write.type === 'translations') {
+        applyTranslationBatch(session, write.batch);
       } else {
         applyTranslationPatch(session.blocks, write.segmentId, write.patch);
       }
@@ -584,6 +598,43 @@ export class SessionController {
       if (block) this.emit({ type: 'block', block, newSegment: false });
     }
     this.enqueueWrite(sessionId, { type: 'translation', segmentId, patch: structuredClone(patch) });
+  }
+
+  /**
+   * 表示中の会議に、記録のあとの翻訳を書き込めるようにする（Phase 2 / Step 8-C）。
+   * 料金をかけて作った訳なので、保存に失敗しても捨てず、発言と同じ書き込みの列で再試行する。
+   * 履歴から開いた会議は、ここでその列に登録する。
+   * @returns 書き込みに使う ID。記録中・デモ・会議を表示していないときは null
+   */
+  beginTranslating(): string | null {
+    const session = this._session;
+    if (!session || this._mode !== 'viewing' || this.isEphemeral) return null;
+    const id = session.sessionId;
+    if (this.saves.has(id)) return id;
+    const own = this.findSaveByStoredId(id);
+    if (own) return own[0];
+    this.saves.set(id, {
+      title: session.title,
+      targetLanguage: session.targetLanguage,
+      storedId: id,
+      writes: [],
+      usage: null,
+      deleted: false,
+      discarded: false,
+      creating: null,
+      imported: null,
+      adopted: true,
+    });
+    return id;
+  }
+
+  /** 記録のあとの翻訳の 1 回分を表示し、保存する（Phase 2 / Step 8-C）。sessionId は beginTranslating の値 */
+  applyTranslations(sessionId: string, batch: TranslationBatch): void {
+    const session = this.shownSession(sessionId);
+    if (session) {
+      for (const block of applyTranslationBatch(session, batch)) this.emit({ type: 'block', block, newSegment: false });
+    }
+    this.enqueueWrite(sessionId, { type: 'translations', batch: structuredClone(batch) });
   }
 
   updateUsage(sessionId: string, usage: SessionUsageMetrics): void {

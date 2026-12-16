@@ -76,7 +76,7 @@ try {
 
   console.log('\n--- 1. ようこそ画面とキーの設定');
   const steps = await ev(`[...document.querySelectorAll('.welcome-step h2')].map((x) => x.textContent)`);
-  check('手順は、キーと音声ファイルの 2 つ（会議の共有・翻訳は出さない）', steps.length === 2 && steps[1].includes('音声ファイル'), steps.join(' / '));
+  check('手順は、キー・音声ファイル・翻訳（任意）の 3 つ（会議の共有は出さない）', steps.length === 3 && steps[1].includes('音声ファイル'), steps.join(' / '));
   check('ようこそ画面が横にはみ出さない', await fits());
   await shot('1-welcome');
   await click('welcome-set-key');
@@ -95,7 +95,7 @@ try {
   await navigate();
   await waitFor(`!document.getElementById('btn-settings').disabled`, 15_000, '主タブ');
   check('「音声ファイルを文字起こし」を押せる', (await visible('ready-file-phone')) && !(await ev(`document.getElementById('ready-file-phone').disabled`)));
-  check('記録・翻訳のキーの追加は出さない', !(await visible('ready-record')) && !(await visible('btn-record')) && !(await visible('ready-file')) && !(await visible('ready-add-translation')));
+  check('記録は出さず、翻訳のキーの追加は出す', !(await visible('ready-record')) && !(await visible('btn-record')) && !(await visible('ready-file')) && (await visible('ready-add-translation')));
   const ready = await text('#ready');
   check('記録できないこと・iPhone の保存の期限を書く', ready.includes('スマートフォンでは記録できません') && ready.includes('7 日分'));
   check('記録の前の画面が横にはみ出さない', await fits());

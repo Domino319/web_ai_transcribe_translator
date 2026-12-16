@@ -6,6 +6,42 @@
  * @security message にはキーを含めない（サーバーが返したエラーの説明だけを使う）。
  */
 
+/** 待つ。取り消されたらすぐ終わる（再試行の前の待ち。Claude・Gemini で共通） */
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const done = (): void => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', done, { once: true });
+  });
+}
+
+/**
+ * 時間切れと取り消しのどちらでも止まる AbortController（Claude・Gemini で共通。Phase 2 / Step 8-C）。
+ * 応答を読み終わったら cleanUp を呼ぶ
+ */
+export function timeoutController(timeoutMs: number, signal?: AbortSignal): { controller: AbortController; cleanUp: () => void } {
+  const controller = new AbortController();
+  const abort = (): void => controller.abort();
+  const timer = setTimeout(abort, timeoutMs);
+  if (signal?.aborted) abort();
+  else signal?.addEventListener('abort', abort, { once: true });
+  return {
+    controller,
+    cleanUp: () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
+    },
+  };
+}
+
 /** 失敗の種類（翻訳層の扱いを決める） */
 export type TranslationErrorKind =
   /** キー不正・失効・権限・支払い・支出上限・リクエスト不正など。同じキーで何度送っても直らない */

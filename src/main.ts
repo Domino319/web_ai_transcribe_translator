@@ -22,6 +22,7 @@ import type {
   UtteranceSegment,
 } from './types/contracts';
 import { buildFileSession } from './app/fileSession';
+import { planTranslation, type TranslationPlan } from './app/sessionTranslation';
 import { SessionController } from './app/sessionController';
 import { acquireSources, Recorder, releaseSources, type AcquiredSources } from './app/recorder';
 import { claimPrimaryTab } from './app/tabLock';
@@ -49,7 +50,7 @@ import {
 } from './settings/settingsStore';
 import { copySessionMarkdown, downloadAllSessionsJson, downloadSessionJson, downloadSessionMarkdown } from './storage/exporters';
 import { createEmptyUsage, IndexedDbSessionRepository } from './storage/indexedDbSessionRepository';
-import { countSegments } from './storage/sessionBlocks';
+import { countSegments, hasTranslationText } from './storage/sessionBlocks';
 import { FileTranscribeCancelled, FileTranscribeError, transcribeFile, usableKeyterms } from './stt/fileTranscriber';
 import { AudioMonitorView } from './ui/audioMonitor';
 import { Banners } from './ui/banners';
@@ -61,6 +62,7 @@ import { languageName } from './ui/historyFormat';
 import { initKeyPanel } from './ui/keyPanel';
 import { initMenu } from './ui/menu';
 import { initReady } from './ui/ready';
+import { initSessionTranslate, type SessionTranslateResult } from './ui/sessionTranslate';
 import { initSettingsModal } from './ui/settingsModal';
 import { S, UI_LANG } from './ui/strings';
 import { initWelcome } from './ui/welcome';
@@ -68,6 +70,7 @@ import { Timeline } from './ui/timeline';
 import { AnthropicTranslationProvider } from './translation/anthropicTranslationProvider';
 import { GeminiTranslationProvider } from './translation/geminiTranslationProvider';
 import { BrowserTranslationProvider, type TranslatorPair } from './translation/browserTranslationProvider';
+import { BATCH_MODELS, estimateBatchCostUsd, translateBatches } from './translation/batchTranslator';
 import { sttCostUsd, sttFileCostUsd } from './translation/pricing';
 import { TranslationEngine } from './translation/translationEngine';
 import { formatDateTime, formatDuration, sessionClock } from './utils/format';
@@ -100,6 +103,7 @@ const el = {
   sessionTitleInput: byId('session-title-input', HTMLInputElement),
   sessionStats: byId('session-stats', HTMLSpanElement),
   translationNote: byId('translation-note', HTMLSpanElement),
+  btnTranslateSession: byId('btn-translate-session', HTMLButtonElement),
   btnCloseView: byId('btn-close-view', HTMLButtonElement),
   timeline: byId('timeline', HTMLDivElement),
   timelineList: byId('timeline-list', HTMLDivElement),
@@ -155,6 +159,7 @@ function applyStaticText(): void {
   el.demoSetKey.textContent = S.demo.setKey;
   el.sessionTitle.title = S.sessionBar.renameTitle;
   el.sessionTitleInput.setAttribute('aria-label', S.sessionBar.renameLabel);
+  el.btnTranslateSession.title = S.sessionBar.translateTitle;
   el.btnCloseView.textContent = S.sessionBar.closeView;
   el.audioGroup.setAttribute('aria-label', S.header.audioGroup);
   el.btnMic.title = S.header.micTitle;
@@ -286,6 +291,11 @@ let recordEngine: TranslationEngine | null = null;
 let dummyEngine: TranslationEngine | null = null;
 /** デモの表示モード（デモでは翻訳を ON にして見せる。保存済みの表示設定は変えない） */
 let demoDisplayMode: DisplayMode = 'dual';
+/**
+ * 翻訳が OFF のとき・音声ファイルの会議で、保存した訳を見るための表示モード（Phase 2 / Step 8-C）。
+ * 見るだけなので料金はかからず、保存済みの設定も変えない。会議を開くたびに設定の表示モードに戻す
+ */
+let savedDisplayMode: DisplayMode = 'dual';
 /** 記録の経過時間の表示を更新するタイマー（記録中のみ） */
 let elapsedTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -324,6 +334,8 @@ function applySettings(next: AppSettings): void {
   settings = next;
   applySettingsToUi();
   updateView();
+  // 翻訳先を変えると「この会議を翻訳」のボタンも変わる（Phase 2 / Step 8-C）
+  updateSessionBar();
 }
 
 // 閲覧専用のタブは、主タブで保存された設定（API キー等）を取り込む。翻訳 ON/OFF と表示設定はこのタブの値を保つ
@@ -377,6 +389,17 @@ function applySettingsToUi(): void {
   recorder?.updateAudioConfig(audio);
 }
 
+/**
+ * 保存した訳を、翻訳の設定と関係なく見ているか（Phase 2 / Step 8-C）:
+ * 記録の終わった会議に訳があり、音声ファイルの会議か、翻訳が OFF・キー未設定のとき
+ */
+function viewsSavedTranslation(): boolean {
+  const s = controller.session;
+  if (!s || controller.mode !== 'viewing' || controller.isEphemeral) return false;
+  if (!s.source && isTranslationEffective(settings)) return false;
+  return s.blocks.some((b) => b.segments.some(hasTranslationText));
+}
+
 /** 翻訳先の言語の名前（画面の言語で。「日本語」「英語」） */
 function targetLanguageName(code: string): string {
   try {
@@ -394,16 +417,18 @@ function applyTranslationControls(): void {
   const demo = controller.isEphemeral;
   const view = viewSettings();
   const effective = isTranslationEffective(view, demo);
-  // 音声ファイルから作った会議は翻訳しないので、表示は原文のみにする（翻訳の設定は変えない。Phase 2 / Step 8-A）
+  // 音声ファイルから作った会議はリアルタイムの翻訳をしないので、訳がなければ原文のみにする（翻訳の設定は変えない。Phase 2 / Step 8-A）
   const fromFile = controller.session?.source !== undefined;
-  const displayMode = fromFile ? 'original_only' : effectiveDisplayMode(view, demo);
+  // 保存した訳があれば、翻訳が OFF でも 3 つの表示を選べる（Phase 2 / Step 8-C）
+  const saved = viewsSavedTranslation();
+  const displayMode = saved ? savedDisplayMode : fromFile ? 'original_only' : effectiveDisplayMode(view, demo);
 
   // 音声ファイルの会議では、翻訳していないのに「ON」と見えないようにする（設定は変えない）
   el.btnTranslation.textContent = demo ? S.header.translationDemo : S.header.translation(effective && !fromFile);
   el.btnTranslation.setAttribute('aria-pressed', String(effective && !fromFile));
   el.btnTranslation.disabled = demo || fromFile;
   el.btnTranslation.title = fromFile
-    ? S.sessionBar.fileSession
+    ? S.header.translationFileTitle
     : demo
     ? S.header.translationDemoTitle
     : hasTranslationKey(settings)
@@ -414,16 +439,19 @@ function applyTranslationControls(): void {
 
   for (const b of displayButtons) {
     const mode = oneOf(b.dataset.display, DISPLAY_MODES, 'original_only');
-    b.disabled = (!effective || fromFile) && mode !== 'original_only';
+    b.disabled = !saved && (!effective || fromFile) && mode !== 'original_only';
     b.classList.toggle('active', mode === displayMode);
     if (mode === 'original_only') b.title = effective && !demo && !fromFile ? S.header.originalOnlyTitle : '';
   }
 
   const T = S.sessionBar;
+  const savedLanguage = targetLanguageName(controller.session?.targetLanguage ?? settings.targetLanguage);
   if (fromFile) {
-    el.translationNote.textContent = T.fileSession;
+    el.translationNote.textContent = saved ? T.fileSessionTranslated(savedLanguage) : T.fileSession;
   } else if (demo) {
     el.translationNote.textContent = '';
+  } else if (saved) {
+    el.translationNote.textContent = T.savedTranslation(savedLanguage);
   } else if (settings.translationMode !== 'off' && !hasTranslationKey(settings)) {
     el.translationNote.textContent = settings.translationProvider === 'browser' ? T.translationUnsupported : T.translationNoKey;
   } else if (!effective || settings.translationMode === 'off') {
@@ -529,6 +557,7 @@ function updateSessionBar(): void {
       // ブラウザ内蔵翻訳は費用に入らない（docs/phase2_step7_plan.md §3-3。監査 W-4）
       (settings.translationProvider === 'browser' ? `${T.separator}${T.browserFree}` : '');
   }
+  updateTranslateButton();
   el.btnCloseView.hidden = mode !== 'viewing';
   // デモの会話は書き出さない（保存しない会話のため）
   const noSession = !s || demo;
@@ -536,6 +565,31 @@ function updateSessionBar(): void {
   el.btnExportJson.disabled = noSession;
   el.btnExportMd.disabled = noSession;
   el.btnCopyMd.disabled = noSession;
+}
+
+/**
+ * 表示中の会議で、あとから翻訳する発言（Phase 2 / Step 8-C）。
+ * 記録中・デモ・閲覧専用のタブ・発言のない会議では null
+ */
+function translationPlan(): TranslationPlan | null {
+  const s = currentSession();
+  if (!s || controller.mode !== 'viewing' || controller.isEphemeral || readOnly || s.blocks.length === 0) return null;
+  const plan = planTranslation(s, settings.targetLanguage, settings.skipSameLanguage);
+  // 別の言語に訳し直すのは、記録中の翻訳が届き終わってから（あとから届いた前の言語の訳が混ざらないように）
+  return plan.replace && plan.pending ? null : plan;
+}
+
+/** 「この会議を翻訳」のボタン。訳がそろっている会議では出さない */
+function updateTranslateButton(): void {
+  const T = S.sessionBar;
+  const plan = translationPlan();
+  el.btnTranslateSession.hidden = !plan || (plan.items.length === 0 && plan.hasTranslation);
+  if (!plan) return;
+  el.btnTranslateSession.textContent = plan.replace
+    ? T.translateAgain(targetLanguageName(settings.targetLanguage))
+    : plan.hasTranslation
+      ? T.translateRest(plan.items.length)
+      : T.translateSession;
 }
 
 function beginRename(): void {
@@ -571,6 +625,7 @@ el.sessionTitleInput.addEventListener('blur', () => endRename(true));
 controller.subscribe((e) => {
   switch (e.type) {
     case 'reset':
+      savedDisplayMode = settings.ui.displayMode;
       // 表示を切り替えたらタイトルの入力をやめる（別の会議の名前にしないため）
       endRename(false);
       timeline.reset(
@@ -1096,6 +1151,113 @@ function chooseAudioFile(): void {
   if (canImportFile() && !fileImport.busy) fileImport.choose();
 }
 
+// ------------------------------------------------------------------ 記録のあとの翻訳（Phase 2 / Step 8-C）
+
+/** キーのあるモデル。今の翻訳の方式のものを先に並べる */
+function batchModels(): typeof BATCH_MODELS {
+  const hasKey = { anthropic: settings.apiKeys.anthropicApiKey.trim() !== '', gemini: settings.apiKeys.geminiApiKey.trim() !== '', browser: false };
+  const usable = BATCH_MODELS.filter((m) => hasKey[m.provider]);
+  const preferred = usable.filter((m) => m.provider === settings.translationProvider);
+  return [...preferred, ...usable.filter((m) => !preferred.includes(m))];
+}
+
+/**
+ * 表示中の会議を翻訳し、訳せた分から保存・表示する。文字起こしの記録には触らない。
+ * パネルはモーダルなので、途中で会議を切り替えることはない。切り替わっても、保存は元の会議に行う
+ */
+async function runSessionTranslation(
+  model: string,
+  hooks: { signal: AbortSignal; onProgress: (done: number, total: number) => void }
+): Promise<SessionTranslateResult> {
+  const session = controller.session;
+  const plan = translationPlan();
+  const entry = batchModels().find((m) => m.model === model);
+  const sessionId = plan && entry ? controller.beginTranslating() : null;
+  if (!session || !plan || !entry || sessionId === null) return { missing: 0, error: null, cancelled: true };
+  if (settings.batchTranslationModel !== model) setSettings({ ...settings, batchTranslationModel: model });
+
+  // 履歴から開いた会議では、これまでの使用量に足していく（0 から数え直さない）
+  if (!liveUsage.has(sessionId)) liveUsage.set(sessionId, { ...session.usage });
+  const provider = entry.provider === 'gemini' ? geminiTranslator : anthropicTranslator;
+  const targetLanguage = settings.targetLanguage;
+  // 前の言語の訳は、新しい訳が最初に届いたときに消す（1 件も訳せなかったら残す）
+  let first = true;
+  let done = 0;
+  const r = await translateBatches({
+    all: plan.all,
+    items: plan.items,
+    provider,
+    apiKey: entry.provider === 'gemini' ? settings.apiKeys.geminiApiKey : settings.apiKeys.anthropicApiKey,
+    model,
+    targetLanguage,
+    keyterms: settings.keyterms,
+    meetingContext: settings.meetingContext,
+    signal: hooks.signal,
+    onBatch: (translations) => {
+      const entries = Object.entries(translations);
+      // 訳が横に並ぶと行の高さが変わる。読んでいる位置を保つため、最下部への追従は止める
+      if (first) timeline.pauseFollow();
+      controller.applyTranslations(sessionId, {
+        targetLanguage,
+        clearExisting: first && plan.replace,
+        segments: [
+          ...(first ? plan.skipIds.map((segmentId) => ({ segmentId, result: { kind: 'skipped' as const } })) : []),
+          ...entries.map(([segmentId, text]) => ({ segmentId, result: { kind: 'translated' as const, text, model } })),
+        ],
+      });
+      if (first && savedDisplayMode === 'original_only') savedDisplayMode = 'dual';
+      if (first) applyTranslationControls();
+      first = false;
+      done += entries.length;
+      hooks.onProgress(done, plan.items.length);
+    },
+    onUsage: (u) => {
+      const draft = model === provider.models.draft;
+      addUsage(sessionId, {
+        estimatedCostUsd: u.costUsd,
+        // 仮訳の段のモデルにはキャッシュ読み込みの欄がない（リアルタイムの翻訳と同じ。費用には入っている）
+        ...(draft
+          ? { haikuInputTokens: u.inputTokens, haikuOutputTokens: u.outputTokens }
+          : { opusInputTokens: u.inputTokens, opusOutputTokens: u.outputTokens, opusCacheReadTokens: u.cacheReadTokens }),
+      });
+    },
+  });
+  // 最後まで送っても訳が返らなかった発言に印を付ける。置き換えで 1 件も訳せなかったときは、前の訳を残すので付けない
+  if (r.error === null && !r.cancelled && r.missingIds.length > 0 && !(first && plan.replace)) {
+    controller.applyTranslations(sessionId, {
+      targetLanguage,
+      clearExisting: false,
+      segments: r.missingIds.map((segmentId) => ({ segmentId, result: { kind: 'failed', message: S.sessionTranslate.missingSegment } })),
+    });
+  }
+  // 使用量の保存は間引かれているので、終わったらすぐ保存する（直後にページを離れても確認が出ないように）
+  void controller.flush();
+  applyTranslationControls();
+  updateSessionBar();
+  return { missing: r.missingIds.length, error: r.error, cancelled: r.cancelled };
+}
+
+const sessionTranslate = initSessionTranslate({
+  phone: !canRecord,
+  models: batchModels,
+  selectedModel: () => settings.batchTranslationModel,
+  state: () => {
+    const plan = translationPlan();
+    const s = currentSession();
+    if (!plan || !s) return null;
+    return {
+      count: plan.items.length,
+      target: targetLanguageName(settings.targetLanguage),
+      replacing: plan.replace ? targetLanguageName(s.targetLanguage) : null,
+      withContext: settings.meetingContext.trim() !== '',
+    };
+  },
+  costUsd: (model) => estimateBatchCostUsd(translationPlan()?.items ?? [], model),
+  run: runSessionTranslation,
+  onOpenSettings: () => settingsModal.open({ section: 'keys', focus: 'translationKey' }),
+});
+el.btnTranslateSession.addEventListener('click', () => sessionTranslate.open());
+
 // ------------------------------------------------------------------ 表示の言語（Phase 2 / Step 6）
 
 /** 表示の言語を変えられるか。閲覧専用のタブは保存しない。記録中は、読み込み直すと記録が止まるので変えない（計画 §2 の 3） */
@@ -1311,6 +1473,8 @@ el.btnTranslation.addEventListener('click', () => {
 /** 翻訳を OFF にする。表示モードは変えない（ON に戻したとき、元の表示に戻る） */
 function turnTranslationOff(): void {
   if (settings.translationMode === 'off') return;
+  // 訳のある会議を見ているときも、OFF にしたら原文のみにする（訳は表示のボタンで見られる。Phase 2 / Step 8-C）
+  savedDisplayMode = 'original_only';
   if (!readOnly) saveLastOnMode(settings.translationMode);
   setSettings({ ...settings, translationMode: 'off' });
 }
@@ -1321,6 +1485,12 @@ for (const b of displayButtons) {
     // 翻訳が実効 OFF の間は強制「原文のみ」表示中なので、保存済みの表示モードを上書きしない（ON 復帰時に元のモードへ戻す）
     if (controller.isEphemeral) {
       demoDisplayMode = oneOf(b.dataset.display, DISPLAY_MODES, demoDisplayMode);
+      applyTranslationControls();
+      return;
+    }
+    // 保存した訳を見ているだけなら、翻訳の設定は変えない（Phase 2 / Step 8-C）
+    if (viewsSavedTranslation()) {
+      savedDisplayMode = oneOf(b.dataset.display, DISPLAY_MODES, savedDisplayMode);
       applyTranslationControls();
       return;
     }
@@ -1377,7 +1547,7 @@ el.btnCloseView.addEventListener('click', () => controller.close());
 window.addEventListener('beforeunload', (e) => {
   // デモは保存しないため、再生中でも確認しない
   // 音声ファイルの文字起こしの途中で離れると、料金だけかかって結果を失う（Phase 2 / Step 8-A）
-  if ((controller.mode !== 'live' || controller.isEphemeral) && !controller.hasPendingWrites() && !fileImport.busy) return;
+  if ((controller.mode !== 'live' || controller.isEphemeral) && !controller.hasPendingWrites() && !fileImport.busy && !sessionTranslate.busy) return;
   // 未保存データの保存を進めておく（離脱がキャンセルされた場合に保存が済むように）
   void controller.flush();
   e.preventDefault();

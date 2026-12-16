@@ -11,7 +11,7 @@
  *           エラーメッセージにはサーバーが返した error.message（キーを含まない）だけを使う。
  */
 import { S } from '../ui/strings';
-import { TranslationApiError, type BilledUsage, type PauseHint, type TokenUsage, type TranslationErrorKind } from './translationError';
+import { sleep, timeoutController, TranslationApiError, type BilledUsage, type PauseHint, type TokenUsage, type TranslationErrorKind } from './translationError';
 
 /** §6.6.6（2026-12-11 に読み直し・実測） */
 export const GEMINI_DRAFT_MODEL = 'gemini-3.5-flash-lite';
@@ -39,6 +39,10 @@ export interface GenerateRequest {
   maxOutputTokens: number;
   thinkingLevel: ThinkingLevel;
   timeoutMs: number;
+  /** 取り消し（記録のあとの翻訳。Phase 2 / Step 8-C） */
+  signal?: AbortSignal;
+  /** 時間切れでも送り直すか（既定 true）。まとめて送る翻訳は 1 回の料金が大きいので、二重にかけないよう false にする */
+  retryTimeout?: boolean;
 }
 
 export interface GenerateResponse {
@@ -74,7 +78,6 @@ function str(o: JsonObject, key: string): string | null {
   return typeof v === 'string' ? v : null;
 }
 
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 /** Google の形のエラーの中身 */
 interface GoogleError {
@@ -184,8 +187,12 @@ function hasInvalidHeaderChars(key: string): boolean {
 
 async function sendOnce(req: GenerateRequest): Promise<GenerateResponse> {
   if (hasInvalidHeaderChars(req.apiKey)) throw new GeminiError('fatal', S.gemini.keyInvalid(''), null, 'INVALID_KEY_CHARS');
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), req.timeoutMs);
+  const { controller, cleanUp } = timeoutController(req.timeoutMs, req.signal);
+  /** 時間切れ・取り消しの失敗。まとめて送る翻訳と取り消しは送り直さない */
+  const aborted = (): Error => {
+    const error = new GeminiError('transient', S.gemini.timeout(req.timeoutMs / 1000));
+    return req.signal?.aborted || req.retryTimeout === false ? error : new RetryableError(error, null);
+  };
   let res: Response;
   try {
     res = await fetch(`${BASE_URL}/models/${encodeURIComponent(req.model)}:generateContent`, {
@@ -195,21 +202,19 @@ async function sendOnce(req: GenerateRequest): Promise<GenerateResponse> {
       signal: controller.signal,
     });
   } catch (e) {
-    clearTimeout(timer);
-    const timedOut = e instanceof DOMException && e.name === 'AbortError';
-    throw new RetryableError(new GeminiError('transient', timedOut ? S.gemini.timeout(req.timeoutMs / 1000) : S.gemini.network), null);
+    cleanUp();
+    if (controller.signal.aborted) throw aborted();
+    throw new RetryableError(new GeminiError('transient', S.gemini.network), null);
   }
   let json: unknown = null;
   try {
     json = await res.json();
   } catch {
     // 本文を読んでいる途中に時間切れで止めたなら、時間切れ（再試行できる）として扱う
-    if (controller.signal.aborted) {
-      throw new RetryableError(new GeminiError('transient', S.gemini.timeout(req.timeoutMs / 1000)), null);
-    }
+    if (controller.signal.aborted) throw aborted();
     json = null;
   } finally {
-    clearTimeout(timer);
+    cleanUp();
   }
 
   if (!res.ok) {
@@ -261,7 +266,8 @@ export async function generateContent(req: GenerateRequest): Promise<GenerateRes
       if (!(e instanceof RetryableError)) throw e;
       const wait = e.retryAfter ?? BACKOFF_BASE_MS * 2 ** attempt;
       if (attempt >= MAX_RETRIES || wait > MAX_RETRY_AFTER_MS) throw withPauseIf429(e);
-      await sleep(wait);
+      await sleep(wait, req.signal);
+      if (req.signal?.aborted) throw e.error;
     }
   }
 }

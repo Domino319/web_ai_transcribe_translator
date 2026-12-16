@@ -115,7 +115,7 @@ const JA = {
         body: ['文字起こしした発言を翻訳します。Claude（Anthropic）か Gemini（Google）のキーを足すと、発言の横に訳文が並びます。あとからでも設定できます。'] satisfies RichText,
       },
     ],
-    /** 記録できない端末（スマートフォン）で、2 番目の手順の代わりに出す（Phase 2 / Step 8-B）。翻訳の手順は出さない（ファイルは翻訳しない） */
+    /** 記録できない端末（スマートフォン）で、2 番目の手順の代わりに出す（Phase 2 / Step 8-B） */
     fileStep: {
       title: '録音した音声ファイルを選んで、文字起こしする',
       body: ['録音アプリなどで録音したファイルを読み込みます。会議をその場で記録するには、パソコンの Chrome / Edge が必要です。'] satisfies RichText,
@@ -278,6 +278,7 @@ const JA = {
     translationNoKeyTitle: (provider: string): string => `${provider} の API キー未設定（クリックで設定を開く）`,
     translationUnsupportedTitle: 'このブラウザではブラウザ内蔵翻訳を使えません（クリックで設定を開く）',
     /** 翻訳の方式の短い名前（Phase 2 / Step 7-B） */
+    translationFileTitle: '音声ファイルの会議では、リアルタイムの翻訳は使いません。翻訳は「この会議を翻訳」で追加します',
     providerNames: { anthropic: 'Claude', gemini: 'Gemini', browser: 'ブラウザ内蔵翻訳' },
     displayModeGroup: '表示モード',
     displayModes: { dual: '原文+翻訳', translation_only: '翻訳のみ', original_only: '原文のみ' },
@@ -476,8 +477,16 @@ const JA = {
     providerMode: (provider: string, mode: string): string => `${provider}・${mode}`,
     translationOff: '翻訳: OFF（文字起こしのみ）',
     translationNoKey: '翻訳: キー未設定（原文のみ）',
-    /** 音声ファイルから作った会議を表示している（Phase 2 / Step 8-A） */
+    /** 音声ファイルから作った会議を表示している（Phase 2 / Step 8-A。訳があれば Step 8-C の文） */
     fileSession: '音声ファイルの文字起こし（翻訳なし・時刻は音声の先頭から）',
+    fileSessionTranslated: (lang: string): string => `音声ファイルの文字起こし（${lang}の訳あり・時刻は音声の先頭から）`,
+    /** 翻訳が OFF のまま、保存した訳を見ている（Phase 2 / Step 8-C） */
+    savedTranslation: (lang: string): string => `保存した訳を表示できます（${lang}）`,
+    /** 記録のあとの翻訳のボタン（Phase 2 / Step 8-C） */
+    translateSession: 'この会議を翻訳',
+    translateRest: (n: number): string => `残りを翻訳（${n}）`,
+    translateAgain: (lang: string): string => `${lang}に訳し直す`,
+    translateTitle: '文字起こしした発言を、あとからまとめて翻訳します。押すと料金の目安を出します（まだ送りません）',
     /** ブラウザ内蔵翻訳を選んだが、このブラウザで使えない（Phase 2 / Step 7-C） */
     translationUnsupported: '翻訳: このブラウザではブラウザ内蔵翻訳を使えません（原文のみ）',
     renameTitle: 'クリックでタイトルを変える',
@@ -556,7 +565,7 @@ const JA = {
       `音声の長さを読み取れませんでした。文字起こしの料金の目安: 1 時間あたり約 $${usdPerHour.toFixed(2)}${withKeyterms ? '（用語集の追加料金を含む）' : ''}`,
     notes: [
       'ファイルはこのブラウザから ElevenLabs に直接送ります。運営者のサーバーは通りません。料金は自分の ElevenLabs のアカウントにかかります（目安は 2026 年 12 月時点の単価）。',
-      '録音されている人の同意と、ファイルを使う権利を確かめてから始めてください。翻訳はしません。',
+      '録音されている人の同意と、ファイルを使う権利を確かめてから始めてください。翻訳が必要なら、文字起こしのあとに「この会議を翻訳」で追加できます。',
     ],
     start: '文字起こしを始める',
     retry: 'もう一度始める',
@@ -583,6 +592,35 @@ const JA = {
     errorUnreadable: 'ElevenLabs の応答を読み取れませんでした。',
     errorBusyHere: '記録またはデモの途中です。終わってから始めてください。',
     errorNoSpeech: '話し声が見つかりませんでした。記録は保存していません。',
+  },
+
+  /** 記録のあとの翻訳のパネル（Phase 2 / Step 8-C） */
+  sessionTranslate: {
+    title: 'この会議を翻訳',
+    summary: (n: number, lang: string): string => `${n} 件の発言を${lang}に翻訳します。翻訳先は設定で変えられます。`,
+    nothing: (lang: string): string => `${lang}に翻訳する発言はありません。ほかの言語に翻訳するときは、設定で翻訳先を変えてください。`,
+    replace: (lang: string): string => `この会議には${lang}の訳があります。始めると${lang}の訳は消え、新しい訳に置き換わります。`,
+    noKey: '翻訳には Claude（Anthropic）か Gemini（Google）の API キーが必要です。設定で追加してください。',
+    openSettings: '設定を開く',
+    model: '翻訳に使うモデル',
+    estimate: (usd: number): string => `翻訳の料金の目安: ${usd < 0.01 ? '$0.01 未満' : `約 $${usd.toFixed(2)}`}（2026 年 12 月時点の有料の単価で計算）`,
+    notes: [
+      '発言の文と話者の番号を、このブラウザから翻訳の会社に直接送ります。運営者のサーバーは通りません。料金は自分の API キーのアカウントにかかります。',
+      '記録中の翻訳の設定は変わりません。',
+    ],
+    contextNote: '設定の「会議の説明」も一緒に送ります。この会議と関係のない説明が入っていたら、先に直してください。',
+    start: '翻訳を始める',
+    resume: '残りを翻訳する',
+    close: '閉じる',
+    abort: '取り消す',
+    progress: (done: number, total: number): string => `翻訳しています… ${done} / ${total} 件`,
+    keepOpen: '終わるまで、このページを閉じないでください。訳せた分から順に保存します。',
+    keepOpenPhone: '終わるまで、画面を消したり、別のアプリやタブに移ったりしないでください。訳せた分から順に保存します。',
+    cancelled: '取り消しました。訳せた分は残っています。送信済みの分は料金がかかることがあります。',
+    failed: (message: string): string => `途中で止まりました: ${message}。訳せた分は残っています。`,
+    missing: (n: number): string => `${n} 件は訳が返ってきませんでした。もう一度試せます（その分の料金がかかります）。`,
+    /** 訳が返らなかった発言に付ける印の説明 */
+    missingSegment: '翻訳モデルから訳が返ってきませんでした',
   },
 
   /** 困ったときの帯（UX 案の画面 8）。黄: 翻訳だけの問題、赤: 文字起こし・音声の問題、灰: お知らせ（CLAUDE.md §4-C-4） */
@@ -1083,6 +1121,7 @@ const EN: Strings = {
     translationNoKeyTitle: (provider: string): string => `No ${provider} API key set (click to open settings)`,
     translationUnsupportedTitle: 'Browser translation is not available in this browser (click to open settings)',
     /** 翻訳の方式の短い名前（Phase 2 / Step 7-B） */
+    translationFileTitle: 'Live translation is not used for audio files. Use “Translate this meeting” to add a translation',
     providerNames: { anthropic: 'Claude', gemini: 'Gemini', browser: 'Browser translation' },
     displayModeGroup: 'Display mode',
     displayModes: { dual: 'Original + translation', translation_only: 'Translation only', original_only: 'Original only' },
@@ -1254,6 +1293,12 @@ const EN: Strings = {
     translationOff: 'Translation: OFF (transcription only)',
     translationNoKey: 'Translation: no key set (original only)',
     fileSession: 'Transcribed audio file (no translation; times count from the start of the audio)',
+    fileSessionTranslated: (lang: string): string => `Transcribed audio file (translated into ${lang}; times count from the start of the audio)`,
+    savedTranslation: (lang: string): string => `Saved translation available (${lang})`,
+    translateSession: 'Translate this meeting',
+    translateRest: (n: number): string => `Translate the rest (${n})`,
+    translateAgain: (lang: string): string => `Retranslate into ${lang}`,
+    translateTitle: 'Translate the transcribed lines afterwards. You will see an estimated cost first; nothing is sent yet',
     translationUnsupported: 'Translation: browser translation is not available in this browser (original only)',
     renameTitle: 'Click to rename',
     renameLabel: 'Meeting title',
@@ -1322,7 +1367,7 @@ const EN: Strings = {
       `Could not read the audio length. Estimated transcription cost: about $${usdPerHour.toFixed(2)} per hour${withKeyterms ? ' (including the glossary surcharge)' : ''}`,
     notes: [
       'The file goes directly from this browser to ElevenLabs, not through the operator’s servers. The cost is charged to your own ElevenLabs account (estimate based on prices as of December 2026).',
-      'Before you start, make sure the people recorded have consented and that you have the right to use the file. The text is not translated.',
+      'Before you start, make sure the people recorded have consented and that you have the right to use the file. If you need a translation, you can add it afterwards with “Translate this meeting”.',
     ],
     start: 'Start transcription',
     retry: 'Start again',
@@ -1347,6 +1392,33 @@ const EN: Strings = {
     errorUnreadable: 'Could not read the response from ElevenLabs.',
     errorBusyHere: 'A recording or the demo is in progress. Please start after it ends.',
     errorNoSpeech: 'No speech was found. Nothing was saved.',
+  },
+
+  sessionTranslate: {
+    title: 'Translate this meeting',
+    summary: (n: number, lang: string): string => `${plural(n, 'line', 'lines')} will be translated into ${lang}. You can change the target language in settings.`,
+    nothing: (lang: string): string => `There are no lines to translate into ${lang}. To translate into another language, change the target language in settings.`,
+    replace: (lang: string): string => `This meeting already has a translation in ${lang}. If you start, it will be deleted and replaced with the new one.`,
+    noKey: 'Translation needs a Claude (Anthropic) or Gemini (Google) API key. Please add one in settings.',
+    openSettings: 'Open settings',
+    model: 'Model',
+    estimate: (usd: number): string => `Estimated translation cost: ${usd < 0.01 ? 'under $0.01' : `about $${usd.toFixed(2)}`} (based on paid prices as of December 2026)`,
+    notes: [
+      'The text of each line and its speaker number go directly from this browser to the translation company, not through the operator’s servers. The cost is charged to the account of your own API key.',
+      'Your settings for translation during recording do not change.',
+    ],
+    contextNote: 'The “About the meeting” text in settings is sent too. If it describes a different meeting, please edit it first.',
+    start: 'Start translation',
+    resume: 'Translate the rest',
+    close: 'Close',
+    abort: 'Cancel',
+    progress: (done: number, total: number): string => `Translating… ${done} / ${total} lines`,
+    keepOpen: 'Please keep this page open until it finishes. Translated lines are saved as they arrive.',
+    keepOpenPhone: 'Until it finishes, keep the screen on and do not switch to another app or tab. Translated lines are saved as they arrive.',
+    cancelled: 'Cancelled. The lines already translated are kept. You may be charged for the part already sent.',
+    failed: (message: string): string => `Stopped partway: ${message}. The lines already translated are kept.`,
+    missing: (n: number): string => `No translation came back for ${plural(n, 'line', 'lines')}. You can try again (you will be charged for those lines).`,
+    missingSegment: 'The translation model returned no translation',
   },
 
   banners: {
