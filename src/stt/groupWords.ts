@@ -6,7 +6,7 @@
  * - 話者が変わった
  * - 文末のあとに 1.5 秒を超える間があいた、または文の途中でも 4 秒を超える間があいた（言いよどみでは区切らない）
  * - 文末で、40 文字を超えている、または文字の種類（日本語と英語など）が変わった
- * - 400 文字を超えた
+ * - 2,000 文字を超えた（句読点の付かない音声のための保険。airecorder の 400 文字は文の途中で切れるのでやめた。2026-12-16）
  */
 
 /** 応答の words の 1 つ（docs/api_spec_verified.md §6.8） */
@@ -36,11 +36,22 @@ const ABBREVIATIONS: ReadonlySet<string> = new Set([
 const PAUSE_AFTER_SENTENCE_S = 1.5;
 const PAUSE_ANYWHERE_S = 4;
 const SENTENCE_MIN_CHARS = 40;
-const MAX_CHARS = 400;
+const MAX_CHARS = 2000;
+/** 文末の記号のあとに付く、閉じる引用符・かっこ（「that's it.'"」「です。」」） */
+const CLOSERS = '"\'”’»)]」』）】';
+/** 引用のあとに文が続く印: 小文字（he said）、「と」「っ」（と言った・って） */
+const CONTINUES = /^[\p{Ll}\u3068\u3063]/u;
 
-/** 文末で終わっているか（「Mr.」などの略語は文末とみなさない） */
-function endsSentence(buf: string): boolean {
-  const s = buf.trimEnd();
+/**
+ * 文末で終わっているか（「Mr.」などの略語は文末とみなさない）。
+ * 引用の直後に文が続くとき（「"Really?" he said」「『はい。』と言った」）は、文末とみなさない
+ * @param next 次の単語
+ */
+function endsSentence(buf: string, next: string): boolean {
+  let s = buf.trimEnd();
+  const closed = s !== '' && CLOSERS.includes(s[s.length - 1]);
+  while (s !== '' && CLOSERS.includes(s[s.length - 1])) s = s.slice(0, -1);
+  if (closed && CONTINUES.test(next.trimStart())) return false;
   if (s === '' || !SENTENCE_END.includes(s[s.length - 1])) return false;
   return !ABBREVIATIONS.has(s.slice(s.lastIndexOf(' ') + 1).toLowerCase());
 }
@@ -88,7 +99,7 @@ export function groupWords(words: readonly FileWord[]): FileUtterance[] {
         buf += text;
         continue;
       }
-      const ended = endsSentence(buf);
+      const ended = endsSentence(buf, text);
       const gap = at - end;
       const speakerChanged = w.speakerId !== null && speaker !== null && w.speakerId !== speaker;
       const longPause = start >= 0 && ((ended && gap > PAUSE_AFTER_SENTENCE_S) || gap > PAUSE_ANYWHERE_S);
