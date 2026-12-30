@@ -18,6 +18,8 @@ export interface RichLink {
 export type RichText = readonly (string | RichLink)[];
 
 export const LINKS = {
+  /** 店頭版（Vertalingo 店頭通訳）。別のアプリで、紹介リンクではない（2026-12-30: サービスの入口） */
+  shopApp: 'https://talk.vertalingo.com/',
   /** ElevenLabs の利用規約（Non-EEA）。Free プランの非商用の条件（1(c)）の出典 */
   elevenLabsTerms: 'https://elevenlabs.io/terms-of-use',
   /** ElevenLabs の API の料金ページ */
@@ -81,6 +83,26 @@ const JA = {
     privacyHref: '/privacy',
   },
 
+  /** サービスの入口（会議版と店頭版。キー未設定の人の最初の画面と、設定画面の下。2026-12-30） */
+  entry: {
+    label: 'どこで使いますか？',
+    lead: 'Vertalingo は、話した言葉をその場で文字にして、翻訳するサービスです。',
+    note: '自分の API キーで動きます。キーも、話した内容の記録も、運営者のサーバーには保存しません。',
+    back: '← 最初の画面に戻る',
+    meetingTitle: '会議で使う',
+    meetingBody: 'Web 会議の声を、話者ごとに文字起こし。翻訳も足せます。',
+    /** 記録できない端末（スマートフォンなど） */
+    meetingBodyNoRecord: '会議中のその場の文字起こしは、パソコンの Chrome / Edge で。このブラウザでは、録音した音声ファイルを文字起こしできます。',
+    shopTitle: 'お店で使う',
+    shopBody: '店員と海外のお客さまの会話を、1 台の端末で通訳します。「Vertalingo 店頭通訳」に移ります。',
+    /** キーを設定した人の、記録の前の画面の一番下（広い画面ではヘッダーのボタンの説明）に出す */
+    readyShopShort: 'お店で通訳',
+    readyShop: 'お店で使うときは「Vertalingo 店頭通訳」へ',
+    settingsLead: 'お店での接客に使うときは ',
+    settingsLink: 'Vertalingo 店頭通訳',
+    settingsTail: ' をどうぞ（別のアプリです。紹介リンクではありません）',
+  },
+
   /** 表示の言語の切り替え（Phase 2 / Step 6。設定画面とようこそ画面の下） */
   uiLanguage: {
     label: '表示の言語',
@@ -119,6 +141,15 @@ const JA = {
     fileStep: {
       title: '録音した音声ファイルを選んで、文字起こしする',
       body: ['録音アプリなどで録音したファイルを読み込みます。会議をその場で記録するには、パソコンの Chrome / Edge が必要です。'] satisfies RichText,
+    },
+    /** 記録できない端末（スマートフォンなど）で、見出しと説明の代わりに出す（2026-12-30） */
+    noRecord: {
+      title: '録音した会議を、話者ごとに文字に。必要なら翻訳も。',
+      lead: '録音した音声ファイルを読み込んで文字にします。自分の API キーで動き、キーも会議の記録も、運営者のサーバーには保存しません（音声は、ブラウザから ElevenLabs に直接送ります）。',
+      canTitle: 'このブラウザでできること',
+      can: ['録音した音声ファイルの文字起こし', '文字起こしした内容の翻訳（翻訳のキーがあるとき）', 'このブラウザに保存した記録を見る・書き出す'],
+      cannotTitle: 'できないこと',
+      cannot: 'Zoom・Google Meet・Teams などの会議の声を、その場で文字起こし・翻訳すること。スマートフォンや一部のブラウザは、会議の音声を受け取れないためです。パソコンの Chrome か Edge で vertalingo.com を開くとできます。',
     },
     setKey: 'キーを設定する',
     /** 閲覧専用のタブでは、キーの設定とデモのボタンを押せなくし、理由をこの文で示す */
@@ -941,6 +972,23 @@ const EN: Strings = {
     privacyHref: '/en/privacy',
   },
 
+  entry: {
+    label: 'Where will you use it?',
+    lead: 'Vertalingo turns speech into text as you talk, and translates it.',
+    note: 'It runs on your own API keys. Neither your keys nor the text of what you say is stored on the operator’s servers.',
+    back: '← Back to the first screen',
+    meetingTitle: 'In meetings',
+    meetingBody: 'Transcribes web meetings by speaker, with optional translation.',
+    meetingBodyNoRecord: 'To transcribe meetings live, use Chrome or Edge on a computer. In this browser, you can transcribe recorded audio files.',
+    shopTitle: 'In a shop in Japan',
+    shopBody: 'Interprets conversations between staff and visitors from abroad on one device. Opens Vertalingo for Shops (the staff screens are in Japanese).',
+    readyShopShort: 'Shop interpreting',
+    readyShop: 'Using it in a shop in Japan? Go to Vertalingo for Shops',
+    settingsLead: 'For serving customers in a shop in Japan, see ',
+    settingsLink: 'Vertalingo for Shops',
+    settingsTail: ' (a separate app with staff screens in Japanese; not a referral link).',
+  },
+
   uiLanguage: {
     label: 'Display language',
     welcomeLabel: 'Language / 表示の言語',
@@ -976,6 +1024,14 @@ const EN: Strings = {
     fileStep: {
       title: 'Choose a recorded audio file and transcribe it',
       body: ['Load a file recorded with a voice recorder app. Transcribing a meeting live requires Chrome or Edge on a computer.'],
+    },
+    noRecord: {
+      title: 'Turn recorded meetings into text, separated by speaker. Add translation if you need it.',
+      lead: 'Load a recorded audio file to transcribe it. It runs on your own API keys, and neither your keys nor your meeting transcripts are stored on the operator’s servers (the audio goes straight from your browser to ElevenLabs).',
+      canTitle: 'What you can do in this browser',
+      can: ['Transcribe recorded audio files', 'Translate the transcripts (with a translation key)', 'View and export transcripts saved in this browser'],
+      cannotTitle: 'What you can’t do',
+      cannot: 'Transcribe or translate Zoom, Google Meet, Teams and other meetings live. Browsers on phones, and some others, cannot receive the meeting audio. Open vertalingo.com in Chrome or Edge on a computer to do this.',
     },
     setKey: 'Set your key',
     readOnlyNote: 'This app is open in another tab, so this tab is view-only',

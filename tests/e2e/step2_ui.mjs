@@ -98,6 +98,11 @@ try {
   check('W-4: 音量のまとまりの名前とマイクのボタンの文言は strings.ts から入れる', (await ev(`document.getElementById('audio-group').getAttribute('aria-label')`)) === '音量' && (await ev(`document.getElementById('btn-mic').title`)) === '自分のマイク音声を記録に含める' && (await ev(`document.getElementById('btn-mic').textContent`)) === 'マイク: OFF');
 
   // ---- 1. ヘッダー（UX 案の画面 3）
+  // 店頭版への入口: 広い画面はヘッダーの空き、狭い画面は記録の前の画面の一番下。どちらか 1 つだけ
+  check('店頭版への入口: 広い画面はヘッダーの空き（表示の切り替えの右）だけ', (await ev(visible('hdr-shop'))) && (await ev(`document.getElementById('hdr-shop').textContent`)) === 'お店で通訳' && !(await ev(visible('ready-shop'))) && (await ev(`document.getElementById('hdr-shop').href`)) === 'https://talk.vertalingo.com/' && (await ev(`document.getElementById('hdr-shop').getBoundingClientRect().left >= document.getElementById('display-group').getBoundingClientRect().right`)));
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+  check('店頭版への入口: 狭い画面は画面の一番下だけ', !(await ev(visible('hdr-shop'))) && (await ev(visible('ready-shop'))) && (await ev(`document.getElementById('ready-shop').href`)) === 'https://talk.vertalingo.com/' && (await ev(`(() => { const a = document.getElementById('ready-shop'); return a === a.parentElement.lastElementChild; })()`)));
+  await cdp('Emulation.clearDeviceMetricsOverride');
   check('記録の前の画面が出る（開いてすぐ記録を始められる）', (await ev(visible('ready'))) && (await ev(visible('ready-record'))) && (await ev(visible('btn-record'))));
   check('ヘッダー: 無音カットのボタンと感度は設定へ移した', (await ev(`!document.getElementById('btn-vad') && !document.getElementById('vad-sensitivity')`)));
   check('ヘッダー: デモのボタンはヘッダーに置かない', await ev(`!document.querySelector('.app-header #btn-dummy')`));
@@ -220,6 +225,7 @@ try {
   check('設定: API キー・翻訳・用語集と会議の説明・音声・データ', (await ev(`['set-sec-keys', 'set-sec-translation', 'set-sec-terms', 'set-sec-audio', 'set-sec-data'].every((id) => !!document.getElementById(id))`)));
   check('設定: 商標の帰属表示がある（Step 1 監査 W-4）', setText.includes('ElevenLabs and the ElevenLabs logo are registered trademarks'));
   check('設定: API キーのページは紹介リンクでないことを書く', (await ev(`!!document.querySelector('#settings-dialog a[href="https://elevenlabs.io/app/developers/api-keys"]')`)) && setText.includes('紹介リンクではありません'));
+  check('設定: 店頭版へのリンクがあり、紹介リンクでないことを書く', await ev(`(() => { const p = document.getElementById('set-shop-app'); return p.querySelector('a').href === 'https://talk.vertalingo.com/' && p.textContent.includes('紹介リンクではありません'); })()`));
   check('設定: 紹介リンクは置かない', (await ev(`document.querySelectorAll('#settings-dialog a[href^="https://try.elevenlabs.io/"]').length`)) === 0);
   check('設定: 無音カットと感度は「音声」の中', (await ev(`!!document.querySelector('#set-sec-audio #set-vad') && !!document.querySelector('#set-sec-audio #set-threshold')`)));
   check('設定: 「公式」「提携」「認定」を使わない', !/公式|提携|認定/.test(setText));
@@ -240,7 +246,9 @@ try {
   check('N-6: 設定の保存で localStorage に書くのは 1 回', (await ev(`window.__settingsWrites`)) === 1, String(await ev(`window.__settingsWrites`)));
   await ev(`Storage.prototype.setItem = window.__setItem; true`);
   const saved = await ev(`JSON.parse(localStorage.getItem('${SETTINGS_KEY}'))`);
-  check('設定: 保存すると閉じる・入力欄にキーを残さない', !(await ev(`document.getElementById('settings-dialog').open`)) && (await ev(`document.getElementById('set-el-key').value`)) === '');
+  // キーを消すのは close イベントの中（閉じたあと、少し遅れて届く）
+  await waitFor(`document.getElementById('set-el-key').value === ''`, 5_000, 'キーの消去');
+  check('設定: 保存すると閉じる・入力欄にキーを残さない', !(await ev(`document.getElementById('settings-dialog').open`)) && (await ev(`document.getElementById('set-el-key').value`)) === '', JSON.stringify(await ev(`({ open: document.getElementById('settings-dialog').open, keyLeft: document.getElementById('set-el-key').value !== '', hidden: document.hidden })`)));
   check('設定: 翻訳 OFF のまま・翻訳先を保存', saved.translationMode === 'off' && saved.targetLanguage === 'en', JSON.stringify([saved.translationMode, saved.targetLanguage]));
   check('設定: 翻訳の質は次に ON にしたときの方式として残す', (await ev(`localStorage.getItem('meeting-translator.lastTranslationOnMode.v1')`)) === 'haiku_only');
   // 翻訳のキーを新しく入れたら ON にする

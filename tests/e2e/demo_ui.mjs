@@ -40,11 +40,22 @@ try {
   const welcomeText = await ev(text('#welcome'));
   check('ようこそ: 無料の記載に非商用の事実と規約へのリンク', welcomeText.includes('非商用') && (await ev(`!!document.querySelector('#welcome a[href="https://elevenlabs.io/terms-of-use"]')`)));
   check('ようこそ: 帰属表示がある', welcomeText.includes('ElevenLabs and the ElevenLabs logo are registered trademarks'));
-  check('ようこそ: 外部リンクは新しいタブ・noopener noreferrer', await ev(`[...document.querySelectorAll('#welcome a')].every((a) => a.target === '_blank' && a.rel.includes('noopener') && a.rel.includes('noreferrer'))`));
+  check('ようこそ: 外部リンクは新しいタブ・noopener noreferrer', await ev(`[...document.querySelectorAll('#welcome a:not(#entry-shop)')].every((a) => a.target === '_blank' && a.rel.includes('noopener') && a.rel.includes('noreferrer'))`));
   check('「公式」「提携」「認定」を使わない', !/公式|提携|認定/.test(await ev('document.body.innerText')));
   check('ようこそ: 無料枠の記載に時点と料金ページへのリンク（W-1）', welcomeText.includes('2026 年 12 月時点') && (await ev(`!!document.querySelector('.welcome-step a[href="https://elevenlabs.io/pricing/api"]')`)));
   check('ようこそ: 保存の約束は「運営者のサーバーに保存しない」まで（W-2）', !welcomeText.includes('ブラウザの外') && welcomeText.includes('運営者のサーバーには保存しません'));
   check('説明文（meta description）も同じ基準（W-2）', await ev(`(() => { const d = document.querySelector('meta[name=description]').content; return !d.includes('ブラウザの外') && d.includes('運営者のサーバーには保存しません'); })()`));
+
+  // ヘッダーは、ようこそ画面の間だけアプリ名・履歴・設定に絞る（2026-12-30）
+  const headerButtons = `[...document.querySelectorAll('.app-header button')].filter((e) => e.getClientRects().length > 0).map((e) => e.id).join(',')`;
+  check('ようこそ: ヘッダーのボタンは履歴と設定だけ', (await ev(headerButtons)) === 'btn-history,btn-settings', await ev(headerButtons));
+  // サービスの入口（2026-12-30）: 一番上に会議版と店頭版。店頭版は同じタブで talk.vertalingo.com へ
+  check('入口: 最初は「会議で使う」「お店で使う」だけで、会議版の説明は出さない', (await ev(visible('entry-meeting'))) && (await ev(visible('entry-shop'))) && !(await ev(visible('welcome-meeting'))));
+  check('入口: お店のほうは talk.vertalingo.com（同じタブ）', await ev(`(() => { const a = document.getElementById('entry-shop'); return a.href === 'https://talk.vertalingo.com/' && a.target === '' && a.rel.includes('noreferrer'); })()`));
+  await ev(`document.getElementById('entry-meeting').click(); true`);
+  check('入口: 会議のほうはページを移らず、会議版の見出しへ', (await ev('document.activeElement.className')) === 'welcome-title' && (await ev('location.href')) === APP && (await ev(visible('welcome-set-key'))) && !(await ev(visible('welcome-top'))));
+  await ev(`document.getElementById('entry-back').click(); true`);
+  check('入口: 戻るボタンで最初の画面へ', (await ev(visible('welcome-top'))) && !(await ev(visible('welcome-meeting'))) && (await ev('document.activeElement.id')) === 'entry-meeting');
 
   // ---- 1b. 閲覧専用のタブ: ようこそ画面のボタンは押せず、理由を title に出す（N-4）
   // 決め打ちの sleep で待たない（再監査 W-a）。待つ条件を順に書く:
@@ -56,6 +67,8 @@ try {
   await waitFor(`navigator.locks.query().then((q) => q.held.some((l) => l.name === '${LOCK}') && q.pending.some((l) => l.name === '${LOCK}'))`, 15_000, 'もう 1 つのタブがロックを待つ');
   await navigate();
   await waitFor(`document.getElementById('welcome-set-key').title.includes('閲覧専用')`, 15_000, '閲覧専用の理由の文');
+  await ev(`document.getElementById('entry-meeting').click(); true`);
+  check('入口: 閲覧専用のタブでも、会議版の見出しへ移る', (await ev('document.activeElement.className')) === 'welcome-title');
   const ro = await ev(`(() => { const k = document.getElementById('welcome-set-key'), d = document.getElementById('welcome-demo');
     return { key: k.disabled, keyTitle: k.title, demo: d.disabled }; })()`);
   check('閲覧専用: 「キーを設定する」は押せない・理由を title に出す', ro.key && ro.keyTitle.includes('閲覧専用') && ro.demo, JSON.stringify(ro));
@@ -69,6 +82,7 @@ try {
   await ev(`document.getElementById('welcome-demo').click(); true`);
   await waitFor(`!document.getElementById('demo-stop').hidden`, 15_000, 'デモの開始');
   check('デモ: ようこそ画面を閉じて記録の画面を出す', !(await ev(visible('welcome'))) && (await ev(visible('timeline'))));
+  check('デモ: 隠していたヘッダーのボタンが戻る', await ev(`['btn-record', 'btn-translation', 'btn-follow', 'btn-view-menu'].every((id) => document.getElementById(id).getClientRects().length > 0)`));
   check('デモ: デモの帯が出る', await ev(visible('demo-bar')));
   check('デモ: 翻訳は ON（デモ）でボタンは押せない', await ev(`document.getElementById('btn-translation').textContent === '翻訳: ON（デモ）' && document.getElementById('btn-translation').disabled`));
   check('デモ: 「原文+翻訳」で始まる', await ev(`document.querySelector('[data-display=dual]').classList.contains('active')`));

@@ -75,6 +75,11 @@ try {
   await waitFor(`!document.getElementById('welcome').hidden && !document.getElementById('welcome-set-key').disabled`, 15_000, 'ようこそ画面');
 
   console.log('\n--- 1. ようこそ画面とキーの設定');
+  const unsupported = `!!document.querySelector('#banners [data-key="unsupported"]')`;
+  check('入口: 「記録できません」の帯を出さず、会議のカードに書く', !(await ev(unsupported)) && (await text('#entry-meeting')).includes('その場の文字起こしは、パソコンの Chrome / Edge で'));
+  await click('entry-meeting');
+  check('会議版の説明: できること・できないこと（会議のその場の文字起こし）を書き、帯は出さない', (await visible('welcome-limits')) && (await text('#welcome-limits')).includes('Zoom・Google Meet・Teams') && !(await ev(unsupported)));
+  check('会議版の説明: 「その場で文字に」という見出しを出さない', !(await text('.welcome-title')).includes('その場で') && (await text('.welcome-title')).includes('録音した会議'));
   const steps = await ev(`[...document.querySelectorAll('.welcome-step h2')].map((x) => x.textContent)`);
   check('手順は、キー・音声ファイル・翻訳（任意）の 3 つ（会議の共有は出さない）', steps.length === 3 && steps[1].includes('音声ファイル'), steps.join(' / '));
   check('ようこそ画面が横にはみ出さない', await fits());
@@ -98,6 +103,7 @@ try {
   check('記録は出さず、翻訳のキーの追加は出す', !(await visible('ready-record')) && !(await visible('btn-record')) && !(await visible('ready-file')) && (await visible('ready-add-translation')));
   const ready = await text('#ready');
   check('記録できないこと・iPhone の保存の期限を書く', ready.includes('スマートフォンでは記録できません') && ready.includes('7 日分'));
+  check('記録の前の画面: 「記録できません」の帯を出す', await ev(unsupported));
   check('記録の前の画面が横にはみ出さない', await fits());
   await shot('3-ready');
   await ev(`window.__picked = 0; document.getElementById('file-input').addEventListener('click', (e) => { window.__picked++; e.preventDefault(); }); document.getElementById('ready-file-phone').click(); true`);

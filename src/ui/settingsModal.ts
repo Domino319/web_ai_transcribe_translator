@@ -240,6 +240,7 @@ export function initSettingsModal(opts: {
       saveStatus,
       h('div', { class: 'dialog-actions' }, cancel, save),
       legalLinks(),
+      h('p', { class: 'hint', attrs: { id: 'set-shop-app' } }, S.entry.settingsLead, externalLink(S.entry.settingsLink, LINKS.shopApp), S.entry.settingsTail),
       h('p', { class: 'attribution', text: ATTRIBUTION })
     )
   );

@@ -464,8 +464,62 @@ a { color: var(--accent); }
 
 .welcome { flex: 1; overflow-y: auto; padding: 24px 16px 32px; }
 .welcome-inner { max-width: 720px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+/* ようこそ画面の間は、ヘッダーをアプリ名・履歴・設定だけにする（記録や表示の操作は、初めての人にはまだ要らない。2026-12-30） */
+.app-header.on-welcome #btn-record,
+.app-header.on-welcome > .hdr-group:not(:first-child):not(.hdr-right),
+.app-header.on-welcome #btn-follow,
+.app-header.on-welcome .menu-wrap { display: none; }
+.entry { padding: 8px 0 12px; }
+.entry[hidden], .welcome-meeting[hidden] { display: none; }
+.welcome-meeting { display: flex; flex-direction: column; gap: 16px; }
+.entry-back { align-self: flex-start; }
+.entry-label { margin: 0 0 8px; font-size: 28px; font-weight: 700; line-height: 1.3; text-align: center; }
+.entry-lead { margin: 0 0 20px; font-size: 15px; line-height: 1.6; text-align: center; }
+.entry-note { margin: 16px 0 0; font-size: 13px; line-height: 1.6; color: var(--muted); text-align: center; }
+.entry-cards { display: grid; grid-template-columns: 1fr; gap: 12px; }
+/* 色は明るい・暗いどちらの配色でも同じ（白い文字とのコントラスト比を 4.5 以上にする） */
+.entry-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 20px;
+  border: 2px solid transparent; /* 高コントラストの表示では、この枠がカードの輪郭になる */
+  border-radius: 14px;
+  background: #2a5fc4;
+  color: #fff;
+  font: inherit;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+#entry-shop { background: #0b7559; }
+.entry-card:focus-visible { outline: 3px solid var(--text); outline-offset: 3px; }
+.welcome-title:focus { outline: none; }
+.entry-card:hover { filter: brightness(1.12); }
+.entry-icon { width: 40px; height: 40px; background: currentColor; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='4' y='5' width='16' height='11' rx='1.5'/%3E%3Cpath d='M2 19h20M8.5 9.5v2M12 8v5M15.5 9.5v2'/%3E%3C/svg%3E") center / contain no-repeat; }
+#entry-shop .entry-icon { mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 10v9.5h16V10M3 9l1.8-4.5h14.4L21 9a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0zM9.5 19.5V14h5v5.5'/%3E%3C/svg%3E"); }
+.entry-title { font-size: 24px; font-weight: 700; line-height: 1.3; }
+.entry-title::after { content: ' →'; content: ' →' / ''; }
+.entry-body { font-size: 14px; line-height: 1.6; }
+@media (min-width: 768px) {
+  .entry { padding: 48px 0 24px; }
+  .entry-label { font-size: 34px; }
+  .entry-lead { font-size: 17px; margin-bottom: 28px; }
+  .entry-cards { grid-template-columns: 1fr 1fr; gap: 16px; }
+  .entry-card { padding: 28px 24px; min-height: 220px; }
+  .entry-icon { width: 56px; height: 56px; }
+  .entry-title { font-size: 28px; }
+  .entry-body { font-size: 15px; }
+}
+@media (forced-colors: active) {
+  .entry-icon { forced-color-adjust: none; background: CanvasText; }
+}
 .welcome-title { margin: 0; font-size: 22px; line-height: 1.4; }
 .welcome-lead { margin: 0; font-size: 14px; line-height: 1.7; color: var(--muted); }
+.welcome-limits { padding: 12px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); line-height: 1.7; }
+.welcome-limits h2 { margin: 0 0 4px; font-size: 14px; }
+.welcome-limits ul { margin: 0 0 12px; padding-left: 1.3em; }
+.welcome-limits p { margin: 0; }
 .welcome-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .welcome-step {
   display: flex;
@@ -649,6 +703,17 @@ button.session-title:disabled { cursor: default; opacity: 1; }
 /* 記録の前（UX 案の画面 3） */
 .ready { flex: 1; overflow-y: auto; padding: 32px 16px; }
 .ready-inner { max-width: 640px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+.ready-shop { align-self: flex-start; padding: 10px 0; color: var(--muted); text-decoration: underline; text-underline-offset: 3px; }
+.ready-shop::after { content: ' →'; content: ' →' / ''; }
+.ready-shop:hover { color: var(--text); }
+.hdr-shop { display: none; text-decoration: none; margin-left: 8px; }
+.hdr-shop::after { content: ' →'; content: ' →' / ''; white-space: pre; }
+/* ヘッダーに空きがある幅だけ、入口をヘッダーに出す（そのときは画面の下のリンクを出さない） */
+@media (min-width: 1360px) {
+  .hdr-shop:not([hidden]) { display: inline-block; }
+  .ready-shop { display: none; }
+}
+.ready-shop:focus-visible { outline: 3px solid var(--text); outline-offset: 3px; }
 .ready-title { margin: 0; font-size: 22px; }
 .ready-lead { margin: 0 0 10px; font-size: 14px; line-height: 1.7; }
 .ready-cta { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; }

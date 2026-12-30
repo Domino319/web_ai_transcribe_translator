@@ -64,7 +64,7 @@ import { initMenu } from './ui/menu';
 import { initReady } from './ui/ready';
 import { initSessionTranslate, type SessionTranslateResult } from './ui/sessionTranslate';
 import { initSettingsModal } from './ui/settingsModal';
-import { S, UI_LANG } from './ui/strings';
+import { LINKS, S, UI_LANG } from './ui/strings';
 import { initWelcome } from './ui/welcome';
 import { Timeline } from './ui/timeline';
 import { AnthropicTranslationProvider } from './translation/anthropicTranslationProvider';
@@ -506,7 +506,11 @@ function updateView(): void {
   const showWelcome = !hasElevenLabsKey() && empty;
   const showReady = hasElevenLabsKey() && empty;
   welcome.setVisible(showWelcome);
+  document.querySelector('.app-header')?.classList.toggle('on-welcome', showWelcome);
   ready.setVisible(showReady);
+  // 店頭版への入口。記録を始める前だけ、広い画面のヘッダーの空きに出す（狭い画面では記録の前の画面の一番下）
+  hdrShop.hidden = !showReady;
+  updateUnsupportedBanner(showWelcome);
   el.timelineWrap.hidden = empty;
   el.sessionBar.hidden = empty;
 
@@ -1383,6 +1387,19 @@ const keyPanel = initKeyPanel({
   },
 });
 
+let unsupportedShown = false;
+/** 記録できない端末の知らせ。ようこそ画面では出さない（画面の中に書いてあり、入口では店頭版まで使えないと誤解されるため） */
+function updateUnsupportedBanner(onWelcome: boolean): void {
+  if (canRecord) return;
+  if (onWelcome) {
+    banners.dismiss('unsupported');
+    unsupportedShown = false;
+  } else if (!unsupportedShown) {
+    unsupportedShown = true;
+    banners.show('unsupported', 'info', S.banners.unsupported, { title: S.banners.unsupportedTitle });
+  }
+}
+
 const welcome = initWelcome({
   canRecord,
   onSetKey: () => {
@@ -1406,6 +1423,10 @@ const welcome = initWelcome({
   },
 });
 
+const hdrShop = byId('hdr-shop', HTMLAnchorElement);
+hdrShop.textContent = S.entry.readyShopShort;
+hdrShop.href = LINKS.shopApp;
+hdrShop.title = S.entry.readyShop;
 const ready = initReady({
   onFile: chooseAudioFile,
   onRecord: () => void startRecording(),
@@ -1566,7 +1587,6 @@ window.addEventListener('unhandledrejection', (e) => {
 
 // ------------------------------------------------------------------ 起動
 
-if (!canRecord) banners.show('unsupported', 'info', S.banners.unsupported, { title: S.banners.unsupportedTitle });
 applySettingsToUi();
 timeline.reset([], S.timeline.waiting);
 updateView();

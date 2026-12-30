@@ -3,6 +3,7 @@
 Web 会議の声を、話者ごとに、どの言語でもその場で文字起こしするブラウザのツールです。翻訳は任意で足せます。
 
 - アプリ: https://vertalingo.com
+- お店での接客に使う「Vertalingo 店頭通訳」（別のアプリ）: https://talk.vertalingo.com
 - 文字起こしには自分の ElevenLabs の API キー（必須）を、翻訳には Anthropic の API キー（任意）を使います（BYOK）。
 - 記録はブラウザの中にだけ保存し、Markdown・JSON で書き出せます。
 

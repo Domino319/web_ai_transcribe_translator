@@ -4,7 +4,7 @@
  * 記録できない端末（スマートフォンなど。UX 案の画面 11）では、記録の代わりに音声ファイルの文字起こしと履歴を出す（Phase 2 / Step 8-B）。
  */
 import { byId, h } from './dom';
-import { S } from './strings';
+import { LINKS, S } from './strings';
 
 const T = S.ready;
 
@@ -54,6 +54,9 @@ export function initReady(opts: {
     h('p', { class: 'ready-note', text: T.phoneStorage })
   );
 
+  // 店頭版への入口（キーを設定した人には最初の画面が出ないため、ここにも置く。記録の開始の邪魔にならないよう、一番下に控えめに出す。記録中は出ない。2026-12-30）
+  const shop = h('a', { class: 'ready-shop', text: S.entry.readyShop, attrs: { href: LINKS.shopApp, id: 'ready-shop', rel: 'noreferrer' } });
+
   const title = h('h1', { class: 'ready-title', text: T.title });
   const tips = h('div', { class: 'ready-tips' }, h('h2', { text: T.tipsTitle }), h('ul', {}, ...T.tips.map((t) => h('li', { text: t }))));
 
@@ -66,7 +69,8 @@ export function initReady(opts: {
       cannotRecord,
       tips,
       h('div', { class: 'ready-more' }, demo, addKey),
-      h('p', { class: 'ready-note', text: T.note })
+      h('p', { class: 'ready-note', text: T.note }),
+      shop
     )
   );
 
